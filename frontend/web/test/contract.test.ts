@@ -1735,9 +1735,10 @@ test("Miuix 配色：两套强调色与正文在各自底面保持文本对比�
   for (const id of ["miuix-light", "miuix-dark"] as const) {
     const colors = appThemes[id].colors;
     for (const [ink, surface] of [
-      ["on-surface", "background"], ["on-surface-variant", "surface-container-highest"],
-      ["primary", "surface-container-high"], ["on-primary", "primary"],
-      ["on-primary-container", "primary-container"], ["on-secondary-container", "secondary-container"],
+      ["on-surface", "background"], ["on-surface", "miuix-field-surface"],
+      ["on-surface-variant", "surface-container-highest"], ["primary", "surface-container-high"],
+      ["on-primary", "primary"], ["on-primary-container", "primary-container"],
+      ["on-secondary-container", "secondary-container"],
     ] as const) {
       const a = luminance(colors[ink]);
       const b = luminance(colors[surface]);
@@ -1745,6 +1746,24 @@ test("Miuix 配色：两套强调色与正文在各自底面保持文本对比�
       assert.ok(ratio >= 4.5, `${id} ${ink}/${surface} 的对比度 ${ratio.toFixed(2)} 低于 4.5:1`);
     }
   }
+});
+test("Miuix：输入控件填充、字段 focus ring 与选择列表使用原生柔和圆角", () => {
+  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  assert.match(css, /\.v-theme--miuix-light \.v-field:not\(\.v-field--variant-plain\)[\s\S]{0,400}var\(--v-theme-miuix-field-surface\)/,
+    "outlined 表单字段未进入 Miuix 填充面");
+  assert.match(css, /\.v-field--focused[^\{]*\{[\s\S]{0,180}var\(--v-miuix-focus-width\)[\s\S]{0,80}var\(--v-theme-primary\)/,
+    "Miuix 输入字段缺少主色内描边");
+  assert.match(css, /\.v-overlay\.v-menu:is\([^)]*miuix[^)]*\) > \.v-overlay__content\s*\{[^}]*var\(--v-miuix-popup-radius\)[^}]*var\(--md-elev-2\)/,
+    "弹出选择列表未适配 Miuix 浮层形状");
+  assert.match(css, /\.v-list-item--active[\s\S]{0,160}primary-container/, "菜单选中项未使用 Miuix 主色容器");
+  assert.match(css, /\.v-list:is\([^)]*miuix[^)]*\) \.v-list-item\s*\{[^}]*var\(--v-miuix-option-radius\)/,
+    "Miuix 菜单项未采用独立圆角");
+  assert.match(css, /\.v-theme--miuix-light #composer \.composer-shell[\s\S]*?var\(--v-theme-miuix-field-surface\)/,
+    "聊天输入外壳未加入 Miuix 文本输入表面");
+  assert.match(css, /#chat-controls \.model-search[\s\S]{0,400}var\(--v-theme-miuix-field-surface\)/,
+    "模型搜索框未切换为 Miuix 填充输入样式");
+  assert.match(css, /#app \.session-search-dialog:is\([^)]*miuix[^)]*\) \.session-search-field input[\s\S]{0,180}var\(--v-theme-miuix-field-surface\)/,
+    "会话搜索框未应用 Miuix 填充输入样式");
 });
 
 test("外观缩放：拖动只改草稿，点保存缩放才应用", () => {

@@ -4,6 +4,15 @@ import type { ColorMode, ThemeStyle } from "../api/types.ts";
 const md3States = { "hover-opacity": 0.08, "focus-opacity": 0.10, "pressed-opacity": 0.10 };
 const miuixStates = { "hover-opacity": 0.05, "focus-opacity": 0.10, "pressed-opacity": 0.14, "activated-opacity": 0.09 };
 
+const miuixControls = {
+  ...miuixStates,
+  "miuix-control-radius": "16px",
+  "miuix-popup-radius": "20px",
+  "miuix-option-radius": "12px",
+  "miuix-focus-width": "2px",
+};
+// 字段填充色独立于二级选中容器；控件几何与状态仍由 Vuetify 主题令牌驱动。
+
 export const appThemes = {
   // 保留原有的 Gemini 暗色与低饱和容器色。
   dark: {
@@ -86,12 +95,13 @@ export const appThemes = {
   // 用灰白与纯黑区分底面，蓝色适配 Web 文本对比度；其余语义色继承同亮暗的 MD3。
   "miuix-light": {
     dark: false,
-    variables: miuixStates,
+    variables: miuixControls,
     colors: {
       background: "#f7f7f7",
       surface: "#f7f7f7",
       "surface-dim": "#e8e8e8",
       "surface-bright": "#ffffff",
+      "miuix-field-surface": "#f0f0f0",
       "surface-variant": "#f0f0f0",
       "on-surface": "#191919",
       "on-surface-variant": "#555555",
@@ -115,10 +125,11 @@ export const appThemes = {
   },
   "miuix-dark": {
     dark: true,
-    variables: miuixStates,
+    variables: miuixControls,
     colors: {
       background: "#000000",
       surface: "#000000",
+      "miuix-field-surface": "#434343",
       "surface-dim": "#000000",
       "surface-bright": "#242424",
       "surface-variant": "#393939",

@@ -1370,6 +1370,7 @@ Flow 的 `judge` 节点吃左侧 `state` 输入，节点配置里填 `provider`/
   Cloudflare 终结 TLS 并开 brotli + HTTP/2（缓存头已经由上面的中间件给出，不会被吃掉）。
 - **MD3 风格层（2026-11-05 用户定：「目标是完美的 MD3 风格 + 动画 + 加载效果」，先改左栏）**：
   **Vuetify 是颜色权威**：四套配色住 `themePalettes.ts`，MD3 暗色保留 Gemini 的中性底面与降饱和容器色；Miuix 借鉴灰白、纯黑底面和蓝色强调，按网页对比度调整。状态层强度按风格取值，组件不另抄配色。形状、动效和字体令牌仍在 `theme.css`。
+  Miuix 继续覆盖输入与选项控件：填充底、16px 控件圆角、焦点主色内框；Vuetify 选择菜单使用 20px 圆角浮层和留白的 12px 选项。聊天输入外壳和搜索字段共用同一组令牌。MD3 样式不受影响。
   **落点先左栏 + 顶栏 + 输入区**（2026-11-05 第二刀；2026-11-06 起上下文三 tab 用 VTabs（压缩内再三个子 tab）、顶栏工作区用 VTabs + VTabsWindow、消息/摘要操作键用 VBtn）：左栏规则以 `#sessions-bar` 前缀收口
   （`.bar-head` / `.empty` 是共享类，直接改会波及上下文工作区）。左栏结构 = MD3 navigation drawer：
   顶部**占满栏宽**的 segmented button（对话 / 生图 / 项目，VBtnToggle）+ 标准 icon button；新建 = **extended FAB**（primary-container、elevation 1→2、按下 scale）；

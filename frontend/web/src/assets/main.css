@@ -2472,3 +2472,90 @@ body.theme-changing *::after {
 #settings-view .v-table.plist tbody tr:last-child td {
   border-bottom: 0;
 }
+
+/* Miuix：outlined 字段使用独立中性填充底与圆角；
+   plain 留给聊天输入和整段编辑器，由各自的外层控制几何。 */
+.v-theme--miuix-light .v-field:not(.v-field--variant-plain),
+.v-theme--miuix-dark .v-field:not(.v-field--variant-plain),
+.v-field.v-theme--miuix-light:not(.v-field--variant-plain),
+.v-field.v-theme--miuix-dark:not(.v-field--variant-plain) {
+  --v-field-border-width: 0px;
+  background-color: rgb(var(--v-theme-miuix-field-surface));
+  border-radius: var(--v-miuix-control-radius);
+  color: rgb(var(--v-theme-on-surface));
+  transition: background-color var(--md-dur-150) var(--md-ease-standard), box-shadow var(--md-dur-150) var(--md-ease-standard);
+}
+.v-theme--miuix-light .v-field:not(.v-field--variant-plain) .v-field__outline,
+.v-theme--miuix-dark .v-field:not(.v-field--variant-plain) .v-field__outline,
+.v-field.v-theme--miuix-light:not(.v-field--variant-plain) .v-field__outline,
+.v-field.v-theme--miuix-dark:not(.v-field--variant-plain) .v-field__outline { --v-field-border-opacity: 0; }
+.v-theme--miuix-light .v-field--focused:not(.v-field--variant-plain),
+.v-theme--miuix-dark .v-field--focused:not(.v-field--variant-plain),
+.v-field--focused.v-theme--miuix-light:not(.v-field--variant-plain),
+.v-field--focused.v-theme--miuix-dark:not(.v-field--variant-plain) {
+  box-shadow: inset 0 0 0 var(--v-miuix-focus-width) rgb(var(--v-theme-primary));
+}
+.v-theme--miuix-light .v-field--error:not(.v-field--variant-plain),
+.v-theme--miuix-dark .v-field--error:not(.v-field--variant-plain),
+.v-field--error.v-theme--miuix-light:not(.v-field--variant-plain),
+.v-field--error.v-theme--miuix-dark:not(.v-field--variant-plain) {
+  box-shadow: inset 0 0 0 1px rgb(var(--v-theme-error));
+}
+.v-theme--miuix-light .v-field--error.v-field--focused:not(.v-field--variant-plain),
+.v-theme--miuix-dark .v-field--error.v-field--focused:not(.v-field--variant-plain),
+.v-field--error.v-field--focused.v-theme--miuix-light:not(.v-field--variant-plain),
+.v-field--error.v-field--focused.v-theme--miuix-dark:not(.v-field--variant-plain) {
+  box-shadow: inset 0 0 0 var(--v-miuix-focus-width) rgb(var(--v-theme-error));
+}
+
+/* VSelect 与 VMenu 共用圆角浮层；各项在面内缩进，选中态使用调色板容器色。 */
+.v-overlay.v-menu:is(.v-theme--miuix-light, .v-theme--miuix-dark) > .v-overlay__content {
+  overflow: hidden;
+  border-radius: var(--v-miuix-popup-radius);
+  background: rgb(var(--v-theme-surface-container));
+  box-shadow: var(--md-elev-2);
+}
+:is(.v-theme--miuix-light, .v-theme--miuix-dark).v-menu > .v-overlay__content .v-list {
+  padding: 0.25em;
+  border-radius: inherit;
+  background: transparent;
+  box-shadow: none;
+}
+.v-list:is(.v-theme--miuix-light, .v-theme--miuix-dark) .v-list-item {
+  min-height: 2.75em;
+  margin: 0.125em 0.25em;
+  border-radius: var(--v-miuix-option-radius);
+}
+.v-list:is(.v-theme--miuix-light, .v-theme--miuix-dark) .v-list-item--active {
+  background: rgb(var(--v-theme-primary-container));
+  color: rgb(var(--v-theme-on-primary-container));
+}
+.v-list:is(.v-theme--miuix-light, .v-theme--miuix-dark) .v-list-item::after,
+.v-list:is(.v-theme--miuix-light, .v-theme--miuix-dark) .v-list-item__overlay { border-radius: inherit; }
+.v-theme--miuix-light .v-btn[aria-haspopup="menu"],
+.v-theme--miuix-dark .v-btn[aria-haspopup="menu"] { border-radius: var(--v-miuix-control-radius); }
+
+/* 搜索栏和聊天输入卡也采用 Miuix 的填充输入外形。 */
+.v-theme--miuix-light #composer .composer-shell,
+.v-theme--miuix-dark #composer .composer-shell {
+  --composer-radius: var(--v-miuix-control-radius);
+  --composer-border: 0px;
+  border: 0;
+  background: rgb(var(--v-theme-miuix-field-surface));
+}
+.v-theme--miuix-light #composer .composer-shell:focus-within,
+.v-theme--miuix-dark #composer .composer-shell:focus-within {
+  box-shadow: inset 0 0 0 var(--v-miuix-focus-width) rgb(var(--v-theme-primary));
+}
+.v-theme--miuix-light #chat-controls .model-search,
+.v-theme--miuix-dark #chat-controls .model-search,
+#app .session-search-dialog:is(.v-theme--miuix-light, .v-theme--miuix-dark) .session-search-field input {
+  border: 0;
+  border-radius: var(--v-miuix-control-radius);
+  background: rgb(var(--v-theme-miuix-field-surface));
+}
+.v-theme--miuix-light #chat-controls .model-search:focus,
+.v-theme--miuix-dark #chat-controls .model-search:focus,
+#app .session-search-dialog:is(.v-theme--miuix-light, .v-theme--miuix-dark) .session-search-field input:focus {
+  box-shadow: inset 0 0 0 var(--v-miuix-focus-width) rgb(var(--v-theme-primary));
+}
