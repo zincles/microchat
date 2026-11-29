@@ -1328,7 +1328,7 @@ button:active { background: color-mix(in srgb, var(--md-on-secondary-container) 
 .icon-btn, .link-btn, button:has(> svg) { display: inline-flex; align-items: center; justify-content: center; }
 .icon-btn > svg, button > svg { display: block; }
 .icon-btn, .link-btn, .ctree-tw, .ctree-undo,
-.collapse-all, .session-item :is(.item-btn, .favorite-btn),
+.collapse-all, .session-item .item-btn,
 .model-item {
   background: none;
   border: none;
@@ -1454,32 +1454,31 @@ button.danger:hover { background: color-mix(in srgb, var(--md-error) 8%, transpa
   --md-state-color: var(--md-on-secondary-container); }
 #sessions-bar .session-main { position: static; flex: 1; min-width: 0; min-height: 0; align-self: stretch; display: flex; align-items: center;
   padding: 0; border: 0; background: transparent; color: inherit; font: inherit; letter-spacing: inherit; text-align: start; }
-/* 标题按钮的命中区铺满行；两个动作在上一层，隐藏时不截点击。 */
+/* 标题按钮的命中区铺满行；菜单键在上一层，隐藏时不截点击。 */
 #sessions-bar .session-main::before { content: ""; position: absolute; inset: 0; }
 #sessions-bar .session-main:focus-visible { outline: none; }
+#sessions-bar .favorite-indicator { flex: none; margin-inline-end: 0.28em; color: var(--md-favorite); line-height: 1; }
 #sessions-bar .session-main .title { overflow: hidden; text-overflow: ellipsis; line-height: 1.35; }
-/* 保留盒子以固定标题宽度，并让键盘仍能聚焦藏起的动作。 */
-#sessions-bar .session-item :is(.item-btn, .favorite-btn) {
+/* 保留盒子以固定标题宽度，并让键盘仍能聚焦藏起的菜单键。 */
+#sessions-bar .session-item .item-btn {
   position: relative; z-index: 1; flex: none; width: var(--chat-action); height: var(--chat-action); padding: 0;
   display: inline-flex; align-items: center; justify-content: center;
   color: var(--md-on-surface-variant); border-radius: var(--md-shape-full); opacity: 0; pointer-events: none;
   transition: opacity var(--md-dur-150) var(--md-ease-standard), background-color var(--md-dur-150) var(--md-ease-standard), color var(--md-dur-150) var(--md-ease-standard);
 }
-#sessions-bar .session-item.sel :is(.item-btn, .favorite-btn) { color: var(--md-on-secondary-container); }
-#sessions-bar .session-item :is(.item-btn, .favorite-btn):is(:hover, :focus-visible) { background: var(--mix-8); color: inherit; }
-#sessions-bar .session-item :is(.item-btn, .favorite-btn):focus-visible { outline: 2px solid var(--md-primary); outline-offset: -2px; }
-#sessions-bar .session-item :is(.item-btn, .favorite-btn):active { background: var(--mix-10); }
+#sessions-bar .session-item.sel .item-btn { color: var(--md-on-secondary-container); }
+#sessions-bar .session-item .item-btn:is(:hover, :focus-visible) { background: var(--mix-8); color: inherit; }
+#sessions-bar .session-item .item-btn:focus-visible { outline: 2px solid var(--md-primary); outline-offset: -2px; }
+#sessions-bar .session-item .item-btn:active { background: var(--mix-10); }
 #sessions-bar .session-item .item-btn svg { width: 1.1em; height: 1.1em; }
-#sessions-bar .session-item .favorite-btn { font-size: 1.2em; line-height: 1; }
-#sessions-bar .session-item .favorite-btn[aria-pressed="true"] { color: var(--md-favorite); }
-#sessions-bar .session-item.sel :is(.item-btn, .favorite-btn),
-#sessions-bar .session-item :is(.item-btn, .favorite-btn):focus-visible,
-#sessions-bar .session-item :is(.item-btn[aria-expanded="true"], .favorite-btn[aria-pressed="true"]) { opacity: 1; pointer-events: auto; }
+#sessions-bar .session-item.sel .item-btn,
+#sessions-bar .session-item .item-btn:focus-visible,
+#sessions-bar .session-item .item-btn[aria-expanded="true"] { opacity: 1; pointer-events: auto; }
 @media (hover: hover) {
-  #sessions-bar .session-item:hover :is(.item-btn, .favorite-btn) { opacity: 1; pointer-events: auto; }
+  #sessions-bar .session-item:hover .item-btn { opacity: 1; pointer-events: auto; }
 }
 @media (prefers-reduced-motion: reduce) {
-  #sessions-bar .session-item :is(.item-btn, .favorite-btn) { transition: none; }
+  #sessions-bar .session-item .item-btn { transition: none; }
 }
 
 /* 行内环：MD3 circular progress indicator（indeterminate，旋转 + dash 伸缩）。 */

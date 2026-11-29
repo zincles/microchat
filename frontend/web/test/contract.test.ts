@@ -3258,14 +3258,19 @@ test("输入框：Vuetify MD3 输入栏 + 发送键", () => {
 
 
 
-test("会话列表：一行只有一枚选项键，设置/删除收进浮板，上下间距更紧", () => {
+test("会话列表：收藏切换在选项菜单，星标仅作已收藏状态", () => {
   const bar = readFileSync(join(SRC, "components", "SessionBar.vue"), "utf8");
+  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
   assert.ok(!/s\.messages|relativeTime|updated_at/.test(bar), "会话条目还在显示条数/日期元数据");
-  // 2026-11-04 用户定：不再有 ☰ 与 × 两枚键，只剩一个「选项」。
   assert.match(bar, /v-html="ICONS\.more"/, "会话选项键没有图标");
   assert.ok(!/v-html="ICONS\.x"/.test(bar), "行内还留着关闭 ×");
   assert.ok(!/class="close"/.test(bar), "行内还留着关闭键");
   assert.equal((bar.match(/class="item-btn"/g) || []).length, 1, "一行不该再有多枚操作键");
+  assert.ok(!bar.includes("favorite-btn"), "收藏按钮仍占据标题宽度");
+  assert.match(bar, /v-if="s\.favorite" class="favorite-indicator"/, "未收藏行仍会渲染星标");
+  assert.match(bar, /menuFavorite \? '取消收藏' : '收藏对话'/, "选项菜单没有按当前状态提供收藏切换");
+  assert.match(bar, /emit\(['"]favorite-change['"], menu\.id, !menuFavorite\)/, "菜单切换没有复用收藏保存事件");
+  assert.match(css, /#sessions-bar \.favorite-indicator\s*\{[^}]*color:\s*var\(--md-favorite\)/, "收藏星标没有使用黄色主题色");
 });
 
 

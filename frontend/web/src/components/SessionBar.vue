@@ -1,6 +1,5 @@
 <script setup lang="ts">
 // 左会话栏：顶部新建、历史列表独立滚动，底部固定账户与设置入口。
-// 收藏与三点菜单是标题之外的两个独立动作。
 import { ref, shallowRef, computed, nextTick, onMounted, onUnmounted, useTemplateRef, watch } from "vue";
 import { VBtn, VBtnToggle, VList, VListItem, VMenu, VNavigationDrawer } from "vuetify/components";
 import SessionSearch from "./SessionSearch.vue";
@@ -114,6 +113,7 @@ watch(groupedSessions, async () => {
 const menu = shallowRef<{ id: string; anchor: HTMLButtonElement } | null>(null);
 const menuOpen = shallowRef(false);
 const menuList = useTemplateRef<InstanceType<typeof VList>>("menuList");
+const menuFavorite = computed(() => sessions.value.find((session) => session.id === menu.value?.id)?.favorite === true);
 watch([() => props.collapsed, mode], () => { menuOpen.value = false; });
 
 function setSessions(list: SessionView[] | null | undefined, cur?: string | null): void {
@@ -259,7 +259,8 @@ defineExpose({ setSessions });
           @touchstart.passive="prefetchNow(s)"
         >
           <button class="session-main" type="button" :data-session-id="s.id" :aria-current="s.id === currentId ? 'true' : undefined"
-            @click="$emit('select', s.id)">
+            :aria-label="s.favorite ? `${sessionTitle(s.title)}，已收藏` : undefined" @click="$emit('select', s.id)">
+            <span v-if="s.favorite" class="favorite-indicator" aria-hidden="true">★</span>
             <span class="title">{{ sessionTitle(s.title) }}</span>
           </button>
           <!-- 前台会话操作借用同一枚环，不把等待误报成模型任务。 -->
@@ -274,9 +275,6 @@ defineExpose({ setSessions });
             <circle class="session-busy-track" cx="12" cy="12" r="9"></circle>
             <circle class="session-busy-arc" cx="12" cy="12" r="9"></circle>
           </svg>
-          <button class="favorite-btn" type="button" :title="s.favorite ? '取消收藏' : '收藏'"
-            :aria-label="s.favorite ? '取消收藏' : '收藏'" :aria-pressed="!!s.favorite"
-            @click.stop="emit('favorite-change', s.id, !s.favorite)">{{ s.favorite ? '★' : '☆' }}</button>
           <button class="item-btn" type="button" title="会话选项" aria-label="会话选项" aria-haspopup="menu"
             :aria-expanded="menuOpen && menu?.id === s.id" :aria-controls="menuOpen && menu?.id === s.id ? 'session-options' : undefined"
             @click.stop="toggleMenu(s.id, $event)" @keydown.esc="onMenuEscape" v-html="ICONS.more"></button>
@@ -306,6 +304,8 @@ defineExpose({ setSessions });
     <VList v-if="menu" ref="menuList" role="menu" aria-label="会话选项" density="compact"
       color="on-surface" bg-color="surface-container" rounded="md" class="py-1"
       @click="closeMenuAndFocus" @keydown.esc="onMenuEscape">
+      <VListItem role="menuitem" :title="menuFavorite ? '取消收藏' : '收藏对话'"
+        @click="emit('favorite-change', menu.id, !menuFavorite)" />
       <VListItem role="menuitem" title="会话设置" @click="emit('settings', menu.id)" />
       <VListItem role="menuitem" title="创建副本" :disabled="pendingActions.has(menu.id)" @click="emit('copy', menu.id)" />
       <VListItem role="menuitem" title="导出 JSON" :disabled="pendingActions.has(menu.id)" @click="emit('export', menu.id)" />
