@@ -4357,6 +4357,13 @@ test("旧 Flow 行类已清理", () => {
 });
 
 
+test("工具摘要：中文名称、来源和状态成段换行，查询词缩略", () => {
+  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  assert.match(css, /\.msg \.tool-card > summary\s*\{[^}]*flex-wrap:\s*wrap/, "工具标签行没有允许整项换行");
+  assert.match(css, /\.msg \.tool-card-name, \.msg \.tool-card-source, \.msg \.tool-issue, \.msg \.tool-pending, \.msg \.tool-card-count\s*\{[^}]*white-space:\s*nowrap/, "工具标签会被逐字挤断");
+  assert.match(css, /\.msg \.tool-card-query\s*\{[^}]*min-width:\s*0[^}]*text-overflow:\s*ellipsis/, "长查询没有收缩省略");
+});
+
 test("工具时间线：按原始字节位置分隔正文，状态块不挪动工具卡", () => {
   const preface = "  <state>HP=7</state>甲🙂";
   const middle = "乙🚉";

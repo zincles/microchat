@@ -1099,14 +1099,15 @@ code, pre, kbd, samp { font-family: var(--app-font-mono, ui-monospace, SFMono-Re
 /* 工具调用卡（不是正文）：一条消息内可按 seq 列多次；来源列表在它下面。 */
 .msg .tool-cards { display: flex; flex-direction: column; gap: 0.16em; margin: 0.25em 0 0.35em; }
 .msg .tool-card { min-width: 0; font-size: var(--md-type-label-medium); color: var(--md-on-surface-variant); }
-.msg .tool-card > summary { display: flex; align-items: baseline; gap: 0.35em; cursor: pointer; list-style: none; }
+.msg .tool-card > summary { display: flex; flex-wrap: wrap; align-items: center; gap: 0.18em 0.45em; min-width: 0; cursor: pointer; list-style: none; }
 .msg .tool-card > summary::-webkit-details-marker { display: none; }
-.msg .tool-card > summary::before { content: "▸"; font-size: 0.75em; opacity: 0.7; }
+.msg .tool-card > summary::before { content: "▸"; flex: none; font-size: 0.75em; opacity: 0.7; }
 .msg .tool-card[open] > summary::before { content: "▾"; }
+.msg .tool-card-name, .msg .tool-card-source, .msg .tool-issue, .msg .tool-pending, .msg .tool-card-count { flex: none; white-space: nowrap; }
 .msg .tool-card-name { color: var(--md-primary); }
 .msg .tool-card-source { color: var(--md-on-surface-variant); opacity: 0.75; font-size: var(--md-type-label-small); }
-.msg .tool-card-query { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.msg .tool-card-count { margin-left: auto; white-space: nowrap; }
+.msg .tool-card-query { flex: 1 1 7em; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.msg .tool-card-count { margin-inline-start: auto; }
 .msg .tool-card a { display: block; margin-left: 1em; color: var(--md-primary); font-size: var(--md-type-label-small); text-decoration: none; overflow-wrap: anywhere; }
 /* 新版时间线：工具卡插在正文分段之间，而不是全堆在正文上方。 */
 .msg .text-timeline { display: flex; flex-direction: column; gap: 0.55em; }
