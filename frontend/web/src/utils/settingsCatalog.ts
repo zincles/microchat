@@ -57,7 +57,7 @@ const FIELDS = [
   ["appearance", "font-mono", "等宽字体", "代码块 等宽 font mono"],
   ["appearance", "background", "背景图", "壁纸 上传 图片 background"],
   ["appearance", "chrome-hide", "滚动时收起聊天控件和输入栏", "悬浮控件 触屏 手机 布局 自动隐藏 顶栏 底栏"],
-  ["appearance", "send-mode", "发送方式", "回车 Enter Shift 换行 发送键"],
+  ["appearance", "send-mode", "发送方式", "回车 Enter Shift Ctrl Alt 修饰键 换行 发送键"],
   ["appearance", "input-preview", "输入时预览", "请求预览 发送内容 载荷"],
   ["appearance", "command-menu", "命令菜单", "/ 斜杠命令 快捷命令"],
   ["appearance", "user-name", "对话中的称呼", "用户名 用户名称 昵称 你的名字 宏 user_name"],

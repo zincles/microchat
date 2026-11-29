@@ -1223,14 +1223,25 @@ test("偏好读取：默认与空串语义（mc_theme 空串 / 认不出的 id �
   assert.equal(apiBase(), "http://elsewhere/api/v1");
 });
 
-test("发送键判定：三档 + 修饰键（App 与 Composer 同一把尺）", () => {
-  stubStorage();
-  const e = (o = {}) => ({ shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, ...o });
-  assert.equal(wantsSend(e()), true);
-  assert.equal(wantsSend(e({ shiftKey: true })), false);
-  assert.equal(wantsSend(e({ shiftKey: true }), "shift-enter"), true);
-  assert.equal(wantsSend(e(), "shift-enter"), false);
-  assert.equal(wantsSend(e(), "button"), false);
+test("发送键判定：裸回车、Shift/Ctrl/Alt 回车与按钮模式互斥", () => {
+	stubStorage();
+	const e = (o = {}) => ({ shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, ...o });
+	assert.equal(wantsSend(e()), true);
+	assert.equal(wantsSend(e({ shiftKey: true })), false);
+	assert.equal(wantsSend(e({ shiftKey: true }), "shift-enter"), true);
+	assert.equal(wantsSend(e({ ctrlKey: true }), "ctrl-enter"), true);
+	assert.equal(wantsSend(e({ altKey: true }), "alt-enter"), true);
+	for (const [mode, chosen, other] of [
+		["shift-enter", { shiftKey: true }, { shiftKey: true, altKey: true }],
+		["ctrl-enter", { ctrlKey: true }, { ctrlKey: true, shiftKey: true }],
+		["alt-enter", { altKey: true }, { altKey: true, ctrlKey: true }],
+	] as const) {
+		assert.equal(wantsSend(e(chosen), mode), true);
+		assert.equal(wantsSend(e(other), mode), false);
+		assert.equal(wantsSend(e({ ...chosen, metaKey: true }), mode), false);
+	}
+	assert.equal(wantsSend(e(), "shift-enter"), false);
+	assert.equal(wantsSend(e(), "button"), false);
 });
 
 
@@ -1783,7 +1794,7 @@ test("设置搜索：俗称定位到具体字段，Markdown 分项沿用服务�
     ["回车", "appearance", "send-mode"], ["字号", "appearance", "scale"],
     ["Miuix", "appearance", "theme-style"], ["跟随系统", "appearance", "theme"],
     ["默认智能体", "chat", "default-agent"], ["自动压缩", "chat", "auto-compact"],
-    ["标题模型", "chat", "title-model"], ["ＭＥＲＭＡＩＤ", "appearance", "markdown-mermaid"],
+    ["标题模型", "chat", "title-model"], ["ＭＥＲＭＡＩＤ", "appearance", "markdown-mermaid"], ["Alt", "appearance", "send-mode"],
     ["历史思考", "provider", "global-model-rules"], ["品牌图标", "update", "brand-icon"],
   ]) {
     const hit = searchSettings(query, markdown)[0];
@@ -1795,12 +1806,12 @@ test("设置搜索：俗称定位到具体字段，Markdown 分项沿用服务�
 
 test("外观页：发送键 / 预演 / 命令菜单三格都在（搬用户视图时丢过）", () => {
   const vue = readFileSync(join(SRC, "components", "AppearancePane.vue"), "utf8");
-  // 发送键的三档必须与 `prefs.js` 的 `wantsSend` 完全一致（多一档 = 选了不生效）。
+  // 发送方式的选项值必须与 `prefs.ts` 的 `wantsSend` 判定完全一致。
   assert.match(vue, /<VSelect[^>]*:model-value="send"[^>]*:items="sendOptions"/, "没找到发送方式 VSelect —— 入口又丢了");
   const opts = vue.match(/const sendOptions = \[([\s\S]*?)\];/);
   assert.ok(opts, "没找到 sendOptions");
   const options = [...opts[1].matchAll(/value: "([^"]*)"/g)].map((m) => m[1]);
-  assert.deepEqual(options, ["enter", "shift-enter", "button"], "发送键三档与 wantsSend 对不上");
+  assert.deepEqual(options, ["enter", "shift-enter", "ctrl-enter", "alt-enter", "button"], "发送方式选项与 wantsSend 对不上");
 
   assert.match(vue, /:model-value="preview"/, "「输入时预演载荷」开关没了");
   assert.match(vue, /:model-value="cmdMenu"/, "「命令菜单」开关没了");

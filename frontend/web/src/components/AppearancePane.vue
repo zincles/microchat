@@ -50,8 +50,10 @@ const themeStyleOptions = [
 const modeLabels = { light: "亮色", dark: "暗色", auto: "自动（跟随系统）" };
 const themeOptions = THEME_IDS.map((value) => ({ label: modeLabels[value], value }));
 const sendOptions = [
-  { label: "按回车发送（Shift+回车换行）", value: "enter" },
+  { label: "按回车发送（修饰回车换行）", value: "enter" },
   { label: "按 Shift+回车发送", value: "shift-enter" },
+  { label: "按 Ctrl+回车发送", value: "ctrl-enter" },
+  { label: "按 Alt+回车发送", value: "alt-enter" },
   { label: "只用发送按钮（回车换行）", value: "button" },
 ];
 const bgFile = ref<HTMLInputElement | null>(null);

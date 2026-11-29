@@ -492,18 +492,21 @@ export function saveMessageEditorPrefs(patch: Partial<MessageEditorPrefs>): void
   setPref("message_editor", { ...messageEditorPrefs(), ...patch });
 }
 
-// —— 发送键三档（App 的 keydown 判定与 Composer 的占位提示同源）——
+// —— 发送键模式（App 的 keydown 与输入设置共用）——
 
 export function sendMode(): string {
-  return cache.send || localStorage.getItem("mc_send") || DEFAULT_SEND;
+	return cache.send || localStorage.getItem("mc_send") || DEFAULT_SEND;
 }
 export function saveSendMode(mode?: string): void { setPref("send", mode || DEFAULT_SEND); }
 
-// 这一下回车算不算"发送"。
+// 所选修饰键必须单独按下；否则组合快捷键仍留给输入法或其它工具。
 export function wantsSend(e: KeyboardEvent, mode = sendMode()): boolean {
-  if (mode === "enter") return !(e.shiftKey || e.ctrlKey || e.metaKey || e.altKey);
-  if (mode === "shift-enter") return e.shiftKey && !e.ctrlKey && !e.metaKey;
-  return false; // button 档：裸回车一律换行，只能点按钮
+	if (mode === "enter") return !(e.shiftKey || e.ctrlKey || e.metaKey || e.altKey);
+	if (e.metaKey) return false;
+	if (mode === "shift-enter") return e.shiftKey && !e.ctrlKey && !e.altKey;
+	if (mode === "ctrl-enter") return e.ctrlKey && !e.shiftKey && !e.altKey;
+	if (mode === "alt-enter") return e.altKey && !e.shiftKey && !e.ctrlKey;
+	return false; // button 档：回车一律换行，只能点发送按钮
 }
 
 // —— 仍住 localStorage 的两样（理由见文件顶）——
