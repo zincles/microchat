@@ -20,8 +20,7 @@ watch(open, (value) => { if (!value) emit("close"); });
 </script>
 
 <template>
-  <!-- 遮罩只设一次透明度；MD3 保留原来 45% × 32% 的实际效果。 -->
-  <VDialog v-model="open" attach="#app" :width="width" opacity="var(--v-miuix-window-dimming-opacity, 0.144)">
+  <VDialog v-model="open" attach="#app" :width="width" class="dialog-soft-scrim">
     <VCard class="modal-shell" elevation="3" :style="{ maxHeight }">
       <VCardTitle class="modal-shell-title">
         <slot name="title">{{ title }}</slot>
@@ -39,11 +38,6 @@ watch(open, (value) => { if (!value) emit("close"); });
 
 <style scoped>
 .modal-shell { display: flex; flex-direction: column; overflow: hidden; }
-.modal-shell:is(.v-theme--miuix-light, .v-theme--miuix-dark) {
-  background-color: var(--md-surface-bright);
-  border: 1px solid var(--md-outline-variant);
-  border-radius: var(--v-miuix-dialog-radius);
-}
 .modal-shell-title { display: flex; align-items: center; justify-content: space-between; gap: 0.8em; font-size: var(--md-type-title-medium); }
 .modal-shell-body { overflow-y: auto; overscroll-behavior: contain; }
 .modal-shell-actions { gap: 0.4em; }

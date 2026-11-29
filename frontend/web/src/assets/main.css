@@ -2508,6 +2508,19 @@ body.theme-changing *::after {
   box-shadow: inset 0 0 0 var(--v-miuix-focus-width) rgb(var(--v-theme-error));
 }
 
+/* 保留 MD3 部分窗口原有的实际遮罩浓度（45% × Vuetify 的 32%）。 */
+.v-dialog.dialog-soft-scrim { --v-overlay-opacity: 0.144; }
+
+/* Miuix 的模态统一用独立表面与遮罩；网页全屏不画悬浮窗口外框。 */
+.v-dialog:is(.v-theme--miuix-light, .v-theme--miuix-dark) {
+  --v-overlay-opacity: var(--v-miuix-window-dimming-opacity);
+}
+.v-dialog:is(.v-theme--miuix-light, .v-theme--miuix-dark):not(.v-dialog--fullscreen) > .v-overlay__content > :is(.v-card, .v-sheet) {
+  background-color: var(--md-surface-bright);
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--v-miuix-dialog-radius);
+}
+
 /* VSelect 与 VMenu 共用圆角浮层；各项在面内缩进，选中态使用调色板容器色。 */
 .v-overlay.v-menu:is(.v-theme--miuix-light, .v-theme--miuix-dark) > .v-overlay__content {
   overflow: hidden;

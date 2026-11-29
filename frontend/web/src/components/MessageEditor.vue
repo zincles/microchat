@@ -96,10 +96,9 @@ onMounted(() => {
   <VDialog
     v-model="open"
     attach="#app"
-    class="message-edit-dialog"
+    class="message-edit-dialog dialog-soft-scrim"
     aria-labelledby="message-edit-heading"
     :class="{ expanded }"
-    scrim="rgba(0, 0, 0, 0.45)"
     :fullscreen="expanded"
   >
     <VCard class="message-edit-card">

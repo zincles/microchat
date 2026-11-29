@@ -219,7 +219,7 @@ watch(() => props.preset.id, () => {
 </script>
 
 <template>
-  <VDialog v-model="open" attach="#app" class="tavern-inspector-dialog" scrim="rgba(0, 0, 0, 0.45)">
+  <VDialog v-model="open" attach="#app" class="tavern-inspector-dialog dialog-soft-scrim">
     <VCard class="tavern-preview-card" elevation="3">
       <VCardTitle class="tavern-preview-head">
         <div class="tavern-preview-title">

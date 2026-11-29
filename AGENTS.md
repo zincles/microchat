@@ -1371,7 +1371,7 @@ Flow 的 `judge` 节点吃左侧 `state` 输入，节点配置里填 `provider`/
 - **MD3 风格层（2026-11-05 用户定：「目标是完美的 MD3 风格 + 动画 + 加载效果」，先改左栏）**：
   **Vuetify 是颜色权威**：四套配色住 `themePalettes.ts`，MD3 暗色保留 Gemini 的中性底面与降饱和容器色；Miuix 借鉴灰白、纯黑底面和蓝色强调，按网页对比度调整。状态层强度按风格取值，组件不另抄配色。形状、动效和字体令牌仍在 `theme.css`。
   Miuix 的表单和搜索框使用字段填充色、16px 圆角与主色焦点框；Vuetify 选择菜单使用 20px 圆角浮层和留白的 12px 选项。聊天输入卡在 `Composer.vue` 单独使用主题容器色，不跟随字段提亮；保留工具栏内距。MD3 样式不受影响。
-  `ModalShell` 的 Miuix 面板对照 `WindowDialog` 使用亮一级的表面、32px 圆角与亮暗各自的遮罩；网页额外加细边，避免和对话底面混在一起。保留原有居中布局与关闭行为。
+  所有 Miuix `VDialog` 统一使用亮一级的表面、32px 圆角和亮暗遮罩，网页上加细边，避免和下方页面混在一起。网页全屏编辑不画外框；锚定菜单与 MD3 不套这组样式。
   **落点先左栏 + 顶栏 + 输入区**（2026-11-05 第二刀；2026-11-06 起上下文三 tab 用 VTabs（压缩内再三个子 tab）、顶栏工作区用 VTabs + VTabsWindow、消息/摘要操作键用 VBtn）：左栏规则以 `#sessions-bar` 前缀收口
   （`.bar-head` / `.empty` 是共享类，直接改会波及上下文工作区）。左栏结构 = MD3 navigation drawer：
   顶部**占满栏宽**的 segmented button（对话 / 生图 / 项目，VBtnToggle）+ 标准 icon button；新建 = **extended FAB**（primary-container、elevation 1→2、按下 scale）；
