@@ -2540,6 +2540,8 @@ body.theme-changing *::after {
 .v-theme--miuix-dark #composer .composer-shell {
   --composer-radius: var(--v-miuix-control-radius);
   --composer-border: 0px;
+  /* 16px 圆角不够与按钮同心，工具栏独立保留一格内距。 */
+  --composer-corner-inset: var(--chat-space);
   border: 0;
   background: rgb(var(--v-theme-miuix-field-surface));
 }
