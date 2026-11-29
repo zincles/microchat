@@ -18,7 +18,7 @@ import { createApi, DEFAULT_API_URL, normalizeApiBase } from "../api/client.ts";
 // 存量字段 theme 只管亮暗；theme_style 独立选择界面风格。
 export const THEME_IDS = ["light", "dark", "auto"] as const;
 export const DEFAULT_THEME = "auto";
-const DEFAULT_THEME_STYLE: ThemeStyle = "md3";
+const DEFAULT_THEME_STYLE: ThemeStyle = "miuix";
 const THEME_ALIASES: Readonly<Partial<Record<string, ColorMode>>> = {
   graphite: "dark", deepseek: "dark", midnight: "dark", wine: "dark", forest: "dark",
   paper: "light", breeze: "light", "breeze-dark": "dark",

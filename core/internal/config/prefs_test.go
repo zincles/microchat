@@ -69,6 +69,21 @@ func TestDefaultPrefsBoolPointersAreDistinct(t *testing.T) {
 		t.Fatal("command_menu 与 payload_viz / bar_left_hidden 共用了同一个指针")
 	}
 }
+func TestDefaultPrefsThemeStyleIsMiuixAndKeepsExplicitMD3(t *testing.T) {
+	if got := DefaultPrefs().ThemeStyle; got != "miuix" {
+		t.Fatalf("DefaultPrefs().ThemeStyle = %q, want miuix", got)
+	}
+
+	legacy := Prefs{}
+	if err := legacy.NormalizeThemeStyle(); err != nil || legacy.ThemeStyle != "miuix" {
+		t.Fatalf("missing theme_style = %q, err = %v", legacy.ThemeStyle, err)
+	}
+
+	explicit := Prefs{ThemeStyle: "md3"}
+	if err := explicit.NormalizeThemeStyle(); err != nil || explicit.ThemeStyle != "md3" {
+		t.Fatalf("explicit MD3 preference changed: %q, err = %v", explicit.ThemeStyle, err)
+	}
+}
 func TestBrandPrefsDefaultsNormalizeAndLoadLegacyFiles(t *testing.T) {
 	defaults := DefaultPrefs()
 	if defaults.BrandName != "MicroChat" || defaults.BrandIcon != "spark" || defaults.WelcomeText != "有什么想聊的？" {

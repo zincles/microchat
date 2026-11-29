@@ -201,7 +201,7 @@ type Prefs struct {
 
 	// —— 外观 ——
 	Theme      string `json:"theme,omitempty"` // 颜色模式，旧值的归一化仍由 Web 处理。
-	ThemeStyle string `json:"theme_style"`     // 和亮暗模式独立；旧文件缺省使用 MD3。
+	ThemeStyle string `json:"theme_style"`     // 和亮暗模式独立；缺字段时使用 Miuix。
 	TextScale  string `json:"text_scale,omitempty"`
 	// FontBody / FontMono：自定义字族（2026-11-04 用户定）。
 	// 标准字体用于全站，等宽字体用于代码块；空 = 用前端内置的系统字族。
@@ -237,7 +237,7 @@ type Prefs struct {
 	UpdateAutoCheck *bool `json:"update_auto_check,omitempty"`
 }
 
-const defaultThemeStyle = "md3"
+const defaultThemeStyle = "miuix"
 
 // DefaultPrefs：**全默认**（文件缺失时就是它）。
 //
@@ -311,9 +311,9 @@ func SavePrefs(paths Paths, prefs Prefs) error {
 // NormalizeThemeStyle 补齐旧偏好，读写对未知风格都明确报错。
 func (p *Prefs) NormalizeThemeStyle() error {
 	switch p.ThemeStyle {
-	case "", defaultThemeStyle:
+	case "":
 		p.ThemeStyle = defaultThemeStyle
-	case "miuix":
+	case "md3", "miuix":
 	default:
 		return fmt.Errorf("theme_style 只接受 md3 或 miuix（收到 %q）", p.ThemeStyle)
 	}

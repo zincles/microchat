@@ -1737,6 +1737,13 @@ test("主题：风格和亮暗独立，只有自动模式跟随系统", () => {
     assert.equal(appThemes[dark].dark, true);
   }
 });
+test("新安装默认使用 Miuix，前后端首帧保持一致", () => {
+  const frontend = readFileSync(join(SRC, "utils", "prefs.ts"), "utf8");
+  const backend = readFileSync(join(REPO, "core", "internal", "config", "prefs.go"), "utf8");
+  assert.match(frontend, /const DEFAULT_THEME_STYLE: ThemeStyle = "miuix"/);
+  assert.match(backend, /const defaultThemeStyle = "miuix"/);
+});
+
 
 test("Miuix 配色：两套强调色与正文在各自底面保持文本对比度", () => {
   const luminance = (hex: string) => [0.2126, 0.7152, 0.0722].reduce((sum, weight, index) => {
