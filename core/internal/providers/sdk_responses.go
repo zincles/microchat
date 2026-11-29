@@ -358,9 +358,10 @@ func collectResponse(vendor Vendor, stream *ssestream.Stream[responses.ResponseS
 	var text []string
 	var reasoning strings.Builder
 	var unorderedText bool
-	var responseID string
+	var responseID, lastEventType string
 	for stream.Next() {
 		e := stream.Current()
+		lastEventType = e.Type
 		index := e.OutputIndex
 		if !e.JSON.OutputIndex.Valid() || index < 0 {
 			index = -1
@@ -524,5 +525,5 @@ func collectResponse(vendor Vendor, stream *ssestream.Stream[responses.ResponseS
 	if len(text) == 0 && len(slots) == 0 {
 		return Result{}, ErrEmpty
 	}
-	return Result{}, errors.New("providers: Responses 流缺少终态事件")
+	return Result{}, fmt.Errorf("providers: Responses 流在事件 %q 后结束，未收到 response.completed（response_id=%q）", lastEventType, responseID)
 }

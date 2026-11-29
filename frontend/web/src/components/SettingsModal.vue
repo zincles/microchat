@@ -857,6 +857,16 @@ function onKey(e: KeyboardEvent): void {
   if (editAgent.value || editSeg.value || editProvider.value || props.escBlocked) return;
   emit("close");
 }
+
+function handleAppBack(): void {
+  if (inspectingPreset.value) { inspectingPreset.value = null; return; }
+  if (editProvider.value) { editProvider.value = null; return; }
+  if (editSeg.value) { closeSegmentEditor(); return; }
+  if (editAgent.value) { closeAgentEditor(); return; }
+  if (tab.value !== "home" && !props.only) { void backToDirectory(); return; }
+  emit("close");
+}
+defineExpose({ handleAppBack });
 </script>
 
 <template>

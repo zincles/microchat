@@ -46,6 +46,7 @@ import { useModelsAgents } from "./composables/useModelsAgents.ts";
 import { createAgentsLibraryResource } from "./composables/agentsLibrary.ts";
 import { useAppUpdate } from "./composables/useAppUpdate.ts";
 import { useSessionWindow } from "./composables/useSessionWindow.ts";
+import { useAndroidAppBack } from "./composables/useAndroidAppBack.ts";
 import { useTurnStream } from "./composables/useTurnStream.ts";
 import { useReroll } from "./composables/useReroll.ts";
 import { usePreview } from "./composables/usePreview.ts";
@@ -80,6 +81,7 @@ const sessionbarRef = ref<InstanceType<typeof SessionBar> | null>(null);
 const payloadbarRef = ref<InstanceType<typeof ContextWorkspace> | null>(null);
 const composerRef = ref<InstanceType<typeof Composer> | null>(null);
 const overlaysRef = ref<InstanceType<typeof Overlays> | null>(null);
+const settingsModalRef = useTemplateRef<InstanceType<typeof SettingsModal>>("settingsModal");
 const activeChatMenu = provideChatMenus();
 // 整列共享一个媒体查询，切换布局时同步收起旧的操作菜单。
 const actionLayout = typeof window === "undefined" ? undefined : window.matchMedia?.("(max-width: 700px), (pointer: coarse)");
@@ -1662,6 +1664,38 @@ const { onlineClients } = useLiveSync({
   },
 });
 
+function canReturnWithinApp(): boolean {
+  return !!(
+    document.querySelector(".v-overlay.v-overlay--active, .palette:not(.hidden), .picker:not(.hidden)")
+    || activeChatMenu.value
+    || overlaysRef.value?.isPaletteOpen()
+    || overlaysRef.value?.isPickerOpen()
+    || accountOpen.value
+    || settingsOpen.value
+    || sessionSettingsId.value
+    || messageEditTarget.value
+    || summaryEditTarget.value
+    || (chatVisible.value && workspace.value !== "chat")
+    || (window.matchMedia("(max-width: 700px)").matches && !leftHidden.value)
+  );
+}
+
+function returnWithinApp(): void {
+  // Let the topmost Vuetify dialog/menu own its Escape close and focus restoration.
+  if (document.querySelector(".v-overlay.v-overlay--active")) {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+    return;
+  }
+  if (overlaysRef.value?.isPickerOpen()) { overlaysRef.value.hidePicker(); return; }
+  if (overlaysRef.value?.isPaletteOpen()) { overlaysRef.value.hidePalette(); return; }
+  if (sessionSettingsId.value) { sessionSettingsId.value = null; return; }
+  if (settingsOpen.value) { settingsModalRef.value?.handleAppBack(); return; }
+  if (accountOpen.value) { leaveAccount(); return; }
+  if (activeChatMenu.value) { activeChatMenu.value = null; return; }
+  if (window.matchMedia("(max-width: 700px)").matches && !leftHidden.value) { closeLeftDrawer(); return; }
+  if (chatVisible.value && workspace.value !== "chat") selectWorkspace("chat");
+}
+
 onMounted(() => {
   installSidePanels();
   startTasksPolling();
@@ -1682,6 +1716,12 @@ onMounted(() => {
     toast(`启动失败：${errText(err)}`, "error");
   });
 });
+const refreshAndroidBack = useAndroidAppBack({ canGoBack: canReturnWithinApp, onBack: returnWithinApp });
+watch(
+  [settingsOpen, accountOpen, sessionSettingsId, messageEditTarget, summaryEditTarget, workspace, activeChatMenu, leftHidden],
+  refreshAndroidBack,
+  { flush: "post" },
+);
 onUnmounted(() => {
   uninstallViewportFit?.();
   uninstallViewportFit = null;
@@ -1943,8 +1983,8 @@ onUnmounted(() => {
     </VTabsWindowItem>
         </VTabsWindow>
       </section>
-      <SettingsModal
-        v-if="settingsOpen"
+      <SettingsModal v-if="settingsOpen"
+        ref="settingsModal"
         :only="settingsOnly"
         :focus-agent-id="agentFocus"
         :ask="askConfirm"

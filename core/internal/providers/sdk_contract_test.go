@@ -169,6 +169,17 @@ func TestResponseStreamEmitsFinalTextWithoutDeltas(t *testing.T) {
 	}
 }
 
+func TestResponseStreamReportsLastEventWhenTerminalIsMissing(t *testing.T) {
+	frames := strings.Join([]string{
+		`data: {"type":"response.created","response":{"id":"resp_cut"}}`,
+		`data: {"type":"response.output_text.delta","output_index":0,"delta":"半截回答"}`,
+	}, "\n\n") + "\n\n"
+	_, err := readResponseStream(200, strings.NewReader(frames), nil)
+	if err == nil || !strings.Contains(err.Error(), `response.output_text.delta`) || !strings.Contains(err.Error(), `resp_cut`) {
+		t.Fatalf("截断错误应指出末事件和 response id：%v", err)
+	}
+}
+
 func TestResponseRejectsPartialCalls(t *testing.T) {
 	added := `data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc1","call_id":"c1","name":"lookup","arguments":""}}` + "\n\n"
 	delta := `data: {"type":"response.function_call_arguments.delta","output_index":0,"item_id":"fc1","delta":"{}"}` + "\n\n"
