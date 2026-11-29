@@ -9,6 +9,7 @@ const miuixControls = {
   "miuix-control-radius": "16px",
   "miuix-popup-radius": "20px",
   "miuix-option-radius": "12px",
+  "miuix-dialog-radius": "32px",
   "miuix-focus-width": "2px",
 };
 // 字段填充色独立于二级选中容器；控件几何与状态仍由 Vuetify 主题令牌驱动。
@@ -95,7 +96,7 @@ export const appThemes = {
   // 用灰白与纯黑区分底面，蓝色适配 Web 文本对比度；其余语义色继承同亮暗的 MD3。
   "miuix-light": {
     dark: false,
-    variables: miuixControls,
+    variables: { ...miuixControls, "miuix-window-dimming-opacity": 0.30 },
     colors: {
       background: "#f7f7f7",
       surface: "#f7f7f7",
@@ -125,7 +126,7 @@ export const appThemes = {
   },
   "miuix-dark": {
     dark: true,
-    variables: miuixControls,
+    variables: { ...miuixControls, "miuix-window-dimming-opacity": 0.60 },
     colors: {
       background: "#000000",
       surface: "#000000",

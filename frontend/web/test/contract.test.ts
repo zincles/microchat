@@ -1737,6 +1737,7 @@ test("Miuix 配色：两套强调色与正文在各自底面保持文本对比�
     for (const [ink, surface] of [
       ["on-surface", "background"], ["on-surface", "miuix-field-surface"],
       ["on-surface", "surface-container"],
+      ["on-surface", "surface-bright"],
       ["on-surface-variant", "surface-container-highest"], ["primary", "surface-container-high"],
       ["on-primary", "primary"], ["on-primary-container", "primary-container"],
       ["on-secondary-container", "secondary-container"],
