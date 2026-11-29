@@ -143,7 +143,7 @@ defineExpose({ submit, setRunning });
 </template>
 
 <style scoped>
-/* 输入卡只用一层表面，圆角与下方两个圆形按钮共用一套几何。 */
+/* 输入卡只用一层表面，文字区不单独填底。 */
 .composer-shell {
   --composer-radius: 24px;
   --composer-border: 1px;
@@ -160,6 +160,17 @@ defineExpose({ submit, setRunning });
 }
 .composer-shell:focus-within {
   border-color: var(--md-primary);
+}
+/* 聊天输入是常驻容器，不使用搜索框和表单字段的填充色。 */
+.composer-shell:is(.v-theme--miuix-light, .v-theme--miuix-dark) {
+  --composer-radius: var(--v-miuix-control-radius);
+  --composer-border: 0px;
+  /* 圆角小于触屏按钮半径，工具栏独立留一格内距。 */
+  --composer-corner-inset: var(--chat-space);
+  background-color: var(--md-surface-container);
+}
+.composer-shell:is(.v-theme--miuix-light, .v-theme--miuix-dark):focus-within {
+  box-shadow: inset 0 0 0 var(--v-miuix-focus-width) var(--md-primary);
 }
 .composer-shell :deep(.v-field) {
   background: transparent;

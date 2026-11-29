@@ -2535,20 +2535,6 @@ body.theme-changing *::after {
 .v-theme--miuix-light .v-btn[aria-haspopup="menu"],
 .v-theme--miuix-dark .v-btn[aria-haspopup="menu"] { border-radius: var(--v-miuix-control-radius); }
 
-/* 搜索栏和聊天输入卡也采用 Miuix 的填充输入外形。 */
-.v-theme--miuix-light #composer .composer-shell,
-.v-theme--miuix-dark #composer .composer-shell {
-  --composer-radius: var(--v-miuix-control-radius);
-  --composer-border: 0px;
-  /* 16px 圆角不够与按钮同心，工具栏独立保留一格内距。 */
-  --composer-corner-inset: var(--chat-space);
-  border: 0;
-  background: rgb(var(--v-theme-miuix-field-surface));
-}
-.v-theme--miuix-light #composer .composer-shell:focus-within,
-.v-theme--miuix-dark #composer .composer-shell:focus-within {
-  box-shadow: inset 0 0 0 var(--v-miuix-focus-width) rgb(var(--v-theme-primary));
-}
 .v-theme--miuix-light #chat-controls .model-search,
 .v-theme--miuix-dark #chat-controls .model-search,
 #app .session-search-dialog:is(.v-theme--miuix-light, .v-theme--miuix-dark) .session-search-field input {

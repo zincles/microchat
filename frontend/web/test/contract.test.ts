@@ -1736,6 +1736,7 @@ test("Miuix 配色：两套强调色与正文在各自底面保持文本对比�
     const colors = appThemes[id].colors;
     for (const [ink, surface] of [
       ["on-surface", "background"], ["on-surface", "miuix-field-surface"],
+      ["on-surface", "surface-container"],
       ["on-surface-variant", "surface-container-highest"], ["primary", "surface-container-high"],
       ["on-primary", "primary"], ["on-primary-container", "primary-container"],
       ["on-secondary-container", "secondary-container"],
@@ -1758,8 +1759,6 @@ test("Miuix：输入控件填充、字段 focus ring 与选择列表使用原生
   assert.match(css, /\.v-list-item--active[\s\S]{0,160}primary-container/, "菜单选中项未使用 Miuix 主色容器");
   assert.match(css, /\.v-list:is\([^)]*miuix[^)]*\) \.v-list-item\s*\{[^}]*var\(--v-miuix-option-radius\)/,
     "Miuix 菜单项未采用独立圆角");
-  assert.match(css, /\.v-theme--miuix-light #composer \.composer-shell[\s\S]*?var\(--v-theme-miuix-field-surface\)/,
-    "聊天输入外壳未加入 Miuix 文本输入表面");
   assert.match(css, /#chat-controls \.model-search[\s\S]{0,400}var\(--v-theme-miuix-field-surface\)/,
     "模型搜索框未切换为 Miuix 填充输入样式");
   assert.match(css, /#app \.session-search-dialog:is\([^)]*miuix[^)]*\) \.session-search-field input[\s\S]{0,180}var\(--v-theme-miuix-field-surface\)/,
