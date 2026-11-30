@@ -2480,34 +2480,40 @@ body.theme-changing *::after {
   border-bottom: 0;
 }
 
-/* 参考 Miuix 的独立胶囊与相连轨道，沿用工作区的 Vuetify 页签交互。 */
-.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) #context-workspace :is(.context-tabs, .compact-subtabs) {
-  --tab-bg: var(--md-surface-container);
-  --tab-selected-bg: var(--md-primary);
-  --tab-selected-fg: var(--md-on-primary);
-  height: auto;
+/* Miuix 页签共用轨道，只有轨道上的指示器移动。 */
+.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) :is(.workspace-tabs, .context-tabs, .compact-subtabs) {
+  --tab-count: 2;
+  --tab-index: 0;
+  --tab-indicator-inset: 3px;
+  --tab-indicator-bg: var(--md-surface-bright);
   border: 0;
+  border-radius: var(--md-shape-full);
+  background: var(--md-surface-container);
+  overflow: hidden;
 }
-.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) #context-workspace .compact-subtabs {
+.v-application.v-theme--miuix-dark :is(.workspace-tabs, .context-tabs, .compact-subtabs) {
+  --tab-indicator-bg: var(--md-surface-container-highest);
+}
+.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) #context-workspace :is(.context-tabs, .compact-subtabs) {
+  width: calc(100% - 2 * var(--chat-inset));
+  max-width: calc(var(--tab-count) * 9em);
+  height: auto;
   margin-inline: var(--chat-inset);
   padding: 0;
-  --tab-selected-bg: var(--md-surface-container-highest);
-  --tab-selected-fg: var(--md-on-surface);
 }
-.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) #context-workspace :is(.context-tabs, .compact-subtabs) .v-slide-group__content {
-  gap: calc(var(--chat-space) * 0.75);
-  flex: 1 1 0;
+.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) .context-tabs:has(.v-tab:nth-child(4)) { --tab-count: 4; }
+.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) .compact-subtabs { --tab-count: 3; }
+.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) :is(.workspace-tabs, .context-tabs, .compact-subtabs) .v-slide-group__content {
+  display: grid;
+  grid-template-columns: repeat(var(--tab-count), minmax(0, 1fr));
+  flex: 1 1 auto;
   min-width: 0;
+  isolation: isolate;
 }
 .v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) #context-workspace :is(.context-tabs, .compact-subtabs) .v-tab {
-  flex: 1 1 0;
-  max-width: 9em;
+  max-width: none;
   height: auto;
   min-height: var(--md-touch-target);
-  border-radius: var(--md-shape-full);
-  background: var(--tab-bg);
-  color: var(--md-on-surface-variant);
-  white-space: normal;
   text-align: center;
   line-height: 1.2;
 }
@@ -2516,44 +2522,42 @@ body.theme-changing *::after {
   white-space: normal;
   text-wrap: balance;
 }
-.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) #context-workspace :is(.context-tabs, .compact-subtabs) .v-tab--selected {
-  background: var(--tab-selected-bg);
-  color: var(--tab-selected-fg) !important;
-  font-weight: 600 !important;
+.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) :is(.workspace-tabs, .context-tabs, .compact-subtabs) .v-tab {
+  border-radius: var(--md-shape-full);
+  color: var(--md-on-surface-variant);
 }
-.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) #context-workspace :is(.context-tabs, .compact-subtabs) .v-tab:focus-visible {
+.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) :is(.workspace-tabs, .context-tabs, .compact-subtabs) .v-tab:focus-visible {
   outline: 2px solid var(--md-primary);
   outline-offset: -2px;
 }
-.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) :is(#chat-controls .workspace-tabs, #context-workspace .context-tabs, #context-workspace .compact-subtabs) .v-tab > .v-btn__overlay {
-  border-radius: inherit;
-}
-.v-application.v-theme--miuix-dark #chat-controls .workspace-tabs {
-  --workspace-tab-indicator: var(--md-surface-container-highest);
+.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) :is(.workspace-tabs, .context-tabs, .compact-subtabs) .v-tab {
+  & > .v-btn__overlay { border-radius: inherit; }
+  &.v-tab--selected > .v-btn__overlay, & > .v-ripple__container { display: none; }
 }
 @media (forced-colors: none) {
-  .v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) #chat-controls .workspace-tabs .v-tab {
-    isolation: isolate;
-    border-radius: var(--md-shape-full);
-  }
-  .v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) #chat-controls .workspace-tabs .v-tab--selected {
+  .v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) :is(.workspace-tabs, .context-tabs, .compact-subtabs) .v-tab--selected {
     color: var(--md-on-surface) !important;
   }
-  .v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) #chat-controls .workspace-tabs .v-btn__content {
-    position: static;
+  .v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) :is(.workspace-tabs, .context-tabs, .compact-subtabs) .v-tab__slider { display: none; }
+  .v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) :is(.workspace-tabs, .context-tabs, .compact-subtabs) .v-slide-group__content {
+    &:has(> .v-tab:nth-child(2)[aria-selected="true"]) { --tab-index: 1; }
+    &:has(> .v-tab:nth-child(3)[aria-selected="true"]) { --tab-index: 2; }
+    &:has(> .v-tab:nth-child(4)[aria-selected="true"]) { --tab-index: 3; }
+    &::before {
+      content: "";
+      position: absolute;
+      z-index: -1;
+      inset-block: var(--tab-indicator-inset);
+      inset-inline-start: calc(100% / var(--tab-count) * var(--tab-index) + var(--tab-indicator-inset));
+      inline-size: calc(100% / var(--tab-count) - 2 * var(--tab-indicator-inset));
+      border-radius: var(--md-shape-full);
+      background: var(--tab-indicator-bg);
+      pointer-events: none;
+      @media (prefers-reduced-motion: no-preference) {
+        transition: inset-inline-start var(--md-dur-200) var(--md-ease-standard);
+      }
+    }
   }
-  .v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) #chat-controls .workspace-tabs .v-tab__slider {
-    inset: 3px;
-    width: auto;
-    height: auto;
-    z-index: -1;
-    border-radius: var(--md-shape-full);
-    background: var(--workspace-tab-indicator, var(--md-surface-bright));
-  }
-  .v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) #context-workspace :is(.context-tabs, .compact-subtabs) .v-tab__slider { display: none; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) #chat-controls .workspace-tabs .v-tab__slider { transform: none !important; }
 }
 
 /* Miuix：outlined 字段使用独立中性填充底与圆角；
