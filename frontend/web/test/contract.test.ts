@@ -2171,8 +2171,8 @@ test("渠道编辑器：协议下拉来自后端，界面不自己列协议表",
   // ③ 选项确实来自后端给的那一份
   assert.match(code, /curPreset\.value\?\.protocol_options/, "协议选项没接后端的 protocol_options");
   assert.match(code, /protocolChoices\.value\.map\(\(option\) => \(\{ label: option\.label, value: option\.protocol \}\)\)/, "下拉没渲染 protocolChoices");
-  // ④ 选了之后要有一句人话（下拉一关就只剩 id，用户没法判断区别）
-  assert.match(code, /\{\{ protocolHint \}\}/, "选中的协议没有一句人话");
+  // ④ 接口说明通过字段旁的问号提供。
+  assert.match(code, /<HelpTip[^>]*:text="protocolHint"/, "选中的协议缺少帮助提示");
   // ⑤ 显示只用中文名；内部 id 附在显示名里（VSelect 没有 option 的 title）
   assert.match(code, /label: p\.name \+ \(p\.vendor \?/, "服务商没显示中文名 / 内部 id");
   assert.match(code, /label: option\.label, value: option\.protocol/, "接口类型没显示中文名");
@@ -2216,8 +2216,8 @@ test("渠道编辑器：vendor 分组 / 先 vendor 后 id / 端点给出实际�
   assert.match(code, /primaryPresets/, "vendor 没按 primary 分组");
   assert.match(code, /vendorOptions = computed\(\(\) => \[\.\.\.primaryPresets\.value, \.\.\.otherPresets\.value\]/, "vendor 没按 primary/other 合并成 VSelect 选项");
   // ② 顺序：服务商在 id 前面（id 是改服务商时会跟着变的格，先填等于白填）
-  const vendorAt = code.indexOf("<span>服务商</span>");
-  const idAt = code.indexOf("<span>渠道标识</span>");
+  const vendorAt = code.indexOf(">服务商</label>");
+  const idAt = code.indexOf(">渠道标识</label>");
   assert.ok(vendorAt > 0 && idAt > 0, "找不到服务商 / id 那两格");
   assert.ok(vendorAt < idAt, "该先问服务商、再问 id（id 会跟着服务商变）");
   // ③ 端点那一格要说出"真会打到哪儿"（留空 = 用预设，光靠 placeholder 说不清）
@@ -2344,7 +2344,8 @@ test("渠道最大并发：编辑器可设，0 = 不限，高级压缩会与它�
   const api = readFileSync(join(SRC, "api", "client.ts"), "utf8");
   assert.match(editor, /maxConcurrency/, "渠道编辑器没有最大并发状态");
   assert.match(editor, /max_concurrency/, "保存体里没有 max_concurrency");
-  assert.match(editor, /最大并发（0 = 不限）/, "没有最大并发输入项");
+  assert.match(editor, /<VTextField[^>]*v-model="maxConcurrency"[^>]*type="number"/, "没有最大并发输入项");
+  assert.match(editor, /<HelpTip[^>]*0 表示不限/, "最大并发未说明 0 的含义");
   assert.match(api, /providerPresets/, "API 客户端丢了预设入口");
 });
 
@@ -3571,7 +3572,7 @@ test("渠道标识可改：编辑态输入框可用、保存发 new_id、成功�
   const editor = readFileSync(join(SRC, "components", "ProviderEditor.vue"), "utf8");
   const settings = readFileSync(join(SRC, "components", "SettingsModal.vue"), "utf8");
 
-  const idField = editor.match(/<span>渠道标识<\/span><VTextField[^>]*>/);
+  const idField = editor.match(/<VTextField[^>]*v-model="pid"[^>]*>/);
   assert.ok(idField, "找不到渠道标识那一格");
   assert.ok(!/disabled/.test(idField[0]), "编辑态仍然禁用了渠道标识（用户明确要能改）");
   assert.match(editor, /body\.new_id = nextID/, "保存时没有把新标识发出去");
@@ -3587,7 +3588,7 @@ test("渠道标识可改：编辑态输入框可用、保存发 new_id、成功�
 // 别名只走 alias 字段（空 = 清），id 只走 new_id；别让改别名把会话 / 模型引用一起搬走。
 test("渠道别名：编辑框可填、保存发 alias，不碰 new_id", () => {
   const editor = readFileSync(join(SRC, "components", "ProviderEditor.vue"), "utf8");
-  assert.match(editor, /<span>显示别名（可选）<\/span><VTextField[^>]*v-model="alias"/, "找不到别名那一格");
+  assert.match(editor, /<VTextField[^>]*v-model="alias"/, "找不到别名那一格");
   assert.match(editor, /alias\.value = p\.alias \?\? ""/, "编辑态没带入已保存的别名");
   assert.match(editor, /body\.alias = alias\.value\.trim\(\)/, "保存时没有把别名发出去");
   assert.ok(!/body\.new_id = alias/.test(editor), "别名被当成渠道标识发了");

@@ -346,8 +346,7 @@ delete(AA)           # 删除
   表把它们摆进下拉，那是递给人一个按下去必炸的选项。
   **新建渠道的流程**（2026-10-28）：先问「服务商」再问「渠道标识」（标识会跟着服务商变，先填等于白填）——
   换 vendor 时 id 跟着变，**但只在 id 还是自动填的那个时才动**（手填过就不抢方向盘，判据是纯函数
-  `providerIdForNextVendor`，住 `frontend/web/src/utils/format.ts`）；vendor 下拉按后端的 `primary` 分成
-  「常见」/「其它预设」两组；端点那一格留空时会把**真会打到的地址**显示出来（"空"不等于"没有端点"）。
+  `providerIdForNextVendor`，住 `frontend/web/src/utils/format.ts`）。新建菜单省略本地示例。带默认地址的托管聊天服务预设只要求配置密钥，优先选择 Responses，其次选择对话补全。编辑已有渠道、自定义和本地渠道保留接口类型及地址。字段旁的问号说明实际地址与填写规则。
   渠道上的 **`max_concurrency`**（2026-11-05）：同一 provider id 的全局信号量，0 = 不限；
   所有真网络 `Chat` / `Complete` 都过它（dummy/本地假上游不占槽）。高级压缩的 `concurrency`
   是作业上限，最终并发 = min(作业值, 该渠道剩余槽位)。
