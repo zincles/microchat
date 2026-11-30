@@ -14,7 +14,7 @@ node --import tsx --test test/readingContinuity.test.ts  # 示例：只跑行为
 npm run build
 ```
 
-`npm run typecheck` 检查严格档与 App 组装档。测试使用 `tsx` 和 Node test runner。`dist/` 和 `node_modules/` 不入库。后端另起，或使用本机容器的 `8787`。Vite 在本地开发时代理安全入口和 `/api`，默认目标为 `127.0.0.1:8787`。首次打开 `/login` 获取调试 Cookie。验证完整页面访问边界时用 Go 的 `-web-dir` 提供构建产物。
+`npm run typecheck` 检查严格档与 App 组装档。测试使用 `tsx` 和 Node test runner。`dist/` 和 `node_modules/` 不入库。后端另起，或使用本机容器的 `8787`。Vite 在本地开发时代理安全入口和 `/api`，默认目标为 `127.0.0.1:8787`。安全入口默认关闭，启用后可从配置的入口路径获取调试 Cookie。验证完整页面访问边界时用 Go 的 `-web-dir` 提供构建产物。
 
 ## 聊天界面的约定
 

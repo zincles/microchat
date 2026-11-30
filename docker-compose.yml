@@ -1,5 +1,5 @@
-# microchat 单容器部署：Go 在 8788 同源提供前端产物和 /api，访问 /login 获取调试 Cookie。
-# 8787 是本机 API 口，使用同一 Cookie 检查。
+# microchat 单容器部署：Go 在 8788 同源提供前端产物和 /api，8787 是本机 API 口。
+# 安全入口默认关闭，启用后两个端口共用 Cookie 检查。
 #
 # 版本全部钉死：镜像见 Dockerfile（两个 base 按 digest 锁死）；npm 依赖走 package-lock
 # （entrypoint 用 npm ci）；Go 依赖走 go.mod/go.sum；工具链版本由镜像里的 Go/Node 定。

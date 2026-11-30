@@ -70,6 +70,11 @@ func TestAccessGate(t *testing.T) {
 		return resp
 	}
 
+	assertResponse(http.MethodGet, "/api/v1/health", "", nil, nil, 200, `"ok"`)
+	assertResponse(http.MethodGet, securityAPI, "", nil, nil, 200, `"enabled":false`)
+	assertResponse(http.MethodPost, "/login", "", nil, nil, 404, "404 page not found")
+	assertResponse(http.MethodPut, securityAPI, `{"enabled":true,"entrance":"/login","unauthorized":"blackhole"}`, nil, nil, 200, `"enabled":true`)
+
 	for _, path := range []string{"/", "/assets/app.js", "/api/v1/health", "/%6cogin"} {
 		if _, _, err := request(srv, http.MethodGet, path, "", nil, nil); !errors.Is(err, io.EOF) {
 			t.Fatalf("未授权请求 %s 应当直接断开，实际错误 %v", path, err)

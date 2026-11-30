@@ -24,9 +24,9 @@ cd microchat
 docker compose up -d
 ```
 
-默认启用安全入口。打开 <http://127.0.0.1:8788/login>，点击「获取合法Cookie」进入应用。`8788` 同源提供页面和 API，`8787` 是本机 API 端口。需要安装 PWA 时使用 HTTPS（`localhost` 例外）。
+打开 <http://127.0.0.1:8788> 进入应用。安全入口默认关闭。`8788` 同源提供页面和 API，`8787` 是本机 API 端口。需要安装 PWA 时使用 HTTPS（`localhost` 例外）。
 
-「设置 → 安全」可启停安全入口，并修改入口路径和未授权响应。关闭后，首页和 API 可直接访问，无需 Cookie。开关与配置随 `data/config/security.json` 保存，修改立即生效。默认黑洞会由 Go 中止连接或请求流，反代可能将上游中断转成 `502`。旧版 PWA 若仍在显示离线壳，清除该站点的 Service Worker 和缓存后再打开入口。
+「设置 → 安全」可启用安全入口，并修改入口路径和未授权响应。启用后，默认在 `/login` 点击「获取合法Cookie」进入应用。开关与配置随 `data/config/security.json` 保存，修改立即生效。黑洞会由 Go 中止连接或请求流，反代可能将上游中断转成 `502`。旧版 PWA 若仍在显示离线壳，清除该站点的 Service Worker 和缓存后重新打开应用。
 
 会话库、配置与背景都在 `data/`，默认配置目录是 `data/config/`。备份或迁移整个数据目录；若单独指定了配置目录，记得另存。不要把数据或渠道密钥提交到 Git。只改源码用 `docker compose restart`；改镜像或依赖构建层用 `docker compose up -d --build`，改端口映射要重建容器。
 

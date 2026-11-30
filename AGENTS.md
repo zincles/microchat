@@ -162,7 +162,7 @@ podman compose restart                                    # ← **每次提交�
 
 ## Docker 部署（单容器，2026-10-14 用户定）
 
-**`git clone` → `docker compose up -d` → 开 `http://127.0.0.1:8788/login`**。点击「获取合法Cookie」后进入聊天。
+**`git clone` → `docker compose up -d` → 开 `http://127.0.0.1:8788`**。安全入口默认关闭，可在「设置 → 安全」启用。
 
 - **一个容器、一个 Go 进程**。Go 在 `8788` 同源提供 Vite 产物和 `/api/v1`，在 `8787` 提供本机开发 API。两个端口发布到宿主机的 `127.0.0.1`，共用安全设置和 Cookie 校验。反代指向 `8788`。
 - 调试入口允许直接领取 Cookie。公网访问仍由反代提供 TLS 与鉴权。黑洞模式在 Go 端中止请求，反代可能将上游中断转换成 `502`。
@@ -737,7 +737,7 @@ Mermaid chunk 在首次渲染时向已通过 Cookie 校验的网页入口请求�
 - **不要照旧版补回来** ✗ —— 旧版是参照，不是目标；要加先改这张表。
 ### 访问边界
 
-「设置 → 安全」将启用状态、入口路径和未授权响应保存到 `data/config/security.json`，即时生效。缺少 `enabled` 的配置按启用处理。关闭后首页和业务 API 无需 Cookie，调试登录路径停止签发 Cookie，已保存的入口路径和响应方式仍可用于再次启用。签名密钥随实例持久化，只在服务端读取，Cookie 有效期 30 天。早期数据库遗留的账号表和归属列由 store 的兼容清理处理。
+「设置 → 安全」将启用状态、入口路径和未授权响应保存到 `data/config/security.json`，即时生效。配置文件缺失或缺少 `enabled` 时默认关闭。关闭后首页和业务 API 无需 Cookie，调试登录路径停止签发 Cookie，已保存的入口路径和响应方式仍可用于再次启用。签名密钥随实例持久化，只在服务端读取，Cookie 有效期 30 天。早期数据库遗留的账号表和归属列由 store 的兼容清理处理。
 ### 跨客户端实时更新
 
 `POST /api/v1/live/heartbeat` 接收 `{client_id}`，回 `{online_clients}`；`GET /api/v1/live/events` 是全局 SSE，发 `session_changed` / `session_deleted`（`{session_id, revision}`）、`presence`（`{online_clients}`）与 `agents_changed`（`{}`）。客户端以 `localStorage` 的 `mc_client_id` 标识浏览器 profile，同 profile 多标签共用一票；在线数是最多 90 秒租约、进程内近似计数，不代表用户身份。SSE 只发失效通知，不带消息正文、令牌或渠道数据；断线重连后客户端重新核对快照。
