@@ -1,6 +1,6 @@
 # AGENTS.md — 工程约定
 
-MicroChat 是单人自托管聊天应用：Go + SQLite 后端与 Vue Web 前端。当前优先完善聊天，左栏「生图」「项目」仍是占位，远程 Runner 只记在延期设计中。调试安全入口签发 Cookie，账号功能尚未接入。部署边界见 [README.md](README.md)。
+MicroChat 是单人自托管聊天应用，采用 Go + SQLite 后端和 Vue Web 前端。左栏提供聊天与生图工作区，「项目」为占位。调试安全入口签发 Cookie，账号功能尚未接入。部署边界见 [README.md](README.md)。
 
 ## 文档分工
 
@@ -63,6 +63,7 @@ reminder/                  ← 专题参考（`tool-calls.md` 工具调用 / `je
 | `abilities` | 能力身份（枚举） | 产出不进历史/树/变量；失败不阻塞一轮；**缺条目 = 默认全开** |
 | `template` | ST 控制宏求值 | `setvar/getvar`、`trim`、`//` 注释、`lastUserMessage` 按文本顺序执行；变量由调用方作用域持有；未知宏保留；**不递归** |
 | `chat` | 一轮生成怎么跑 | 拿到整段才 INSERT；出站装配前按 Agent 的 `preset_id` 现读原始预设（解析成 prompt entries；不复制） |
+| `imagegen` | 独立生图任务 | 一次生成一张图，同一时刻一个任务。上游返回成功后，将图片及其参数一次写入 SQLite。 |
 | `turn` | 这一轮的流细节 | 增量用于实时显示，游标读不消费。压缩进度在 `Registry.compactions` 按会话单独登记，对外读取快照。 |
 | `task` | 作业的身份 + 生死（= 一次上游请求的全程） | `defer` 兜底（**Go 没有 Drop**）；绝不留下僵尸条目；TaskID 是 UUIDv7、不进库；**按停只是「请求停止」**（真停不停由任务自己决定 —— 见「取消 = 没做过」）|
 | `reroll` | 重摇的**候选列表**（进程内、会话级） | 候选**只在内存里**（不建表、不写库、Copy 不带走）；两个平行家族：**尾条 assistant**（reroll-message）与**没有父的摘要**（reroll-summary）；切换 = 就地换正文（消息 **UUID 不变** / 摘要 **id 不变**）；与生成**共用同一把闸**；**装配与摘要都不另写一份**（借 chat 的装配、借 compact 的生成半程）；**候选生成走流式**（普通消息族，流进 `turn` 缓冲、摇完清空；摘要族仍整段式走 compact 半程；**FlowAgent 不用消息重摇**：走 `POST .../regenerate`，用当前历史重跑整张图并原地换尾条） |
@@ -864,6 +865,10 @@ Mermaid chunk 在首次渲染时向已通过 Cookie 校验的网页入口请求�
 | GET | `/health` | `{"status","version"}` | 探针。入口启用时需带 Cookie |
 | GET | `/system/status` | 服务器资源快照 | Linux `/proc` 提供服务器可见的逻辑 CPU、短窗口 CPU 占用、总 RAM 和可用 RAM，以及进程 RSS。cgroup v2 可用时提供当前运行组的内存总量、匿名内存、文件缓存、峰值和本组上限。缺失指标省略。「设置 → 服务器 → 性能」在前台打开时每 2 秒尝试刷新，上一请求未结束时跳过这次采样。 |
 | GET/PUT | `/config/security` | `{enabled,entrance,unauthorized}` | 读取或保存安全设置。PUT 省略 `enabled` 时沿用现值。`unauthorized` 可为 `404`、`403`、`blackhole`。入口须为独立绝对路径。 |
+| GET | `/images?before=` | `{entries,next_before?}` | 分页读取全局生图历史。首页附带当前在跑的任务或最近一次未完成的结果。成功的图片及参数留在 SQLite。 |
+| POST | `/images` | `ImageJob` · 202 | `{provider,family,model,prompt,quality?}`。`gpt-image` 用 OpenAI 或兼容自定义渠道，支持 `size`。`grok-image` 用 xAI 或兼容自定义渠道，支持 `aspect_ratio` 和 `resolution`。模型 ID 原样透传到 `/images/generations`。已有任务在跑返回 409，通过 `/tasks/{task_id}/cancel` 请求取消。 |
+| GET | `/images/{image_id}/file` | 图片字节 | 返回已保存的 PNG、JPEG 或 WebP，`?download=1` 作附件下载。 |
+| DELETE | `/images/{image_id}` | 204 | 删除已归档的图片及其参数。 |
 | GET | `/update` | `UpdateStatus` | **当前提交**：`commit` / `short` / `branch` / `subject` / `dirty` / `changed_files` / `started_at` / `restart_supported`；另外 `remote_commit` / `remote_short` / `remote_subject` / `remote_error` = **origin 目标分支最新提交及标题**（`git ls-remote`，6s 超时；读不到只填 `remote_error`，不拖垮本地面板），`remote_relation` / `ahead` / `behind` = 本地与远端关系（`same` / `ahead` / `behind` / `diverged` / `unknown`；用 `merge-base --is-ancestor` + `rev-list --count`）。前端把 `remote_commit` 与 `commit` 比对，分「已是最新 / 本地领先 N / 远端有新提交 N / 已分叉」|
 | POST | `/update/pull` | `UpdatePullResult` · **202** | **拉取最新代码并请求重启**（2026-11-09 用户定）：只走 `git pull --ff-only`（不自动 merge、不 stash；脏工作区/分叉由 git 拒绝并原样回错），成功后写 `data/.restart-request` 让容器 entrypoint 重新编译并重启前后端。**要求同源**（Origin 的 host 必须等于 Host / X-Forwarded-Host；curl 无 Origin 放行）；宿主二进制没有 entrypoint ⇒ **409**，`restart_supported:false` 时界面不假装会自己回来 |
 | POST | `/update/rebase` | `UpdatePullResult` · **202** | **分叉时变基并重启**（2026-11-09 用户定）：`git pull --rebase` 把本地未推送提交重放到远端最新提交上；**失败会尽力 `git rebase --abort` 回原状**（半截 rebase 比失败更难收拾），错误里带 git 原文。同 Origin 闸与 409 条件同 `/update/pull`；成功后同样写重启标记。界面只在 `remote_relation = diverged` 时把主按钮切成「变基并重启」 |
@@ -1136,8 +1141,7 @@ Flow 的 `judge` 节点吃左侧 `state` 输入，节点配置里填 `provider`/
 
 - 布局：左会话栏（**2026-11-06 起 Gemini 式**：顶部 **Brand Title「MicroChat」+ 星芒标**，
   其下「＋开启新对话」，再下面是**占满栏宽的「对话 / 生图 / 项目」三面板切换**（`VBtnToggle`）。
-  切换会真的换下面那块：对话面板 = 原有会话列表 + 「开启新对话」；生图面板 = 空态 + 「新绘图任务」（点击只提示暂未接入）；
-  项目面板 = 空态 + 「暂定」按钮（disabled，不可点）。三处按钮位置/尺寸不变，只换文案。
+  「对话」显示会话列表，「生图」打开独立工作区并提供「新绘图任务」，「项目」仍为占位。
   **品牌右侧、收起键左侧**还有一颗三态主题键（太阳=亮色 / 月亮=暗色 / sun-moon=自动），无文字、**无背景**、按下立即切换；
   **左栏外壳 = Vuetify `VApp` + `VNavigationDrawer`**（2026-11-07）：App 根是 `<VApp>`（外层挂载点已经有 `#app`；VApp 再带 id 会产生重复 id），
   `SessionBar` 根是 `VNavigationDrawer`（`:model-value="true" permanent :scrim="false" :touchless="true"`）——
@@ -1150,6 +1154,7 @@ Flow 的 `judge` 节点吃左侧 `state` 输入，节点配置里填 `provider`/
   会话按**今天 / 昨天 / 一周内 / 一月内 / 更久**分组，高亮当前；每行一个「会话选项」菜单。`#content` 内聊天和设置互斥显示。
   **聊天没有通栏顶栏。** 左上是模型按钮，右上是工作区切换；中间无背景且不挡点击。左栏打开时只在栏内收起，关闭时在聊天、上下文／工作流、设置、关于与账户页显示打开按钮；窄屏也可点遮罩收起。上下文环在输入卡内、发送键左侧。
   聊天区的滚动口占满工作区；约束阅读宽度的是 `.messages-inner`，输入卡共用列宽。下方由 `--composer-h` 保留输入卡的实测高度，上方由 `--chat-controls-h` 给悬浮控件让位。
+- **生图**：左上选择渠道和生图模型，右上「工作 / 图库」切换。在「工作」的底部输入提示词并选画幅、画质，生成和取消不经过聊天 Agent。「图库」按生成时间倒序分页，汇总本服务器的成功结果，可下载、复用参数和删除。切走页面时任务继续运行，重新进入后从服务器同步。
 - 接线全在 `src/App.vue`（SFC 直接挂模板）；`src/api/client.ts` 只调 `/api/v1`；`src/utils/` 放纯函数（contract 测试钉住请求形状）。
 - **TypeScript 迁移（2026-11-06，完成）**：`src/` 下**已经没有 `.js`**，23 个 `.vue` 全部
   `lang="ts"`；`api/`、`utils/`、组件、入口与 `App.vue` 都是 TS。严格档 `tsconfig.json`

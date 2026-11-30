@@ -16,6 +16,7 @@ import (
 	"microchat/internal/chat"
 	"microchat/internal/compact"
 	"microchat/internal/config"
+	"microchat/internal/imagegen"
 	"microchat/internal/live"
 	"microchat/internal/model"
 	"microchat/internal/providers"
@@ -35,6 +36,7 @@ type Server struct {
 	rerolls *reroll.Service
 	tasks   *task.Registry
 	queues  *queue.Service // 队列任务（2026-11-01）：串行、一步失败即整体结束、可取消
+	images  *imagegen.Service
 	live    *live.Hub
 	mux     *http.ServeMux
 }
@@ -49,8 +51,13 @@ func New(st *store.Store, cfg config.Config, paths config.Paths, chatService *ch
 	compactService.Notifier = hub
 	s := &Server{store: st, config: cfg, paths: paths, chat: chatService, compact: compactService,
 		rerolls: rerollService, tasks: tasks, queues: queues, live: hub, mux: http.NewServeMux()}
+	s.images = imagegen.New(st, tasks)
 	s.mux.HandleFunc("POST /api/v1/live/heartbeat", s.liveHeartbeat)
 	s.mux.HandleFunc("GET /api/v1/live/events", s.live.ServeEvents)
+	s.mux.HandleFunc("GET /api/v1/images", s.listImages)
+	s.mux.HandleFunc("POST /api/v1/images", s.createImage)
+	s.mux.HandleFunc("GET /api/v1/images/{image_id}/file", s.getImageFile)
+	s.mux.HandleFunc("DELETE /api/v1/images/{image_id}", s.deleteImage)
 	// Go 1.22+ 的 ServeMux 原生支持 `GET /x/{id}` 这种模式 —— 连路由库都不需要。
 	s.mux.HandleFunc("GET /api/v1/health", s.health)
 	s.mux.HandleFunc("GET /api/v1/system/status", s.systemStatus)

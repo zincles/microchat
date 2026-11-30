@@ -29,13 +29,14 @@ const (
 	KindTitle         Kind = "title"          // 后台：给一条会话起标题（首次拿到回复之后自动一次）
 	KindJudgement     Kind = "judgement"      // 后台：Flow 的 JEV 判断节点（一段上游调用，骑会话 id）
 	KindRefreshModels Kind = "refresh_models" // 后台：从上游拉某个渠道的模型列表
+	KindImage         Kind = "image"          // 独立于聊天的图像生成
 )
 
 // Group：任务的**大类** —— 界面按它分组（2026-11-01 用户定：「要区分一般任务和 LLM 生成任务」）。
 //
-// 判据是**这一发会不会打上游**（与 `needsSession` 同一件事的两面）：
+// 判据是这一发会不会调模型。只有对话相关的作业需要会话 ID（见 needsSession）。
 //
-//	llm   —— 会调模型、烧 token：turn / reroll / compact / title / judgement（Flow 的 JEV 判断节点）
+//	llm   —— 模型调用：对话、重摇、压缩、起标题、判断、生图
 //	plain —— 不调模型，就是本地/HTTP 的活儿：refresh_models
 //
 // ⚠ **只在这一处分类**：`Kind.Group()` 是唯一权威，`Record.Group` 在 `Begin` 时由它填。
@@ -52,13 +53,13 @@ const (
 // Group：这个 kind 属于哪一类。**未知的 kind 一律算一般**（保守：不会把它误挂进"烧钱"那组）。
 func (k Kind) Group() Group {
 	switch k {
-	case KindTurn, KindReroll, KindCompact, KindCompactJob, KindTitle, KindJudgement:
+	case KindTurn, KindReroll, KindCompact, KindCompactJob, KindTitle, KindJudgement, KindImage:
 		return GroupLLM
 	}
 	return GroupPlain
 }
 
-// needsSession：这个作业会调模型吗 —— 会调的**必须**带会话 id。
+// needsSession：对话相关的模型调用必须带会话 ID。独立的生图有自己的图片 ID。
 //
 // 理由不是记账好看：辅助调用要**骑同一个会话 id**（`x-opencode-session` 那类头，网关按它路由、
 // 前缀缓存也认它）⇒ 缺了要么被上游 400、要么把请求甩进"另一个会话"。
@@ -97,6 +98,8 @@ func (k Kind) Label() string {
 		return "判断"
 	case KindRefreshModels:
 		return "刷新模型"
+	case KindImage:
+		return "生图"
 	default:
 		return string(k)
 	}
@@ -170,7 +173,7 @@ type Guard struct {
 
 // Begin：挂号。`title` 是面板上那一行字（例如「生成 · 会话 3f2a」）。
 //
-// **会调模型的作业必须带会话 id** ⇒ 缺了**当场炸**（见 `needsSession`）。
+// 对话相关的模型调用必须带会话 ID（见 needsSession）。
 func (r *Registry) Begin(kind Kind, sessionID *string, title string) *Guard {
 	return r.BeginChild(kind, sessionID, title, "")
 }

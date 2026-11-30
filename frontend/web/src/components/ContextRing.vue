@@ -188,7 +188,7 @@ const GROUP_LABELS: Record<string, string> = { llm: "模型调用", plain: "其�
 // 任务种类的人话名（原始 kind 是给机器看的，`refresh_models` 这种不该出现在面板里）。
 const TASK_KIND_LABELS: Record<string, string> = {
   refresh_models: "刷新模型", turn: "对话", compact: "压缩", compact_job: "分段压缩",
-  title: "起标题", reroll: "重摇", judgement: "判断",
+  title: "起标题", reroll: "重摇", judgement: "判断", image: "生图",
 };
 // 复合作业的面板层级：父 Job 一行，子 Task 缩进挂在下面。
 // 只按 parent_id 排；不做“猜测式”归并（父不在这一屏就把它当独立行，别丢）。

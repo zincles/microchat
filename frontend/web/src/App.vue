@@ -21,6 +21,7 @@ import ChatControls from "./components/ChatControls.vue";
 import ContextRing from "./components/ContextRing.vue";
 import AgentMenu from "./components/AgentMenu.vue";
 import AccountPane from "./components/AccountPane.vue";
+import ImageWorkspace from "./components/ImageWorkspace.vue";
 import SessionBar from "./components/SessionBar.vue";
 import SidebarToggle from "./components/SidebarToggle.vue";
 import AnswerTranscript from "./components/AnswerTranscript.vue";
@@ -163,7 +164,28 @@ let sessionID: string | null = null;
 // 缓存只当"先用着的快照"：进会话后按需在后台补一次（见 enterSession），不拿它当真相。
 const brandPrefs = ref(prefsSnapshot());
 const accountOpen = ref(false);
-const chatVisible = computed(() => !settingsOpen.value && !accountOpen.value);
+const sidebarMode = shallowRef<"chat" | "image" | "project">("chat");
+const imageOpened = shallowRef(false);
+const imageDraft = shallowRef(0);
+const mainWorkspaceVisible = computed(() => !settingsOpen.value && !accountOpen.value);
+const chatVisible = computed(() => mainWorkspaceVisible.value && sidebarMode.value !== "image");
+const imageVisible = computed(() => mainWorkspaceVisible.value && sidebarMode.value === "image");
+watch(sidebarMode, () => { activeChatMenu.value = null; });
+
+function selectSidebarMode(mode: typeof sidebarMode.value): void {
+  const wasImage = sidebarMode.value === "image";
+  sidebarMode.value = mode;
+  if (mode === "image") imageOpened.value = true;
+  if (wasImage || mode === "image") {
+    accountOpen.value = false;
+    closeSettings();
+  }
+}
+
+function newImageDraft(): void {
+  selectSidebarMode("image");
+  imageDraft.value++;
+}
 
 function toggleLeftFromButton(event: MouseEvent): void {
   toggleLeft();
@@ -398,7 +420,7 @@ const {
   onWindowLoaded: () => { if (treeVisible.value) refreshTree(false); },
 });
 
-watch(() => !settingsOpen.value && workspace.value === "chat", (visible) => {
+watch(() => chatVisible.value && workspace.value === "chat", (visible) => {
   if (visible) restoreReadingPosition();
   else rememberReadingPosition();
 });
@@ -623,7 +645,7 @@ const {
   isFlow: () => currentAgentIsFlow.value,
   payloadbarRef,
   setMacros: (report) => contextRingRef.value?.setMacros(report),
-  isVisible: () => workspace.value === "context" && !settingsOpen.value,
+  isVisible: () => chatVisible.value && workspace.value === "context",
   refreshStateView: async (id, foreground) => {
     const sid = id ?? sessionID;
     const my = epoch;
@@ -1182,6 +1204,7 @@ function openAccount(): void {
 }
 function leaveAccount(): void {
   accountOpen.value = false;
+  sidebarMode.value = "chat";
   backToChat();
 }
  
@@ -1675,6 +1698,7 @@ function canReturnWithinApp(): boolean {
     || sessionSettingsId.value
     || messageEditTarget.value
     || summaryEditTarget.value
+    || imageVisible.value
     || (chatVisible.value && workspace.value !== "chat")
     || (window.matchMedia("(max-width: 700px)").matches && !leftHidden.value)
   );
@@ -1693,6 +1717,7 @@ function returnWithinApp(): void {
   if (accountOpen.value) { leaveAccount(); return; }
   if (activeChatMenu.value) { activeChatMenu.value = null; return; }
   if (window.matchMedia("(max-width: 700px)").matches && !leftHidden.value) { closeLeftDrawer(); return; }
+  if (imageVisible.value) { selectSidebarMode("chat"); return; }
   if (chatVisible.value && workspace.value !== "chat") selectWorkspace("chat");
 }
 
@@ -1718,7 +1743,7 @@ onMounted(() => {
 });
 const refreshAndroidBack = useAndroidAppBack({ canGoBack: canReturnWithinApp, onBack: returnWithinApp });
 watch(
-  [settingsOpen, accountOpen, sessionSettingsId, messageEditTarget, summaryEditTarget, workspace, activeChatMenu, leftHidden],
+  [settingsOpen, accountOpen, sidebarMode, sessionSettingsId, messageEditTarget, summaryEditTarget, workspace, activeChatMenu, leftHidden],
   refreshAndroidBack,
   { flush: "post" },
 );
@@ -1759,6 +1784,8 @@ onUnmounted(() => {
         :refreshing="sessionsRefreshing"
         :brand-name="brandPrefs.brand_name"
         :brand-icon="brandPrefs.brand_icon"
+        :mode="sidebarMode"
+        @update:mode="selectSidebarMode"
         @prefetch="prefetchSession"
         @toggle-left="toggleLeftFromButton"
         @select="(id) => { closeLeftDrawer(); backToChat(); enterSession(id).catch((err) => toast(`进会话失败：${errText(err)}`, 'error')); }"
@@ -1767,7 +1794,7 @@ onUnmounted(() => {
         @export="exportSessionFromBar"
         @close="askDeleteSession"
         @new="newSession"
-        @new-image="() => toast('生图功能尚未接入', 'warn')"
+        @new-image="newImageDraft"
         @open-settings="() => { accountOpen = false; openSettings(); }"
         @open-account="openAccount"
         @favorite-change="changeFavorite"
@@ -1780,6 +1807,11 @@ onUnmounted(() => {
           <SidebarToggle v-if="leftHidden" id="sidebar-open" @click="toggleLeftFromButton" />
         </template>
       </AccountPane>
+      <ImageWorkspace v-if="imageOpened" v-show="imageVisible" :active="imageVisible" :new-draft="imageDraft" :ask="askConfirm">
+        <template #sidebar-toggle>
+          <SidebarToggle v-if="imageVisible && leftHidden" id="sidebar-open" @click="toggleLeftFromButton" />
+        </template>
+      </ImageWorkspace>
       <section id="chat-col" v-show="chatVisible">
     <ChatControls
       ref="chatControlsRef"
@@ -1996,7 +2028,7 @@ onUnmounted(() => {
         @models-changed="fillModelSelect"
         @chat-saved="onChatSaved"
         @prefs-saved="onPrefsSaved"
-        @goto-session="(id) => { closeSettings(); enterSession(id).catch((err) => toast(`进会话失败：${errText(err)}`, 'error')); }"
+        @goto-session="(id) => { sidebarMode = 'chat'; closeSettings(); enterSession(id).catch((err) => toast(`进会话失败：${errText(err)}`, 'error')); }"
       >
         <template #sidebar-toggle>
           <SidebarToggle v-if="leftHidden" id="sidebar-open" @click="toggleLeftFromButton" />

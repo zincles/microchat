@@ -57,7 +57,7 @@ const themeLabels: Record<string, string> = { light: "亮色", dark: "暗色", a
 const themeIcon = computed(() => (theme.value === "light" ? ICONS.sun : theme.value === "dark" ? ICONS.moon : ICONS.themeAuto));
 const themeLabel = computed(() => themeLabels[theme.value] ?? "自动");
 const newLabel = computed(() => (mode.value === "image" ? "新绘图任务" : mode.value === "project" ? "暂定" : "开启新对话"));
-const newTitle = computed(() => (mode.value === "image" ? "新绘图任务（生图功能暂未接入）" : mode.value === "project" ? "暂定" : "开启新对话（草稿：首句才建会话）"));
+const newTitle = computed(() => (mode.value === "chat" ? "开启新对话（草稿：首句才建会话）" : newLabel.value));
 function onNew(): void {
   if (mode.value === "chat") emit("new");
   else if (mode.value === "image") emit("new-image");
@@ -69,8 +69,7 @@ function cycleTheme(): void {
 }
 
 const currentId = ref<string | null>(null);
-// 对话显示会话列表；生图和项目暂为占位面板。
-const mode = ref<"chat" | "image" | "project">("chat");
+const mode = defineModel<"chat" | "image" | "project">("mode", { required: true });
 const newButton = useTemplateRef<HTMLButtonElement>("newButton");
 const sessionList = useTemplateRef<HTMLDivElement>("sessionList");
 const groupedSessions = computed(() => groupSessions(sessions.value));
@@ -236,7 +235,7 @@ defineExpose({ setSessions });
       aria-label="左栏模式"
     >
       <VBtn value="chat" title="对话" :aria-pressed="mode === 'chat'">对话</VBtn>
-      <VBtn value="image" title="生图（暂未接入）" :aria-pressed="mode === 'image'">生图</VBtn>
+      <VBtn value="image" title="生图" :aria-pressed="mode === 'image'">生图</VBtn>
       <VBtn value="project" title="项目（暂未接入）" :aria-pressed="mode === 'project'">项目</VBtn>
     </VBtnToggle>
     </div>
@@ -281,9 +280,7 @@ defineExpose({ setSessions });
         </div>
       </template>
     </div>
-    <div v-else-if="mode === 'image'" class="mode-panel" aria-label="生图">
-      <div class="empty">生图<br /><span class="sub">功能尚未接入；这里将来放生图会话列表</span></div>
-    </div>
+    <div v-else-if="mode === 'image'" class="mode-panel" aria-label="生图"></div>
     <div v-else class="mode-panel" aria-label="项目">
       <div class="empty">项目<br /><span class="sub">功能尚未接入；这里将来放项目列表</span></div>
     </div>

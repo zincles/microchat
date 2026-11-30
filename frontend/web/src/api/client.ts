@@ -30,6 +30,9 @@ import type {
   FlowTestResult,
   HealthResponse,
   LiveHeartbeatResponse,
+  CreateImageRequest,
+  ImageJob,
+  ImagePage,
   ImportJsonResult,
   ImportStResult,
   LastPayload,
@@ -454,6 +457,11 @@ export function createApi({ base, token = "", fetchFn = fetch }: CreateApiOption
     // cancelTask：按停**一个**任务（2026-11-01）。回 `{canceled}` —— **false 不是错误**
     // （没这个 id / 已经收尾 / 它压根不能停，三种都是"没什么可停的"）。
     cancelTask: (id: string) => call<CancelTaskResult>("POST", `/tasks/${enc(id)}/cancel`),
+
+    images: (before?: string) => call<ImagePage>("GET", before ? `/images?before=${enc(before)}` : "/images", undefined, { cache: "no-store" }),
+    createImage: (body: CreateImageRequest) => call<ImageJob>("POST", "/images", body),
+    imageFileUrl: (id: string, download = false) => `${base}/images/${enc(id)}/file${download ? "?download=1" : ""}`,
+    deleteImage: (id: string) => call<void>("DELETE", `/images/${enc(id)}`),
 
     // —— 界面偏好（2026-11-01 起住服务器，不再住浏览器 localStorage）——
     getPrefs: () => call<PrefsView>("GET", "/config/prefs"),

@@ -215,13 +215,7 @@ func sdkOptions(p Provider, r Request, client *http.Client, observe func(*http.R
 		}
 		base = "/" // dummy 预演保留相对地址
 	}
-	opts := []option.RequestOption{option.WithBaseURL(base), option.WithMaxRetries(0), option.WithAPIKey(p.APIKey), option.WithHeaderDel("User-Agent")}
-	for name, value := range headersFor(p, r) {
-		opts = append(opts, option.WithHeader(name, value))
-	}
-	if client != nil {
-		opts = append(opts, option.WithHTTPClient(client))
-	}
+	opts := sdkRequestOptions(base, p, r, client)
 	opts = append(opts, option.WithMiddleware(func(req *http.Request, next option.MiddlewareNext) (*http.Response, error) {
 		if endpoint != nil {
 			req.URL = endpoint
@@ -247,6 +241,17 @@ func sdkOptions(p Provider, r Request, client *http.Client, observe func(*http.R
 		return resp, nil
 	}))
 	return opts, nil
+}
+
+func sdkRequestOptions(base string, p Provider, r Request, client *http.Client) []option.RequestOption {
+	opts := []option.RequestOption{option.WithBaseURL(base), option.WithMaxRetries(0), option.WithAPIKey(p.APIKey), option.WithHeaderDel("User-Agent")}
+	for name, value := range headersFor(p, r) {
+		opts = append(opts, option.WithHeader(name, value))
+	}
+	if client != nil {
+		opts = append(opts, option.WithHTTPClient(client))
+	}
+	return opts
 }
 
 func responseEndpointHash(p Provider) string {
