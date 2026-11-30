@@ -32,7 +32,7 @@ func Build(p Provider, r Request) (*http.Request, error) {
 			return err
 		}
 		return captured
-	})
+	}, nil)
 	if errors.Is(err, captured) {
 		return built, nil
 	}
@@ -78,12 +78,19 @@ func (c *Client) generate(ctx context.Context, p Provider, r Request, localReply
 		return Result{}, err
 	}
 	defer release()
-	return invokeSDK(ctx, c.http, p, r, emit, recordRequest)
+	if c.recordCall == nil {
+		return invokeSDK(ctx, c.http, p, r, emit, recordRequest, nil)
+	}
+	entry := model.CallLog{SessionID: r.SessionID, Operation: c.logOperation, Provider: p.ID, Model: r.Model, Protocol: string(p.EffectiveProtocol())}
+	started := time.Now()
+	result, callErr := invokeSDK(ctx, c.http, p, r, emit, recordRequest, &entry)
+	c.recordCall(FinishCallLog(ctx, entry, started, result.Exchange, callErr))
+	return result, callErr
 }
 
 // 直接构造两个 SDK service，所选渠道的凭据和地址由 ApplyPreset 唯一解析。
 // 一条 custom 渠道不能意外继承另一条渠道在环境里的 OpenAI key、项目或请求头。
-func invokeSDK(ctx context.Context, client *http.Client, p Provider, r Request, emit func(Delta), observe func(*http.Request) error) (Result, error) {
+func invokeSDK(ctx context.Context, client *http.Client, p Provider, r Request, emit func(Delta), observe func(*http.Request) error, trace *model.CallLog) (Result, error) {
 	p = ApplyPreset(p.Normalize())
 	if err := p.Validate(); err != nil {
 		return Result{}, err
@@ -107,6 +114,9 @@ func invokeSDK(ctx context.Context, client *http.Client, p Provider, r Request, 
 		return Result{}, err
 	}
 	protocol := p.EffectiveProtocol()
+	if trace != nil {
+		trace.Model, trace.Protocol = r.Model, string(protocol)
+	}
 	if err := checkToolOverrides(protocol, r.Override); err != nil {
 		return Result{}, err
 	}
@@ -123,11 +133,14 @@ func invokeSDK(ctx context.Context, client *http.Client, p Provider, r Request, 
 		}
 		service := openai.NewChatCompletionService(opts...)
 		if r.Stream {
-			result, err = collectChat(service.NewStreaming(ctx, params), emit)
+			result, err = collectChat(service.NewStreaming(ctx, params), emit, trace)
 		} else {
 			var reply *openai.ChatCompletion
 			reply, err = service.New(ctx, params)
 			if err == nil {
+				if trace != nil {
+					trace.ResponseID = reply.ID
+				}
 				result, err = completionResult(reply)
 			}
 		}
@@ -138,11 +151,14 @@ func invokeSDK(ctx context.Context, client *http.Client, p Provider, r Request, 
 		}
 		service := responses.NewResponseService(opts...)
 		if r.Stream {
-			result, err = collectResponse(p.Vendor, service.NewStreaming(ctx, params), emit)
+			result, err = collectResponse(p.Vendor, service.NewStreaming(ctx, params), emit, trace)
 		} else {
 			var reply *responses.Response
 			reply, err = service.New(ctx, params)
 			if err == nil {
+				if trace != nil {
+					trace.ResponseID = reply.ID
+				}
 				result, err = responseResult(p.Vendor, reply)
 			}
 		}
@@ -152,6 +168,12 @@ func invokeSDK(ctx context.Context, client *http.Client, p Provider, r Request, 
 	if err != nil {
 		var streamErr *ssestream.StreamError
 		if errors.As(err, &streamErr) {
+			if trace != nil {
+				trace.LastEvent = streamErr.Event.Type
+				if trace.LastEvent == "" {
+					trace.LastEvent = "error"
+				}
+			}
 			return Result{}, &UpstreamError{Status: http.StatusOK, Body: snippet(string(streamErr.Event.Data))}
 		}
 		return Result{}, err

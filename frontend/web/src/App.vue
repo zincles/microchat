@@ -1954,6 +1954,7 @@ onUnmounted(() => {
     <div class="workspace-pane">
     <ContextWorkspace
       ref="payloadbarRef"
+      :active="chatVisible && workspace === 'context'"
       :has-session="!!sessionInfo.id"
       :session-id="loadingSession ? '' : sessionInfo.id"
       :session-loading="loadingSession"

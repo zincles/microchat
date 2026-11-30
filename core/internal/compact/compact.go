@@ -1031,7 +1031,7 @@ func (s *Service) generateText(ctx context.Context, p *prepared) (generatedText,
 	if err != nil {
 		return generatedText{}, err
 	}
-	result, err := providers.NewClient(wire).Complete(ctx, wire, request, p.local)
+	result, err := providers.NewClient(wire).WithCallLog(string(task.KindCompact), s.Store.RecordCallLog).Complete(ctx, wire, request, p.local)
 	if err != nil {
 		return generatedText{}, &Error{Code: "upstream", Message: err.Error()}
 	}

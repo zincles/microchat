@@ -17,11 +17,11 @@ func fixtureStream[T any](status int, body io.Reader) *ssestream.Stream[T] {
 }
 
 func readStream(status int, body io.Reader, emit func(Delta)) (Result, error) {
-	return collectChat(fixtureStream[openai.ChatCompletionChunk](status, body), emit)
+	return collectChat(fixtureStream[openai.ChatCompletionChunk](status, body), emit, nil)
 }
 
 func readResponseStream(status int, body io.Reader, emit func(Delta)) (Result, error) {
-	return collectResponse(VendorOpenAI, fixtureStream[responses.ResponseStreamEventUnion](status, body), emit)
+	return collectResponse(VendorOpenAI, fixtureStream[responses.ResponseStreamEventUnion](status, body), emit, nil)
 }
 
 func completeResponse(_ int, data []byte) (Result, error) {

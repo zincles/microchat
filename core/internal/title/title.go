@@ -273,7 +273,7 @@ func (s *Service) generate(ctx context.Context, session model.Session, stop cont
 	template := abilities.AssemblePrompt(setting, abilities.Title, agents)
 	renderedTemplate := macro.Render(template, values)
 	wire := providers.ForModel(backend.Provider, modelID, s.Store.ModelRoute)
-	completion, err := providers.NewClient(wire).Complete(ctx, wire, providers.Request{
+	completion, err := providers.NewClient(wire).WithCallLog(string(task.KindTitle), s.Store.RecordCallLog).Complete(ctx, wire, providers.Request{
 		Model: modelID,
 		Messages: []providers.ChatMessage{
 			{Role: "system", Content: renderedTemplate},

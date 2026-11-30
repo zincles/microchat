@@ -1988,7 +1988,7 @@ input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not(.v-fiel
 #flow-workspace .flow-editor { margin-top: 0.1em; }
 
 /* 工作流页：容器有多高，画布就吃多高（AgentEditor 里的流程页仍用原来的 54vh 画布）。 */
-.flow-workspace-host { flex: 1 1 auto; min-height: 0; display: flex; }
+.flow-workspace-host { height: 100%; min-height: 0; display: flex; }
 #flow-workspace { flex: 1 1 auto; min-height: 0; height: 100%; }
 #flow-workspace .flow-editor { flex: 1 1 auto; min-height: 0; height: 100%; }
 #flow-workspace .flow-editor .flow-main { flex: 1 1 auto; min-height: 0; }

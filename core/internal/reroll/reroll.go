@@ -547,7 +547,7 @@ func (s *Service) roll(ctx context.Context, prepared *roll) {
 	started := time.Now()
 	var firstTextAt time.Time
 	wire := providers.ForModel(prepared.channel, prepared.model, s.Store.ModelRoute)
-	result, err := providers.NewClient(wire).Chat(ctx, wire, providers.Request{
+	result, err := providers.NewClient(wire).WithCallLog(string(task.KindReroll), s.Store.RecordCallLog).Chat(ctx, wire, providers.Request{
 		Model:     prepared.model,
 		Messages:  messages,
 		SessionID: sessionID, // 骑同一个会话 id（网关按它路由、前缀缓存也认它）

@@ -352,7 +352,7 @@ func (s *responseSlot) completeText() {
 
 // HTTP SSE 的标准终态包含 response.output。部分网关只在 output_item.done 给最终项，
 // 还有些只给 arguments.done。按 output_index 归并，到 completed 才准交给执行器。
-func collectResponse(vendor Vendor, stream *ssestream.Stream[responses.ResponseStreamEventUnion], emit func(Delta)) (Result, error) {
+func collectResponse(vendor Vendor, stream *ssestream.Stream[responses.ResponseStreamEventUnion], emit func(Delta), trace *model.CallLog) (Result, error) {
 	defer stream.Close()
 	slots := map[int64]*responseSlot{}
 	var text []string
@@ -362,13 +362,17 @@ func collectResponse(vendor Vendor, stream *ssestream.Stream[responses.ResponseS
 	for stream.Next() {
 		e := stream.Current()
 		lastEventType = e.Type
+		if e.Response.ID != "" {
+			responseID = e.Response.ID
+		}
+		if trace != nil {
+			trace.LastEvent, trace.ResponseID = lastEventType, responseID
+		}
 		index := e.OutputIndex
 		if !e.JSON.OutputIndex.Valid() || index < 0 {
 			index = -1
 		}
 		switch e.Type {
-		case "response.created":
-			responseID = e.Response.ID
 		case "response.output_text.delta", "response.output_text.done":
 			if e.Type == "response.output_text.delta" && e.Delta != "" {
 				text = append(text, e.Delta)
@@ -525,5 +529,5 @@ func collectResponse(vendor Vendor, stream *ssestream.Stream[responses.ResponseS
 	if len(text) == 0 && len(slots) == 0 {
 		return Result{}, ErrEmpty
 	}
-	return Result{}, fmt.Errorf("providers: Responses 流在事件 %q 后结束，未收到 response.completed（response_id=%q）", lastEventType, responseID)
+	return Result{}, fmt.Errorf("providers: Responses 流在事件 %q 后结束，%w（response_id=%q）", lastEventType, errResponseTerminal, responseID)
 }

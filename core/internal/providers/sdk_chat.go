@@ -166,13 +166,16 @@ func chatReasoning(fields map[string]respjson.Field) string {
 	return ""
 }
 
-func collectChat(stream *ssestream.Stream[openai.ChatCompletionChunk], emit func(Delta)) (Result, error) {
+func collectChat(stream *ssestream.Stream[openai.ChatCompletionChunk], emit func(Delta), trace *model.CallLog) (Result, error) {
 	defer stream.Close()
 	var acc openai.ChatCompletionAccumulator
 	var reasoning strings.Builder
 	var usage json.RawMessage
 	for stream.Next() {
 		chunk := stream.Current()
+		if trace != nil && chunk.ID != "" {
+			trace.ResponseID = chunk.ID
+		}
 		if !acc.AddChunk(chunk) {
 			return Result{}, fmt.Errorf("providers: 无法合并 chat 分片（响应 id 或 index 不一致）")
 		}

@@ -36,6 +36,7 @@ import type {
   MacroReport,
   MergedStream,
   Message,
+  SessionCallLogPage,
   ModelListItem,
   ModelRulesConfig,
   ModelRulesView,
@@ -317,6 +318,8 @@ export function createApi({ base, token = "", fetchFn = fetch }: CreateApiOption
     // deleteSession：删整条会话（后端不代建 —— 删完进哪条由调用方定）。
     deleteSession: (id: string) => call<null>("DELETE", `/sessions/${enc(id)}`),
     listMessages: (id: string) => call<Message[]>("GET", `/sessions/${enc(id)}/messages`),
+    listCallLogs: (id: string, before?: number) =>
+      call<SessionCallLogPage>("GET", `/sessions/${enc(id)}/logs${before ? `?before=${before}` : ""}`),
     // 消息窗口用（2026-10-10）：闭区间 / 只给起点（到末尾）/ 取尾 N 条 —— 都走 /messages 现成参数。
     listMessagesRange: (id: string, fromIdx: number, toIdx: number) =>
       call<Message[]>("GET", `/sessions/${enc(id)}/messages?from_idx=${fromIdx}&to_idx=${toIdx}`),

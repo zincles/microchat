@@ -42,7 +42,7 @@ func Evaluate(ctx context.Context, provider providers.Provider, model string, st
 
 	if response.StatusCode < 200 || response.StatusCode > 299 {
 		body, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
-		return nil, fmt.Errorf("judge: 上游回 %d：%s", response.StatusCode, string(body))
+		return nil, fmt.Errorf("judge: %w", &providers.UpstreamError{Status: response.StatusCode, Body: string(body)})
 	}
 
 	var parsed struct {

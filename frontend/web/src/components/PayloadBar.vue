@@ -13,6 +13,7 @@ import CompactTree from "./CompactTree.vue";
 import AdvancedCompact from "./AdvancedCompact.vue";
 import CloseButton from "./CloseButton.vue";
 import RequestLoading from "./RequestLoading.vue";
+import SessionCallLog from "./SessionCallLog.vue";
 import { treeTotals } from "../utils/tree.ts";
 import type { TreeNode } from "../utils/tree.ts";
 import { parseWireMessages, previewBlock } from "../utils/payload.ts";
@@ -24,6 +25,8 @@ import type { LastPayload, PayloadPreview } from "../api/types.ts";
 const props = withDefaults(defineProps<{
   defaultBlocks?: number | null; // chat.compact_blocks（空输入框的默认，只用于提示）
   sessionId?: string;
+  active: boolean;
+  sessionLoading: boolean;
   wire: LastPayload | null;
   previewLoading: boolean;
   previewError: string;
@@ -225,6 +228,7 @@ defineExpose({ setTables, setTree, setCompactWire });
       <VTab value="payload">请求预览</VTab>
       <VTab value="state">世界状态</VTab>
       <VTab value="tree">历史压缩</VTab>
+      <VTab value="logs">日志</VTab>
     </VTabs>
     <VTabsWindow v-model="tab" class="context-window">
     <VTabsWindowItem value="payload">
@@ -426,6 +430,9 @@ defineExpose({ setTables, setTree, setCompactWire });
         </VTabsWindowItem>
           </VTabsWindow>
     </div>
+    </VTabsWindowItem>
+    <VTabsWindowItem value="logs">
+      <SessionCallLog v-if="active && tab === 'logs' && !sessionLoading" :session-id="sessionId" />
     </VTabsWindowItem>
     </VTabsWindow>
   </div>

@@ -9,10 +9,12 @@
 // 为什么搬：那三条 tab 讲的全是"上下文由什么构成"（真发出去的请求、世界状态的现演、
 // 压缩金字塔的体积账），而右侧那根 340px 的窄栏本来就是它们的临时住处。工作区一开，
 // 它们有了正经地方，也就不必再挤在栏里和对话抢宽度。
-import { ref } from "vue";
+import { ref, shallowRef } from "vue";
+import { VTab, VTabs, VTabsWindow, VTabsWindowItem } from "vuetify/components";
 import PayloadBar from "./PayloadBar.vue";
 import FlowWorkspace from "./FlowWorkspace.vue";
 import RequestLoading from "./RequestLoading.vue";
+import SessionCallLog from "./SessionCallLog.vue";
 import type { Agent, LastPayload } from "../api/types.ts";
 
 export interface PayloadBarApi {
@@ -26,6 +28,7 @@ const props = withDefaults(defineProps<{
   hasSession?: boolean;
   sessionId?: string;
   sessionLoading: boolean;
+  active: boolean;
   // defaultBlocks：chat.compact_blocks（压缩面板空输入框的占位提示；原样转给面板）。
   defaultBlocks?: number | null;
   // flow：FlowAgent 暂时不套用普通 Agent 的载荷/状态/压缩面板 —— 新面板另行设计。
@@ -63,6 +66,7 @@ const emit = defineEmits<{
 
 // inner：真正的面板。世界状态、压缩树与压缩载荷仍由 App 推送。
 const inner = ref<PayloadBarApi | null>(null);
+const flowTab = shallowRef("flow");
 
 defineExpose({
   setTables: (t: unknown): void => inner.value?.setTables(t),
@@ -73,11 +77,24 @@ defineExpose({
 
 <template>
   <section id="context-workspace" aria-label="上下文工作区">
-    <section v-if="props.flow" class="flow-workspace-host" aria-label="FlowAgent 工作流">
-      <RequestLoading v-if="props.sessionLoading" label="正在加载会话…" />
-      <FlowWorkspace v-else :agent="props.agent" :session-id="props.sessionId" :readonly="true"
-        @saved="() => emit('flow-saved')" @edit-agent="(id) => emit('edit-flow-agent', id)" />
-    </section>
+    <template v-if="props.flow">
+      <VTabs v-model="flowTab" class="context-tabs" density="compact" grow aria-label="工作流导航">
+        <VTab value="flow">执行</VTab>
+        <VTab value="logs">日志</VTab>
+      </VTabs>
+      <VTabsWindow v-model="flowTab" class="context-window">
+        <VTabsWindowItem value="flow">
+          <section class="flow-workspace-host" aria-label="FlowAgent 工作流">
+            <RequestLoading v-if="props.sessionLoading" label="正在加载会话…" />
+            <FlowWorkspace v-else :agent="props.agent" :session-id="props.sessionId" :readonly="true"
+              @saved="() => emit('flow-saved')" @edit-agent="(id) => emit('edit-flow-agent', id)" />
+          </section>
+        </VTabsWindowItem>
+        <VTabsWindowItem value="logs">
+          <SessionCallLog v-if="props.active && flowTab === 'logs' && !props.sessionLoading" :session-id="props.sessionId" />
+        </VTabsWindowItem>
+      </VTabsWindow>
+    </template>
     <template v-else>
     <!-- 草稿可以预览请求，但还没有存库的历史与世界状态。 -->
     <p v-if="!props.hasSession && !props.sessionLoading" class="ws-draft-note">
@@ -87,6 +104,8 @@ defineExpose({
       ref="inner"
       :default-blocks="props.defaultBlocks ?? undefined"
       :session-id="props.sessionId"
+      :active="props.active"
+      :session-loading="props.sessionLoading"
       :wire="props.wire"
       :preview-loading="props.previewLoading"
       :preview-error="props.previewError"

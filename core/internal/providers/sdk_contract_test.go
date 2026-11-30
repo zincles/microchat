@@ -174,9 +174,17 @@ func TestResponseStreamReportsLastEventWhenTerminalIsMissing(t *testing.T) {
 		`data: {"type":"response.created","response":{"id":"resp_cut"}}`,
 		`data: {"type":"response.output_text.delta","output_index":0,"delta":"半截回答"}`,
 	}, "\n\n") + "\n\n"
-	_, err := readResponseStream(200, strings.NewReader(frames), nil)
+	stub := newStubUpstream(t, http.StatusOK, "text/event-stream", frames)
+	p := Provider{ID: "test", Vendor: VendorCustom, Protocol: ProtocolOpenAIResponse, BaseURL: stub.baseURL()}
+	var entries []model.CallLog
+	client := NewClient(p).WithCallLog("turn", func(entry model.CallLog) { entries = append(entries, entry) })
+	_, err := client.Chat(t.Context(), p, Request{SessionID: "s", Model: "test"}, "", nil)
 	if err == nil || !strings.Contains(err.Error(), `response.output_text.delta`) || !strings.Contains(err.Error(), `resp_cut`) {
 		t.Fatalf("截断错误应指出末事件和 response id：%v", err)
+	}
+	if len(entries) != 1 || entries[0].Status != "failed" || entries[0].ErrorCode != "missing_terminal" ||
+		entries[0].LastEvent != "response.output_text.delta" || entries[0].ResponseID != "resp_cut" {
+		t.Fatalf("截断日志缺少诊断字段：%+v", entries)
 	}
 }
 

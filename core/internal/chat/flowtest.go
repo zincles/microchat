@@ -573,7 +573,7 @@ func (s *Service) flowLLMCall(ctx context.Context, node flowNode, edges []flowEd
 			payload = &snapshot
 		}
 	}
-	client := providers.NewClient(wire)
+	client := providers.NewClient(wire).WithCallLog("flow", s.Store.RecordCallLog)
 	maxRetry := flowLLMRetry(node)
 	var result providers.Result
 	for attempt := 0; ; attempt++ {
@@ -983,7 +983,13 @@ func (s *Service) flowJudge(ctx context.Context, sessionID string, node flowNode
 		guard = s.Tasks.Begin(task.KindJudgement, &sessionID, "JEV 判断 · 会话 "+shortID(sessionID))
 		defer guard.Interrupted()
 	}
-	answers, err := judge.Evaluate(ctx, providers.FromConfig(provider), modelID, map[string]any{"text": stateText}, questions)
+	wire := providers.FromConfig(provider)
+	started := time.Now()
+	answers, err := judge.Evaluate(ctx, wire, modelID, map[string]any{"text": stateText}, questions)
+	if sessionID != "" {
+		entry := model.CallLog{SessionID: sessionID, Operation: string(task.KindJudgement), Provider: wire.ID, Model: modelID, Protocol: string(wire.EffectiveProtocol())}
+		s.Store.RecordCallLog(providers.FinishCallLog(ctx, entry, started, nil, err))
+	}
 	if guard != nil {
 		if err != nil {
 			guard.Fail(err.Error())

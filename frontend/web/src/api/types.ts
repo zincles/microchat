@@ -13,6 +13,27 @@ export type MessageStatus = "done" | "canceled" | "failed" | "interrupted";
 export type TurnPhase = "idle" | "pending" | "streaming" | "error";
 export type SummaryType = "message" | "summary";
 
+export interface SessionCallLog {
+  id: number;
+  operation: string;
+  provider: string;
+  model: string;
+  protocol: string;
+  started_at: number;
+  duration_ms: number;
+  status: "done" | "failed" | "canceled";
+  error_code?: string;
+  http_status?: number;
+  last_event?: string;
+  response_id?: string;
+  finish_reason?: string;
+}
+
+export interface SessionCallLogPage {
+  entries: SessionCallLog[];
+  next_before?: number;
+}
+
 export interface MessageTool {
   id?: string;
   source?: string;

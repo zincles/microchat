@@ -235,7 +235,7 @@ func (s *Service) run(session model.Session, replyID string, token uint64, call 
 	s.Turns.Attach(sessionID, token, cancel)
 	defer cancel()
 
-	client := providers.NewClient(call.wire)
+	client := providers.NewClient(call.wire).WithCallLog(string(task.KindTurn), s.Store.RecordCallLog)
 	request := call.request
 	chosen := call.backend
 	snapshot := toolNames(request.Tools)

@@ -69,6 +69,7 @@ func New(st *store.Store, cfg config.Config, paths config.Paths, chatService *ch
 	s.mux.HandleFunc("POST /api/v1/sessions/{session_id}/copy", s.copySession)
 	// 对话记录导出（JSON）：**会话域**（owner 自己就能导）；导入在设置面（import-json，admin）。
 	s.mux.HandleFunc("GET /api/v1/sessions/{session_id}/export", s.exportSession)
+	s.mux.HandleFunc("GET /api/v1/sessions/{session_id}/logs", s.listCallLogs)
 	// provider / 模型 / 渠道（registry 那一层）
 	s.mux.HandleFunc("GET /api/v1/providers", s.listProviders)
 	// 内建预设清单（字面段优先于 {id}，Go 的 ServeMux 自己保证）

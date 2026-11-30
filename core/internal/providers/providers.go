@@ -966,7 +966,9 @@ func Presets() []PresetInfo {
 
 // Client：真发。只做一件事：把这个请求发出去并回响应。
 type Client struct {
-	http *http.Client
+	http         *http.Client
+	logOperation string
+	recordCall   func(model.CallLog)
 }
 
 func NewClient(p Provider) *Client {
