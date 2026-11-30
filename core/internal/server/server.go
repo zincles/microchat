@@ -1,6 +1,6 @@
 // Package server：HTTP 路由、参数校验、错误体与服务编排；客户端契约见 AGENTS.md。
 //
-// 所有接口挂在 /api/v1 下，访问边界由监听地址与反向代理负责。
+// 业务接口挂在 /api/v1 下，网络入口由 AccessGate 统一检查 Cookie。
 package server
 
 import (
@@ -57,8 +57,6 @@ func New(st *store.Store, cfg config.Config, paths config.Paths, chatService *ch
 	s.mux.HandleFunc("GET /api/v1/update", s.updateStatus)
 	s.mux.HandleFunc("POST /api/v1/update/pull", s.updatePull)
 	s.mux.HandleFunc("POST /api/v1/update/rebase", s.updateRebase)
-	// 鉴权（DEFINE「用户与鉴权」）：status/login/register 是**仅有的三处开放口**
-	// （register 另有"还没有用户"的闸）；其余一切都要有效凭据。
 	s.mux.HandleFunc("GET /api/v1/sessions", s.listSessions)
 	s.mux.HandleFunc("POST /api/v1/sessions", s.createSession)
 	s.mux.HandleFunc("POST /api/v1/sessions/import-st", s.importSt)
@@ -190,15 +188,7 @@ func New(st *store.Store, cfg config.Config, paths config.Paths, chatService *ch
 	return s
 }
 
-// Handler：路由外面**套两层**，顺序至关重要 ——
-//
-//	CORS( 鉴权( mux ) )
-//
-// **CORS 必须是最外层**：浏览器发带 JSON 的 POST 前先发预检 `OPTIONS`，而预检**不带** `Authorization`
-// ⇒ 要是先撞鉴权就是 401、预检失败、正式请求根本发不出去。所以 OPTIONS 在 CORS 这一层就被接管，
-// 永远进不到鉴权，也进不到路由（405 那条口径不受影响：只有 `OPTIONS` 被我们截下）。
-// 反过来 CORS 头要盖住**每一个**响应（200 / 401 / 404 / 405 / 错误体）⇒ CORS 必须在最外层。
-// Handler：CORS 包一层就够了 —— 2026-11-01 起**没有鉴权**（只听 127.0.0.1，见 AGENTS.md）。
+// Handler 提供业务 API，由网络入口在 Cookie 校验后调用。
 func (s *Server) Handler() http.Handler { return withCORS(s.mux) }
 
 // withCORS：给每个响应加 CORS 头，并把预检 `OPTIONS` 就地回成 204（无响应体）。

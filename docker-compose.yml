@@ -1,12 +1,5 @@
-# microchat 部署（单容器，用户定 2026-10-14）：
-#
-#   git clone <repo> && cd <repo> && docker compose up -d
-#   然后开 http://<这台机器>:8788 —— 首次进去是 root 初始化，之后是登录。
-#
-# 形状：前端（Node/vite preview）与后端（Go）都在**同一个容器**里 ——
-# vite 把 /api 代理到 127.0.0.1 上的后端（同一 network namespace，就是 localhost）。
-# ⇒ 浏览器只认**一个来源**（8788），永远不用填后端地址；地址的唯一权威 =
-#    后端自己的配置文件 data/config/config.json（server.host/port），vite 启动时读它。
+# microchat 单容器部署：Go 在 8788 同源提供前端产物和 /api，访问 /login 获取调试 Cookie。
+# 8787 是本机 API 口，使用同一 Cookie 检查。
 #
 # 版本全部钉死：镜像见 Dockerfile（两个 base 按 digest 锁死）；npm 依赖走 package-lock
 # （entrypoint 用 npm ci）；Go 依赖走 go.mod/go.sum；工具链版本由镜像里的 Go/Node 定。
@@ -22,23 +15,13 @@ services:
     container_name: microchat
     restart: unless-stopped
     ports:
-      # **只绑回环**（2026-11-01 用户定：「我们只允许来自 127.0.0.1 的访问」，同日砍掉账号与鉴权）。
-      #
-      # ⚠ 这一行就是**唯一**的访问闸门：浏览器 → 8788（vite）→ 代理到 8787（Go）。
-      #   也就是说 **Go 看到的来源永远是 127.0.0.1** —— 后端自己判"是不是来自本机"是判不出来的
-      #   （那样写出来的检查会永远放行）。能挡住 LAN 的只有这里的端口绑定。
-      # ⚠ 要让手机/平板用，就把它改成 `"8788:8788"`（对 LAN 开放）—— 那时**没有任何鉴权**了，
-      #   同网段任何设备都能改数据。
+      # 对外反代指向 8788。调试登录可直接获取 Cookie，对外访问仍需反代鉴权。
       - "127.0.0.1:8788:8788"
-      # 回环口：本机的 `vite dev`（5173，HMR）、脚本、curl 直连**容器里的后端**用。
-      # 2026-11-02 才真的能用：entrypoint 现在让后端在容器里绑 `0.0.0.0`
-      # （从前绑容器自己的回环 ⇒ 宿主转发到容器 eth0 就没人听，连得上却永远无应答）。
-      # ⚠ 它打开的是**后端**，没有页面（`/` 是 404）、也没有鉴权 —— 只该给本机自己用。
-      #   反代/域名要指 **8788**（前端），别指这儿。
+      # 本机 Vite 开发服务及脚本直连 API 用。
       - "127.0.0.1:8787:8787"
     environment:
       GOCACHE: /go/cache # Go 编译缓存落 /go（命名卷）⇒ 重启不用重新编
-      MICROCHAT_DATA_DIR: /app/data # 三处共读：后端本体、vite 的代理目标、entrypoint
+      MICROCHAT_DATA_DIR: /app/data
       # 「更新」按钮：后端写这个标记，entrypoint 看见后原地重编译并重启前后端。
       # 也用它区分“容器部署（能自动重启）”与宿主二进制。
       MICROCHAT_RESTART_FILE: /app/data/.restart-request
@@ -50,7 +33,7 @@ services:
       #   MICROCHAT_ALLOWED_HOSTS=localhost,127.0.0.1,tavern.zincles.cc
       MICROCHAT_ALLOWED_HOSTS: "${MICROCHAT_ALLOWED_HOSTS:-}"
     volumes:
-      - ./:/app # 仓库本体。data/（库 + 配置 + jwt_key）随它在宿主机上持久化
+      - ./:/app # data/ 随仓库目录持久化在宿主机
       - microchat-go:/go # Go 模块缓存 + 编译缓存
       # 前端依赖卷挂在 **/build** 下（bind 之外）——entrypoint 每次把源码拷进 /build 再构建。
       # ⚠ 别把它挪回 /app/frontend/web 底下：① podman-compose 把 bind 排在卷之后、整个盖住

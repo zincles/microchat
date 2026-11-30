@@ -596,6 +596,11 @@ export interface ProviderView {
   model_define_rules?: ModelRule[];
 }
 
+export interface SecuritySettings {
+  entrance: string;
+  unauthorized: "404" | "403" | "blackhole";
+}
+
 export interface TestProviderResult {
   ok: boolean;
   models: number;

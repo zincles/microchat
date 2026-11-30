@@ -1,10 +1,6 @@
 #!/bin/sh
-# microchat 容器的启动脚本：**先后端、后前端**，默认现场编译；
-# 源码哈希没变时复用上次的 Go 二进制 / 前端 dist（2026-11-09）。
-# 两个进程都往 stdout/stderr 打日志（非 TTY ⇒ 后端日志不落文件，`docker logs` 直接看）。
-#
-# 为什么先后端：vite 的代理目标读的是后端自己的配置文件（data/config/config.json），
-# 首次启动那个文件还不存在 —— 等后端把文件与端口都就绪，前端再去读，才不会读个默认值。
+# microchat 容器的启动脚本。构建后由 Go 在同一访问边界下提供页面与 API。
+# 源码哈希没变时复用上次的 Go 二进制 / 前端 dist。
 set -eu
 cd /app
 
@@ -71,28 +67,9 @@ else
   printf '%s\n' "$GO_HASH" > "$GO_HASH_FILE"
 fi
 
-# 端口：从配置读（改过 server.port 也等得对）；文件还没生成（首次启动）⇒ 8787 缺省。
-# ⚠ 必须**起后端之前**读出来 —— 下面要用它拼 `-addr`。
+# API 端口仍可由 config.json 指定，网页入口单独监听 8788。
 PORT=$(grep -o '"port"[[:space:]]*:[[:space:]]*[0-9]\+' "$CONFIG_DIR/config.json" 2>/dev/null | head -1 | grep -o '[0-9]\+$' || true)
 PORT=${PORT:-8787}
-
-# **容器里绑 `0.0.0.0`**（2026-11-02 修）：后端默认绑 `127.0.0.1`（那是宿主机的"唯一闸门"），
-# 但在容器里绑回环 ⇒ 宿主的端口发布**转发到容器的 eth0，而那里没人听**
-# ⇒ `127.0.0.1:8787:8787` 那条发布能连上却**永远没有应答**（实测过；注释里"给本机 dev/curl 用"是假的）。
-#
-# 为什么这样不放松安全性：容器的 `0.0.0.0` 只在本容器的网络名字空间里可见，
-# 外界够不够得着**完全由 compose 的端口绑定决定**（那儿两条都是 `127.0.0.1:` 开头）。
-# 换句话说：闸门没有从端口绑定挪走，只是让"容器内"这一层别再自己挡自己。
-/tmp/microchat-server -addr "0.0.0.0:$PORT" &
-BACK=$!
-i=0
-until nc -z 127.0.0.1 "$PORT" 2>/dev/null; do
-  i=$((i+1))
-  [ "$i" -le 300 ] || { echo "[entrypoint] 后端 300s 没起来，放弃"; exit 1; }
-  kill -0 "$BACK" 2>/dev/null || { echo "[entrypoint] 后端进程没了（看上面的日志）"; exit 1; }
-  sleep 1
-done
-echo "[entrypoint] 后端就绪：127.0.0.1:$PORT（不对外发布，只有本容器里的前端够得着）"
 
 # ── 前端 ────────────────────────────────────────────────────────────────────
 # 源码**拷到 /build** 再装/构建，为什么不就地跑：
@@ -125,45 +102,17 @@ else
   npm run build
   printf '%s\n' "$WEB_HASH" > "$WEB_HASH_FILE"
 fi
-npm run preview &
-FRONT=$!
-echo "[entrypoint] 前端起来了：http://0.0.0.0:8788（/api 由 vite 代理给本容器后端）"
-
-# ── 看家 ────────────────────────────────────────────────────────────────────
-# 收掉一棵进程树：npm 会再起 node（vite），只 kill npm 会留下占着 8788 的孤儿。
-stop_tree() {
-  pid=$1
-  [ -n "$pid" ] || return 0
-  for child in $(pgrep -P "$pid" 2>/dev/null || true); do
-    stop_tree "$child"
-  done
-  kill "$pid" 2>/dev/null || true
-}
-stop_tree_force() {
-  pid=$1
-  [ -n "$pid" ] || return 0
-  for child in $(pgrep -P "$pid" 2>/dev/null || true); do
-    stop_tree_force "$child"
-  done
-  kill -KILL "$pid" 2>/dev/null || true
-}
-
-# 任一方退出 ⇒ 容器跟着退（restart: unless-stopped 会整个重来）。
-trap 'stop_tree "$BACK"; stop_tree "$FRONT"; exit 0' TERM INT
-while kill -0 "$BACK" 2>/dev/null && kill -0 "$FRONT" 2>/dev/null; do
-  # 更新按钮的标记：收掉旧进程，exec 自己 ⇒ 重新读源码 / 依赖锁 / 重编译。
+cd /app
+/tmp/microchat-server -addr "0.0.0.0:$PORT" -web-addr "0.0.0.0:8788" -web-dir /build/web/dist &
+BACK=$!
+trap 'kill "$BACK" 2>/dev/null || true; wait "$BACK" 2>/dev/null || true; exit 0' TERM INT
+while kill -0 "$BACK" 2>/dev/null; do
+  # 保留端口发布、卷和容器，重新读源码与依赖并启动新版。
   if [ -f "$RESTART_FILE" ]; then
     echo "[entrypoint] 收到更新重启请求，重新编译前后端"
     rm -f "$RESTART_FILE"
-    stop_tree "$BACK"
-    stop_tree "$FRONT"
-    # npm 会吞掉 TERM（实测：只发 SIGTERM 时 wait "$FRONT" 永远不回，
-    # 重启就卡死在这一行）⇒ 一秒后补 SIGKILL；Go 后端也被一并保证收干净。
-    sleep 1
-    stop_tree_force "$BACK"
-    stop_tree_force "$FRONT"
+    kill "$BACK" 2>/dev/null || true
     wait "$BACK" 2>/dev/null || true
-    wait "$FRONT" 2>/dev/null || true
     exec sh /app/docker/entrypoint.sh
   fi
   sleep 2

@@ -316,15 +316,12 @@ test("Mermaid：围栏输出延迟渲染占位；关掉 mermaid/代码块能退�
 test("Mermaid：动态 import、strict、主题重绘与气泡接线", () => {
   const renderer = readFileSync(join(SRC, "utils", "mermaid.ts"), "utf8");
   const bubble = readFileSync(join(SRC, "components", "MessageBubble.vue"), "utf8");
-  const vite = readFileSync(join(SRC, "..", "vite.config.ts"), "utf8");
   assert.match(renderer, /import\("mermaid"\)/, "Mermaid 没走动态 import（会压进首屏包）");
   assert.match(renderer, /securityLevel:\s*"strict"/, "Mermaid 没开 strict");
   assert.match(renderer, /htmlLabels:\s*false/, "Mermaid 没关 HTML labels");
   assert.match(renderer, /mermaid\.render/, "没有调用 mermaid.render");
   assert.match(bubble, /renderMermaidIn/, "气泡没接 Mermaid 渲染");
   assert.match(bubble, /mc-theme-changed/, "主题切了没重绘 Mermaid");
-  assert.match(vite, /globIgnores/, "Mermaid 可选 chunk 没从 PWA 预缓存排除");
-  assert.match(vite, /runtimeCaching/, "排除的 Mermaid chunk 没有运行时缓存");
 });
 
 // 2026-11-03 用户报的红色块：模型在正文里写「用 `$$` 包裹」—— 反引号里的 $$ 不是公式开头。
@@ -1482,9 +1479,8 @@ test("probeHealth：先规范化再探 /health；非 microchat 的 200 拒绝", 
   );
 });
 
-// 鉴权与账号**已经砍掉**了（2026-11-01 用户定：只允许来自 127.0.0.1 的访问）。
-// 这条守着"别把 Bearer / 门板 / 用户管理悄悄加回来" —— 前后端一起删过一轮，加回来就是倒退。
-test("鉴权与账号已经砍掉：没有 token、没有门板、没有用户管理", () => {
+// 调试入口由 Go 签发 HttpOnly Cookie，浏览器 API 用户端仍无需读取凭据。
+test("浏览器 API 客户端不保存 Cookie 凭据，也没有账号管理", () => {
   const api = readFileSync(join(SRC, "api", "client.ts"), "utf8");
   const prefs = readFileSync(join(SRC, "utils", "prefs.ts"), "utf8");
   const app = readFileSync(join(SRC, "..", "src", "App.vue"), "utf8");
@@ -3190,7 +3186,7 @@ test("vite：Host 默认不限制，设了名单才收窄", () => {
     "把允许的 Host 塞进了 config.json —— 后端整体重写会把它抹掉");
   assert.ok(!/allowedHosts:\s*\[\s*"/.test(body), "值写死成了字面量数组");
 
-  // ③ 两个 server 都要挂上（preview 是部署口，dev 也常常要透过反代访问）。
+  // ③ Vite 的 dev 与本地 preview 共用 Host 配置。
   for (const key of ["server:", "preview:"]) {
     const rule = body.slice(body.indexOf(key), body.indexOf("}", body.indexOf(key)));
     assert.match(rule, /\.\.\.hostGate/, `${key} 没挂上 Host 闸门`);

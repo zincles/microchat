@@ -34,6 +34,8 @@ function backendOrigin() {
   }
 }
 const apiProxy = { "/api": { target: backendOrigin() } };
+// 开发入口的普通页面由 Vite 提供，安全入口与业务请求转发给 Go。
+const devProxy = { ...apiProxy, "^/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+(?:\\?.*)?$": { target: backendOrigin() } };
 
 const shellColor = appThemes.dark.colors.background;
 const themeShell: Plugin = {
@@ -162,8 +164,7 @@ export default defineConfig({
     assetCacheHeaders(),
     installIconAssets,
     // PWA（2026-10-11 用户点名）：可"安装为应用"。三件事 —— manifest / 图标 / 一个最小 SW。
-    //   · SW **只预缓存壳**（HTML/JS/CSS/图标）：/api 一概不碰（数据必须现取；别写
-    //     runtimeCaching 去接它，接了就是串数据）。
+    // 页面与资源实时通过 Cookie 网关，Service Worker 只负责版本更新。
     //   · 安装的前提在**来源**：HTTPS 或 localhost。局域网 http://<IP>:8788 **装不了**
     //     （连 SW 都没有：不是安全上下文）—— 平板/内网要用得给前端上 TLS（反代终结），
     //     云端形态（Cloudflare 一类）天然满足。详见 README。
@@ -174,6 +175,11 @@ export default defineConfig({
       // 顶部更新条告诉用户「新版本已就绪」，点刷新才真正 reload。
       // 这样页面一直开着也能拿到新版本；同时不会在看消息/编辑时被静默刷新打断。
       registerType: "autoUpdate",
+      includeManifestIcons: false,
+      integration: {
+        // 插件会额外加入安装清单，这里让它也经过实时 Cookie 校验。
+        beforeBuildServiceWorker(options) { options.workbox.additionalManifestEntries = []; },
+      },
       manifest: {
         name: "MicroChat",
         short_name: "MicroChat",
@@ -187,37 +193,17 @@ export default defineConfig({
         icons: installIcons.map(({ entry }) => entry),
       },
       workbox: {
-        globPatterns: ["**/*.{js,css,html,svg,png,woff2,woff,ttf}"],
-        // Mermaid 是**按需**的：源码里没有图的人不该在装 PWA 时先下 5MB 图引擎。
-        // 这些 chunk 首次渲染时由 runtimeCaching 收进 SW 缓存；离线且从没渲染过 Mermaid
-        // 时只显示源码（占位本来就带着源码，不会白屏）。
-        globIgnores: [
-          "**/mermaid*",
-          "**/*Diagram*",
-          "**/chunk-*",
-          "**/d3-*",
-          "**/dagre-*",
-          "**/cose-*",
-          "**/cytoscape*",
-          "**/elk-*",
-        ],
-        runtimeCaching: [{
-          urlPattern: /\/assets\/.*\.(?:js|css|woff2?|ttf|svg|png)$/,
-          handler: "CacheFirst",
-          options: {
-            cacheName: "microchat-assets",
-            expiration: { maxEntries: 120, maxAgeSeconds: 60 * 60 * 24 * 30 },
-          },
-        }],
-        navigateFallback: "index.html",
-        cleanupOutdatedCaches: true,
+        // 每次构建生成不同的 worker，保留已安装应用的更新提示。
+        cacheId: buildId,
+        globPatterns: [],
+        navigateFallback: undefined,
+        runtimeCaching: [{ urlPattern: ({ sameOrigin }) => sameOrigin, handler: "NetworkOnly" }],
       },
     }),
   ],
   define: { __BUILD_ID__: JSON.stringify(buildId) },
   resolve: { alias: { "vue": "vue/dist/vue.esm-bundler.js" } },
-  // dev 用 5173、preview 用 8788：**8788 是部署口**（docker 容器发布它）——两者分开，
-  // 同一台机器上"dev 服务器 + 容器"才能并存（实测踩过：都用 8788 ⇒ 容器起不来，端口被自家 dev 占着）。
-  server: { host: "0.0.0.0", port: 5173, strictPort: true, proxy: apiProxy, ...hostGate },
-  preview: { host: "0.0.0.0", port: 8788, strictPort: true, proxy: apiProxy, ...hostGate },
+  // dev 与本地 preview 用于调试。容器的 8788 由 Go 提供。
+  server: { host: "0.0.0.0", port: 5173, strictPort: true, proxy: devProxy, ...hostGate },
+  preview: { host: "127.0.0.1", port: 8788, strictPort: true, proxy: devProxy, ...hostGate },
 });

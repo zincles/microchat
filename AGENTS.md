@@ -1,6 +1,6 @@
 # AGENTS.md — 工程约定
 
-MicroChat 是单人自托管聊天应用：Go + SQLite 后端与 Vue Web 前端。当前优先完善聊天；左栏「生图」「项目」仍是占位，远程 Runner 只记在延期设计中。应用没有登录或内建鉴权，部署边界见 [README.md](README.md)。
+MicroChat 是单人自托管聊天应用：Go + SQLite 后端与 Vue Web 前端。当前优先完善聊天，左栏「生图」「项目」仍是占位，远程 Runner 只记在延期设计中。调试安全入口签发 Cookie，账号功能尚未接入。部署边界见 [README.md](README.md)。
 
 ## 文档分工
 
@@ -54,7 +54,7 @@ reminder/                  ← 专题参考（`tool-calls.md` 工具调用 / `je
 | `statelang` | `<state>` 语法 | 零依赖纯函数；**解析即验证**；`Cleaned` 里**永不出现标签**（fuzz 守着）；写回（`Format`）**带表名**（丢了就悄悄落回 `global`）|
 | `macro` | 只读替换宏 | 零依赖纯函数；**只替换注册表里的简单宏**（别名同值）；未知宏原样；**不递归**；**原文进库，只有后端出站与前端显示时替换**；不碰 `<state>` |
 | `store` | **只有它碰 SQL** | 正文/提示词原样存档；变量不落库；会话是**线性**的（顺序在 `id` 上，没有父指针/leaf）；摘要盖的是**一段**（`begin/end`）；生成中不写正式正文，取消时当前消息以 `status=canceled` 落库（已完成中间 tool 消息保留）；消息序号 `idx` **派生**（按 `id` 排第几条，不落库）|
-| `config` | `config/` 五个文件 | 可缺失；整体重写；密钥不回显 |
+| `config` | `config/` 的配置文件 | 可缺失；整体重写；密钥不回显 |
 | `registry` | 模型口径 | 身份 `(provider, upstream_id)`；发现与覆盖分列，刷新不动用户列 |
 | `providers` | **上游网络请求的唯一入口** | `SelectBackend` 选渠道，`ForModel` 确定实际协议。Chat Completions 与 Responses 的流式和非流式调用共用官方 Go SDK，渠道保留自己的地址、请求头、凭据和超时。 |
 | `state` | **只有它拼出站文本** | 发出去的**正文**剔标签、改注入当前状态（**提示词原样出站**）；提示词拼装（base + 追加段）也在这儿（`AssembleSystemPrompt`）；`BuildOutgoingWithPromptEntries` 把 relative/absolute prompt entries 插成 `prompt`/`injection` 临时项（不落库、不占 idx） |
@@ -162,37 +162,11 @@ podman compose restart                                    # ← **每次提交�
 
 ## Docker 部署（单容器，2026-10-14 用户定）
 
-**`git clone` → `docker compose up -d` → 开 `http://127.0.0.1:8788`**（没有初始化步骤 —— 2026-11-01 起没有账号）。一个容器、**只听回环**。
-⚠ **仅考虑单人使用、完全没有鉴权**：对外（LAN / 公网 / 域名）必须搭配反向代理（Nginx 等）+ 鉴权验证（Basic Auth / OAuth / Cloudflare Access 等），不要直接把 8788 暴露出去。
+**`git clone` → `docker compose up -d` → 开 `http://127.0.0.1:8788/login`**。点击「获取合法Cookie」后进入聊天。
 
-- **单容器两进程**：前端（Node + vite preview，**8788**）与后端（Go，只在容器网络里可达：
-  另有一条 `127.0.0.1:8787:8787`，给本机的 vite dev/脚本用）。
-  ⚠ **两个口都只绑 `127.0.0.1`**（2026-11-01）：那是唯一的访问闸门，理由见「HTTP API」那节第一条。
-  要让手机/平板用就把 compose 里那行改成 `"8788:8788"` —— 同时**没有任何保护**了。
-  vite 把 `/api` **代理**给同容器的后端（`frontend/web/vite.config.ts` 的 `server.proxy` + `preview.proxy`）
-  ⇒ 浏览器**永远同源**、部署里**没有任何要填的地址**。
-- **容器里的后端绑 `0.0.0.0`**（2026-11-02 修）：后端默认绑 `127.0.0.1`（那是**宿主机**的唯一闸门），
-  但在容器里绑回环 ⇒ 宿主的端口发布转发到容器的 eth0，而那里没人听 ⇒
-  `127.0.0.1:8787:8787` 那条发布**能连上却永远没有应答**（注释里写"给本机 dev/curl 用"，实际是假的）。
-  所以 entrypoint 起后端时给 `-addr "0.0.0.0:$PORT"`（端口仍从 `config.json` 读）。
-  ⚠ **这不放松安全性**：容器的 `0.0.0.0` 只在本容器的网络名字空间里可见，外界够不够得着
-  **完全由 compose 的端口绑定决定**（两条都是 `127.0.0.1:` 开头）—— 闸门没有从端口绑定挪走。
-  ⚠ 但也因此 **8787 是"后端敞开、没有页面、没有鉴权"**：`/` 是 404、`/api/v1/*` 全通。
-  反代 / 域名要指 **8788**（前端）—— 指到 8787 就会看到 `404 page not found`（2026-11-02 用户实踩）。
-- **Host 闸门默认不限制**（2026-11-02）：vite 默认只放行 localhost 与 IP（防 DNS rebinding），
-  于是每次域名部署都要先撞一次 `Blocked request. This host (...) is not allowed.`。
-  半天之内这条路上的坑踩了两回，用户定案：「前端就不能不设域名限制吗」⇒ **默认 `allowedHosts: true`**
-  —— 反代、内网 IP、隧道，什么都不用配就能访问。
-  **想收窄**才设 `MICROCHAT_ALLOWED_HOSTS`（逗号分隔，`.example.com` 连子域）：
-  `MICROCHAT_ALLOWED_HOSTS=localhost,127.0.0.1,tavern.zincles.cc`。
-  ⚠ 收窄挡的是 **DNS rebinding**（恶意网页把自己的域名解析到 127.0.0.1，拿本机服务当自己的接口用）；
-  本项目 `/api` 的 CORS 是 `*`，真被 rebind 成功对方能**读走存档**。所以口径是：
-  **默认按"跑在远处（VPS / 反代后面）"配**（那里 rebinding 没有意义），
-  **本机跑又在意的**，把名单设成 localhost 那几个。
-  ⚠ 生效值会打一行日志（`[vite] allowedHosts = …`）—— 部署时"到底生效没有"不该靠猜。
-  ⚠ **podman-compose 不展开 `${VAR:-}`**：变量没设时它会把字面量 `${MICROCHAT_ALLOWED_HOSTS:-}`
-  原样塞进容器（2026-11-08 删容器重建后实测：日志里就是这串，域名全 403）。
-  `vite.config.ts` 把这种整串 `${…}` 当"没设"；**别把那条 fallback 去掉**。
+- **一个容器、一个 Go 进程**。Go 在 `8788` 同源提供 Vite 产物和 `/api/v1`，在 `8787` 提供本机开发 API。两个端口发布到宿主机的 `127.0.0.1`，共用安全设置和 Cookie 校验。反代指向 `8788`。
+- 调试入口允许直接领取 Cookie。公网访问仍由反代提供 TLS 与鉴权。黑洞模式在 Go 端中止请求，反代可能将上游中断转换成 `502`。
+- Host 白名单缺省放行。需要收窄时设 `MICROCHAT_ALLOWED_HOSTS=localhost,127.0.0.1,.example.com`，以逗号分隔，前导点涵盖子域。Go 和开发用 Vite 都将 Podman Compose 留下的 `${…}` 占位当成空值。
   ⚠ 名单**不塞 `config.json`**：那个文件后端会整体重写（`SaveJSON` 只写它认识的字段），
   塞进去的自定义键会在下一次改设置时**悄悄消失**。
 - **后端地址的唯一权威 = 后端自己的 `data/config/config.json`**（`server.host/port`）：vite 启动时读它算代理目标
@@ -202,8 +176,7 @@ podman compose restart                                    # ← **每次提交�
   `node:24.19.0-alpine3.24` 的 `/usr/local` COPY 进前者 —— 同一个 alpine/musl，二进制互相认）；
   npm 依赖走 `package-lock.json`（entrypoint 按 package.json + lock 的哈希决定要不要 `npm ci`；
   依赖卷跨容器持久，不能只看 `node_modules/vite` 在不在）；Go 依赖走 `go.mod/go.sum`。
-- **一切现场编译**（`docker/entrypoint.sh`）：先后端（`go build` 到 /tmp → 按配置端口等它就绪）→ 后前端
-  （源码拷到容器内 `/build` → 按 lock 哈希决定 `npm ci`（卷住 `/build/web/node_modules`）→ `vite build` → `vite preview`）。
+- **一切现场编译**（`docker/entrypoint.sh`）：编译 Go，构建 Vite 产物，再用 Go 启动页面与 API。按源码哈希复用产物，按依赖锁哈希决定是否 `npm ci`。
   **为什么前端要拷到 `/build`**：① 别在 bind 底下挂命名卷 —— podman-compose 把 bind 排在卷之后、
   整个盖住嵌套卷（实测踩过）；② 就算挂得住，宿主 glibc / 容器 musl 的 `node_modules` 也不通用
   （rollup 原生包，实测直接崩）⇒ 依赖必须与宿主隔离。`/go` 是命名卷（模块 + 编译缓存，重启不用重编）；
@@ -212,7 +185,7 @@ podman compose restart                                    # ← **每次提交�
 - **改了代码怎么生效**：源码是 bind 的 ⇒ `docker compose restart`（podman：`podman compose restart`）即可
   （entrypoint 每次启动都现编译：前端源码先拷进 `/build`、再装/构建）—— 实测 **10 秒**就绪；改 `Dockerfile`/依赖层才要 `up -d --build`。
   **界面里的「更新」**（2026-11-09）走另一条路：后端 `git pull --ff-only` 后写 `data/.restart-request`，
-  entrypoint 的看家循环看见标记就收掉 Go / vite 两棵进程树、`exec` 自己重编译 **不退出容器**
+  entrypoint 的看家循环看见标记后停止 Go 服务，`exec` 自己重新构建并启动，容器继续运行。
   （端口发布与卷都不动）。环境变量 `MICROCHAT_RESTART_FILE` 是这条路的开关；compose 已给 `/app/data/.restart-request`，
   宿主二进制没有它 ⇒ 更新页会说明“不会自动重启”。⚠ 拉取需要容器里装 `git`（Dockerfile 已补）；
   `restart` **不会重建镜像**，老 Alpine 镜像第一次要么 `up -d --build`，要么靠 entrypoint 的
@@ -222,7 +195,7 @@ podman compose restart                                    # ← **每次提交�
 - **热重载**：**Go 没有任何内建热重载**（标准库不监视文件；生态里是 air 那类第三方工具）——我们的口径就是"`restart` = 重编译"。
   前端要 **HMR** 用宿主 `./node_modules/.bin/vite`（:5173）：它读同一份后端配置、代理到 `127.0.0.1:8787`
   —— 那正是容器的**回环口**（见上）⇒ 改前端文件即时热更新，而数据只有容器一个写者、宿主 node_modules 也不受影响。
-  容器自己跑的是 **preview（静态产物）**，故意没有 HMR —— 生产形态要的就是这个。
+  容器页面由 Go 提供构建产物。
 - **podman 机器**（本机就是：没装 docker，用户定"专心 podman"）：就用 **`podman compose up -d`** ——
   rootless 用户态更安全、零 shim，provider 是 podman-compose。想敲 `docker compose` 这个词则
   `sudo apt install podman-docker`（`/usr/bin/docker` = `exec podman "$@"`，扒包看过）—— 非必需。
@@ -716,8 +689,7 @@ Markdown 解析的非 <div> HTML 块，我们为每个类型都加个开关。�
 **Mermaid 是其中一类**（`mermaid`，块级）：`utils/markdown.ts` 先把 ```mermaid 围栏摘成
 `.mermaid-figure`（源码可见），`utils/mermaid.ts` 在挂载/收流/主题变化后动态 `import("mermaid")`，
 用 `securityLevel:"strict"` + `htmlLabels:false` 把 `.mermaid-diagram` 换成 SVG；失败保留源码并显示错误。
-它的 chunk **不进 PWA 预缓存**（`globIgnores`），首次在线渲染后由 runtime cache 收着；离线且从没渲染过
-Mermaid 时只显示源码，不会拖大安装包。
+Mermaid chunk 在首次渲染时向已通过 Cookie 校验的网页入口请求。
 
 **关掉的含义 = 原样显示**，不是"渲染成别的"、更不是"吃掉标记"：关掉粗体就看见 `**粗**` 本身。
 总开关关掉 ⇒ 整条消息一个字都不解析（但**换行留着** —— `.msg .text` 没有 `white-space: pre-wrap`，
@@ -741,26 +713,15 @@ Mermaid 时只显示源码，不会拖大安装包。
 
 ## HTTP API（客户端契约）
 
-**唯一权威是 Go 版的路由表**（`core/internal/server/`）。全部挂在 **`/api/v1`** 下，请求与响应都是 JSON。
+**唯一权威是 Go 版的路由表**（`core/internal/server/`）。业务接口挂在 **`/api/v1`** 下。
 
-- **没有鉴权**（2026-11-01 用户定：「干脆砍掉鉴权功能吧。我们只允许来自 127.0.0.1 的访问。还有砍掉账号功能。」）：
-  **每个请求都不需要凭据**，`Authorization` 头完全没人看。鉴权那一套（JWT / bcrypt / 环回系统令牌 /
-  「root 无口令 ⇒ 服务未启用」那道总闸 / `/auth/*` 五个口 / `/users` 五个口）**全部删掉了**，
-  连同 `internal/auth` 包、`users` 表与 `sessions.owner_id` 一起。
-- ⚠ **访问闸门不在 Go 里，在端口绑定上**。为什么：浏览器 → vite（**8788**）→ 代理到 Go（**8787**），
-  于是 **Go 看到的来源永远是 127.0.0.1** —— 在 handler 里判"是不是来自本机"是**判不出来的**
-  （那样写出来的检查会永远放行，看着很安全，其实什么都没挡）。
-  真能挡住的是两处：
-  ① `docker-compose.yml` 的 **`127.0.0.1:8788:8788`**（LAN 与外网都够不着）；
-  ② 后端自己的 `server.host` **默认 `127.0.0.1`**（`config.json` 改成 `0.0.0.0` 就放开 —— 那时**没有**任何保护）。
-  实测：`ss -lnt` 两行都该是 `127.0.0.1:`；用本机 LAN IP 打 8788 拿不到连接（curl 回 `000`）。
+- Cookie 校验在静态文件与业务 API 之前，包括 SSE 和 CORS 预检。安全入口的 `GET` 显示调试面板，`POST` 签发 HttpOnly、SameSite=Lax 的签名 Cookie 并 `303` 到 `/`。HTTPS 下还设置 Secure，TLS 反代应传递 `X-Forwarded-Proto: https`。
+- 未授权时根据设置返回空体 `404`、空体 `403` 或中止 HTTP 请求。默认入口为 `/login`，默认响应为黑洞。
 - **改了端口映射要 `podman compose up -d`，不是 `restart`** —— `restart` 只重启容器、**不重新创建**，
   端口绑定还是老的（踩过：改完 `ss` 一看还是 `*:8788`，全网卡都在听，而 `restart` 报"成功"）。
 - 错误体固定 `{"error":{"code","message"}}`，`code` ∈ `invalid` / `not_found` / `conflict` / `unauthorized` / `upstream` / `internal`——客户端按 `code` 分支，别匹配文案。
 - **405 由框架自己回**（路径在、方法不对），不带上面的体，但带 `allow:` 头。
-- **CORS 全开，预检回 204。** `Access-Control-*` 由中间件加到响应，`OPTIONS` 在路由前直接处理；CORS 不是鉴权，也不能替代反向代理保护。
-  有 `Origin` 时回显并带 `Vary: Origin`，没有则为 `*`；允许请求头按预检回显，缺省为 `Authorization, Content-Type`；暴露 `Allow`、`ETag` 与 `X-Microchat-History-Revision` 供浏览器读取。
-  本项目没有应用内鉴权；默认回环绑定与对外反代边界见部署说明。
+- **已授权的业务 API 保留 CORS 响应。** 预检到达路由外层后回 `204`。有 `Origin` 时回显并带 `Vary: Origin`，写请求经过同源检查。
 - **TLS 不归我们**（用户定）：云上由反代终结（Cloudflare 一类）；本二进制只管 HTTP。
 
 ### 故意砍掉的（2026-09-29 定：**先简化，再往深走**）
@@ -776,7 +737,7 @@ Mermaid 时只显示源码，不会拖大安装包。
 - **不要照旧版补回来** ✗ —— 旧版是参照，不是目标；要加先改这张表。
 ### 访问边界
 
-MicroChat 没有登录、账号、会话归属或应用内鉴权；`Authorization` 不授予身份。默认后端绑定 `127.0.0.1`。需要远程访问时由反向代理负责 TLS 与鉴权，不能把 Vite Host 白名单或 CORS 当作保护。早期数据库遗留的 `users` 表与 `sessions.owner_id` 由 store 的兼容清理处理，不触及会话内容。
+「设置 → 安全」保存 `data/config/security.json`，立即更新入口路径和未授权响应。签名密钥随实例持久化，只在服务端读取。Cookie 有效期 30 天，重启不影响有效凭据。早期数据库遗留的账号表和归属列由 store 的兼容清理处理。
 ### 跨客户端实时更新
 
 `POST /api/v1/live/heartbeat` 接收 `{client_id}`，回 `{online_clients}`；`GET /api/v1/live/events` 是全局 SSE，发 `session_changed` / `session_deleted`（`{session_id, revision}`）、`presence`（`{online_clients}`）与 `agents_changed`（`{}`）。客户端以 `localStorage` 的 `mc_client_id` 标识浏览器 profile，同 profile 多标签共用一票；在线数是最多 90 秒租约、进程内近似计数，不代表用户身份。SSE 只发失效通知，不带消息正文、令牌或渠道数据；断线重连后客户端重新核对快照。
@@ -900,7 +861,8 @@ MicroChat 没有登录、账号、会话归属或应用内鉴权；`Authorizatio
 
 | 方法 | 路径 | 响应 | 说明 |
 |---|---|---|---|
-| GET | `/health` | `{"status","version"}` | 探针；**没有鉴权** |
+| GET | `/health` | `{"status","version"}` | 需带 Cookie 的探针 |
+| GET/PUT | `/config/security` | `{entrance,unauthorized}` | 读取或整份更新安全设置，`unauthorized` 可为 `404`、`403`、`blackhole`。入口须为独立绝对路径。 |
 | GET | `/update` | `UpdateStatus` | **当前提交**：`commit` / `short` / `branch` / `subject` / `dirty` / `changed_files` / `started_at` / `restart_supported`；另外 `remote_commit` / `remote_short` / `remote_subject` / `remote_error` = **origin 目标分支最新提交及标题**（`git ls-remote`，6s 超时；读不到只填 `remote_error`，不拖垮本地面板），`remote_relation` / `ahead` / `behind` = 本地与远端关系（`same` / `ahead` / `behind` / `diverged` / `unknown`；用 `merge-base --is-ancestor` + `rev-list --count`）。前端把 `remote_commit` 与 `commit` 比对，分「已是最新 / 本地领先 N / 远端有新提交 N / 已分叉」|
 | POST | `/update/pull` | `UpdatePullResult` · **202** | **拉取最新代码并请求重启**（2026-11-09 用户定）：只走 `git pull --ff-only`（不自动 merge、不 stash；脏工作区/分叉由 git 拒绝并原样回错），成功后写 `data/.restart-request` 让容器 entrypoint 重新编译并重启前后端。**要求同源**（Origin 的 host 必须等于 Host / X-Forwarded-Host；curl 无 Origin 放行）；宿主二进制没有 entrypoint ⇒ **409**，`restart_supported:false` 时界面不假装会自己回来 |
 | POST | `/update/rebase` | `UpdatePullResult` · **202** | **分叉时变基并重启**（2026-11-09 用户定）：`git pull --rebase` 把本地未推送提交重放到远端最新提交上；**失败会尽力 `git rebase --abort` 回原状**（半截 rebase 比失败更难收拾），错误里带 git 原文。同 Origin 闸与 409 条件同 `/update/pull`；成功后同样写重启标记。界面只在 `remote_relation = diverged` 时把主按钮切成「变基并重启」 |
@@ -1256,7 +1218,7 @@ Flow 的 `judge` 节点吃左侧 `state` 输入，节点配置里填 `provider`/
   （84KB 可变字重 100–900 + opsz，只含拉丁/标点/常用符号）+ `RobotoFlex-OFL.txt`；`main.css` 顶部一条
   `@font-face`，`body` 字族排成 `"Roboto Flex", "Roboto", -apple-system, BlinkMacSystemFont, system-ui,
   "Segoe UI", "PingFang SC", "Noto Sans SC", sans-serif` —— **Roboto Flex 第一**是 MD3 的口径；
-  中文没有拉丁字形 ⇒ 自然落到后面两个中文字族。PWA 预缓存会带上它（离线也有字）。
+  中文没有拉丁字形 ⇒ 自然落到后面两个中文字族。
   旧 Inter（81KB）已删：两套都带只会让首屏多背一份用不到的字。
   **② 界面缩放**：`theme.css` 的 `--app-text-scale`（根节点 inline style，`prefs.js` 的
   `applyTextScale`/`saveTextScale`，开机第一帧就应用）。它**只乘 body 的 `font-size`**
@@ -1331,15 +1293,12 @@ Flow 的 `judge` 节点吃左侧 `state` 输入，节点配置里填 `provider`/
   **星标与三点菜单共用可见规则**：当前会话、鼠标悬停或键盘聚焦时显示；已收藏的金黄色实星及正在展开的三点入口常亮。闲置时用 `opacity:0` 与 `pointer-events:none` 保留布局和键盘可达性。触屏不全量点亮；先选会话再操作。
   **有任务在跑的行，标题右侧一枚小环**（2026-11-05 用户定：「如果一个对话有正在运行的 TASK，那么这个对话在左侧对话列表里，就应该有些反应」）：判定在 `utils/tasks.ts` 的 `busySessionIds`（唯一处）—— 取 `/tasks` 同一拍的快照里 `finished_at` 为空且带 `session` 的原子任务，外加队列 `current.session_id`（两步之间可能短暂没有原子任务）；**已完成的不算**（面板还会把记录列一阵子，那是账不是状态）。App 在 `refreshTasks` 里算好、经 `:busy-ids` 传给 `SessionBar`；读不到 `/tasks` 就清空（别留一条永远转的假象）。样式 `.session-busy`：边框旋转、尺寸随字号、`prefers-reduced-motion` 下停转但保留缺口环。
 - **消息列只挂窗口**（2026-10-10 加，防浏览器被撑炸）：进入会话只拉**最后 `history_window` 段**（默认 **5**；段 = 一条消息或**一张顶层摘要卡**，所以原始消息通常 ≤5）；更老的按 `↑ 加载更多历史` 一页一页往回（一页也这么多；值来自 `chat.history_window`，设置 → 聊天可改；插入前记高度、插完补回滚动锚）。**被摘要盖住的原文一个字节都不取**（按"消息段"拼连续区间，走 `POST /messages/batch` 一发拿全；摘要段整段跳过）；`查看未压缩文本` **按下才拉**（每次按下都拉新的一版，不吃旧缓存）。总数拿 `?last=1` 问尾条（比会话列表计数新鲜）；`reloadWindow` = 按最新段布局重拉当前窗口（一轮结束/编辑/删除/压缩/切版后），起点先 `alignWindowFrom` 对回段边界。**压缩树 tab 是例外**：看着它才拉**全量**消息+摘要建树（分析视图 = 用户显式要全量）。
-- **PWA（可安装）**：`vite-plugin-pwa` 只在 build/preview 启用 Service Worker；预缓存壳，`/api` 不缓存。安装要求 HTTPS 或 localhost。`frontend/web/public/favicon.svg` 是图标源；改图后用 `frontend/web/scripts/render-app-icons.sh` 同步生成 `src/assets/app-icons` 的普通、可遮罩与 iOS PNG。位图 URL 随内容变化：Chrome 按清单中的 `icons` 字段识别变化，原地址换字节不足以更新已安装图标。保留 manifest 地址、scope 与 start_url；已有图标的确认或重新安装由浏览器管理。
-  **前端构建身份 / `build.json`（2026-11-09）**：Vite 每次构建把同一枚 `build_id`（ISO 时间）写进 JS（`define: __BUILD_ID__`）与 `dist/build.json`（`buildInfoPlugin`）；`/build.json` 是**静态文件、不进 Workbox 预缓存**（`globPatterns` 不含 json）且响应 `no-cache` ⇒ 更新面板能拿服务器当前那一份来比当前页面的壳。**别把它塞进 `globPatterns`**：塞进去就永远读到旧值，工具会失去意义。
+- **PWA（可安装）**：安装要求 HTTPS 或 localhost。Service Worker 负责通知版本变化，导航和资源重新向 Cookie 网关请求。前端构建身份同时写入 JS 和 `dist/build.json`。改 `frontend/web/public/favicon.svg` 后用 `frontend/web/scripts/render-app-icons.sh` 同步生成位图。
 - **自动更新 SW + 顶部提示刷新（2026-11-12 用户定）**：`registerType: "autoUpdate"`；
   `utils/pwa.ts` 的 `registerSW` 传 `onNeedReload`（**不自动 reload**）⇒ 新 SW 自动安装/接管后只弹
   `components/UpdateBar.vue`，点「刷新」才 `location.reload()`。
   每 **60 秒** `registration.update()` 查一次新壳；`visibilitychange` 回前台、`online` 恢复网络时立刻补查
   （后台标签页计时器会被节流，不能只靠 interval）。
-  Mermaid 的可选 chunk（`mermaid*` / `*Diagram*` / `chunk-*` 等）由 `globIgnores` 排除在预缓存外，
-  改由 runtime cache 在首次渲染时收；别把它们塞回 `globPatterns`（会让安装包从 ~3.3MB 涨到 ~7.7MB）。
   ⚠ **验证这类事有个方法论陷阱**：`curl` **没有 SW**，它永远拿到服务器上那份新文件 ——
   于是"curl 验证通过"与"用户看到的还是旧的"**可以同时成立**。要验缓存层必须用真浏览器（或清站点数据后看）。
   ⚠ **别再手写 `injectRegister`**：插件检测到 `virtual:pwa-register` 的 import 后会自己把它转成 `false`

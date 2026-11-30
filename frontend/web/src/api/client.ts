@@ -52,6 +52,7 @@ import type {
   RerollAccepted,
   RerollState,
   Segment,
+  SecuritySettings,
   Session,
   SessionStatus,
   SessionView,
@@ -466,6 +467,8 @@ export function createApi({ base, token = "", fetchFn = fetch }: CreateApiOption
 
     getChat: () => call<ChatConfig>("GET", "/config/chat"),
     putChat: (body: ChatConfig) => call<ChatConfig>("PUT", "/config/chat", body),
+    getSecurity: () => call<SecuritySettings>("GET", "/config/security"),
+    putSecurity: (body: SecuritySettings) => call<SecuritySettings>("PUT", "/config/security", body),
     // models：跨 provider 拍平（`{provider, upstream_id, name}` —— 下拉选项就打它）。
     models: () => call<ModelListItem[]>("GET", "/models"),
     // 模型用户列（显示名 / 上下文覆盖 / 参数）。刷新模型时后端永不动这三格。

@@ -1,7 +1,7 @@
 import type { MarkdownType } from "../api/types.ts";
 import type { ICONS } from "../assets/icons.ts";
 
-type SettingsPage = "chat" | "provider" | "agent" | "prompt" | "appearance" | "session" | "update" | "tavern" | "runner";
+type SettingsPage = "chat" | "provider" | "agent" | "prompt" | "appearance" | "session" | "security" | "update" | "tavern" | "runner";
 
 type SettingsPageDefinition = {
   id: SettingsPage;
@@ -29,6 +29,7 @@ export const SETTINGS_GROUPS: SettingsCategoryDefinition[] = [
     { id: "session", label: "会话", desc: "查看会话、导入与导出记录", icon: "list" },
   ] },
   { label: "系统设置", pages: [
+    { id: "security", label: "安全", desc: "安全入口与未授权访问响应", icon: "settings" },
     { id: "update", label: "关于与更新", desc: "品牌、应用版本与 PWA 缓存", icon: "refresh" },
   ] },
   { label: "外部", pages: [
@@ -73,6 +74,8 @@ const FIELDS = [
   ["session", "import-json", "导入 MicroChat 对话", "会话 聊天记录 json"],
   ["tavern", "import-preset", "导入酒馆预设", "SillyTavern preset JSON"],
   ["tavern", "import-st", "导入酒馆聊天记录", "SillyTavern 会话 JSONL"],
+  ["security", "security-entrance", "安全入口地址", "登录 Cookie 路径"],
+  ["security", "security-response", "未授权访问响应", "404 403 黑洞"],
   ["update", "auto-update", "自动更新", "GitHub 每 5 分钟 检查更新"],
   ["update", "pwa", "前端缓存（PWA）", "强制刷新 Service Worker 安装版"],
   ["update", "brand-name", "品牌名称", "应用名称 标题"],

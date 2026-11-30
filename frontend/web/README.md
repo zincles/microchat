@@ -14,7 +14,7 @@ node --import tsx --test test/readingContinuity.test.ts  # 示例：只跑行为
 npm run build
 ```
 
-`npm run typecheck` 检查严格档与 App 组装档；测试使用 `tsx` + Node test runner。`dist/` 和 `node_modules/` 不入库。新增依赖先确认。后端另起，或使用本机容器的 `8787`，不要与其同时写真实 `data/`。Vite dev/preview 从后端配置取得 `/api` 代理目标，默认 `127.0.0.1:8787`；独立验证时给两进程同一个临时配置目录。
+`npm run typecheck` 检查严格档与 App 组装档。测试使用 `tsx` 和 Node test runner。`dist/` 和 `node_modules/` 不入库。后端另起，或使用本机容器的 `8787`。Vite 在本地开发时代理安全入口和 `/api`，默认目标为 `127.0.0.1:8787`。首次打开 `/login` 获取调试 Cookie。验证完整页面访问边界时用 Go 的 `-web-dir` 提供构建产物。
 
 ## 聊天界面的约定
 
@@ -37,6 +37,6 @@ npm run build
 - `src/api/client.ts` 统一 HTTP、错误和流式合并；`utils/markdown.ts` 转义裸 HTML、按设置渲染 Markdown，关闭某种语法要原样显示标记。只读宏不回写原文。命令菜单默认关，直接输入已有命令仍可执行。
 - `src/composables/useSessionWindow.ts` 管分页与阅读锚点；`useTurnStream.ts` 管流生命周期。新组件不要另起一份消息或权限状态；Vue 模板不要直接使用不在组件作用域的全局对象。
 
-PWA 只在 build/preview 注册 Service Worker，不缓存 `/api` 或 `/build.json`。服务器构建更新和页面壳更新分别检查；验部署时在浏览器确认已加载新壳。改 `public/favicon.svg` 后运行 `sh scripts/render-app-icons.sh`（ImageMagick）更新普通、可遮罩与 iOS 位图；保留 manifest 路径，使用内容指纹更新图标 URL。
+PWA 的 Service Worker 只负责更新通知，页面和资源经 Cookie 校验后从服务器读取。验部署时在浏览器确认已加载新壳。改 `public/favicon.svg` 后运行 `sh scripts/render-app-icons.sh`（ImageMagick）更新普通、可遮罩与 iOS 位图。保留 manifest 路径，使用内容指纹更新图标 URL。
 
 

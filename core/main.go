@@ -39,6 +39,8 @@ func main() {
 	flag.StringVar(&paths.ConfigDir, "config", paths.ConfigDir, "配置目录（含 agents.json 等）")
 	flag.StringVar(&paths.DataDir, "data", paths.DataDir, "数据目录（含 microchat.db）")
 	addr := flag.String("addr", "", "监听地址（留空 = 用 config.json 的 server.host:port）")
+	webAddr := flag.String("web-addr", "127.0.0.1:8788", "网页入口监听地址")
+	webDir := flag.String("web-dir", "", "Vite 构建产物目录（留空仅提供 API）")
 	// 直操模式：**同进程**调 internal/*（不起服务、不发 HTTP、不开 TUI），打印结果就退出。
 	// 用 bool 而不是"`-debug` 吃掉下一个参数"：Go 的 flag 在第一个非 flag 参数处停下，
 	// 于是 `-debug new --title X` 里的 `--title X` 会原样落进 flag.Args()，由 debug.go 自己解析。
@@ -92,6 +94,10 @@ func main() {
 		fatal("单实例锁: %v", err)
 	}
 	defer releaseLock()
+	gate, err := server.NewAccessGate(paths)
+	if err != nil {
+		fatal("读取安全设置失败: %v", err)
+	}
 
 	if *addr == "" {
 		*addr = fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port)
@@ -141,12 +147,28 @@ func main() {
 	}
 	logx.Infof("microchat 起在 http://%s（数据 %s，配置 %s，user_version=%d）",
 		*addr, paths.DataDir, paths.ConfigDir, version)
+	webServer := server.New(st, cfg, paths, chatService, compactService, rerollService, tasks, queueService)
+	api := webServer.Handler()
+	apiEntry := &http.Server{Handler: server.WithAllowedHosts(gate.Handler(api, nil)), DisableGeneralOptionsHandler: true}
 	go func() {
-		webServer := server.New(st, cfg, paths, chatService, compactService, rerollService, tasks, queueService)
-		if err := http.Serve(listener, webServer.Handler()); err != nil {
-			logx.Errorf("服务退出: %v", err)
+		if err := apiEntry.Serve(listener); err != nil {
+			fatal("API 服务退出: %v", err)
 		}
 	}()
+	if *webDir != "" {
+		webListener, err := net.Listen("tcp", *webAddr)
+		if err != nil {
+			fatal("监听网页入口 %s 失败: %v", *webAddr, err)
+		}
+		logx.Infof("网页入口起在 http://%s", webListener.Addr())
+		web := http.FileServer(http.Dir(*webDir))
+		webEntry := &http.Server{Handler: server.WithAllowedHosts(gate.Handler(api, web)), DisableGeneralOptionsHandler: true}
+		go func() {
+			if err := webEntry.Serve(webListener); err != nil {
+				fatal("网页服务退出: %v", err)
+			}
+		}()
+	}
 
 	// **一启动就去问每个渠道有哪些模型**（用户 2026-09-30 定）：会话里绑的是模型的**字符串 id**
 	// （`provider` + `upstream_id`，不是 UUID）⇒ 列表随时可以重建，每次打开软件重建一遍最省事。
