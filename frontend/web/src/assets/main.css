@@ -1434,9 +1434,6 @@ button.danger:hover { background: color-mix(in srgb, var(--md-error) 8%, transpa
 #sessions-bar #session-new:disabled { opacity: 0.55; cursor: default; }
 #sessions-bar #session-new:focus-visible { outline: 2px solid var(--md-primary); outline-offset: -2px; }
 #sessions-bar #session-new .plus { display: inline-flex; flex: none; }
-#app #settings-open { flex: none; width: var(--chat-control); height: var(--chat-control); }
-#settings-open svg { display: block; width: 18px; height: 18px; }
-#settings-open:focus-visible { outline: 2px solid var(--md-primary); outline-offset: -2px; }
 
 /* 历史组只在日期边界画半透明细线，同组对话不描边。 */
 #sessions-bar .mode-panel { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 1.2em 0.8em; }
@@ -2602,9 +2599,15 @@ body.theme-changing *::after {
 .v-dialog:is(.v-theme--miuix-light, .v-theme--miuix-dark) {
   --v-overlay-opacity: var(--v-miuix-window-dimming-opacity);
 }
+/* Miuix 浮层的外框统一落在容器上，列表滚动时外框留在原位。 */
+.v-dialog:is(.v-theme--miuix-light, .v-theme--miuix-dark):not(.v-dialog--fullscreen) > .v-overlay__content > :is(.v-card, .v-sheet),
+.v-overlay.v-menu:is(.v-theme--miuix-light, .v-theme--miuix-dark) > .v-overlay__content,
+.v-card:is(.v-theme--miuix-light, .v-theme--miuix-dark):is(.model-menu, .ctx-menu),
+.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) :is(.palette, .picker) {
+  border: 1px solid var(--md-outline-variant);
+}
 .v-dialog:is(.v-theme--miuix-light, .v-theme--miuix-dark):not(.v-dialog--fullscreen) > .v-overlay__content > :is(.v-card, .v-sheet) {
   background-color: var(--md-surface-bright);
-  border: 1px solid var(--md-outline-variant);
   border-radius: var(--v-miuix-dialog-radius);
 }
 

@@ -320,8 +320,8 @@ defineExpose({ setSessions });
  .account-icon { display: inline-flex; flex: none; width: 1.1em; height: 1.1em; }
  .account-icon :deep(svg) { width: 100%; height: 100%; }
  .online-count { margin-inline-start: auto; color: var(--md-on-surface-variant); font-size: var(--md-type-label-medium); }
-#settings-open { flex: none; width: var(--chat-control); height: var(--chat-control); display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: 50%; color: var(--md-on-surface-variant); background: transparent; }
-#settings-open svg { width: 18px; height: 18px; }
+#settings-open { flex: none; width: var(--md-touch-target); height: var(--md-touch-target); padding: 0; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: var(--md-shape-full); color: var(--md-on-surface-variant); background: transparent; }
+#settings-open :deep(svg) { display: block; width: 24px; height: 24px; }
 .account-button:focus-visible, #settings-open:focus-visible { outline: 2px solid var(--md-primary); outline-offset: -2px; }
 </style>
 
