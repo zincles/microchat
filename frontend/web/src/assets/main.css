@@ -1412,12 +1412,12 @@ button.danger:hover { background: color-mix(in srgb, var(--md-error) 8%, transpa
 #sessions-bar .bar-head-actions { display: flex; align-items: center; margin-inline-start: auto; }
 #sessions-bar .theme-toggle { color: var(--md-primary); background: none; }
 #sessions-bar .theme-toggle:hover { background: color-mix(in srgb, var(--md-primary) 10%, transparent); color: var(--md-primary); }
-#sessions-bar .bar-head .icon-btn { width: var(--chat-control); height: var(--chat-control); padding: 0; display: inline-flex; align-items: center; justify-content: center;
+#sessions-bar :is(.bar-head, .sidebar-footer) .icon-btn { width: var(--chat-control); height: var(--chat-control); padding: 0; display: inline-flex; align-items: center; justify-content: center;
   border-radius: var(--md-shape-full); color: var(--md-on-surface-variant);
   transition: background-color var(--md-dur-150) var(--md-ease-standard), color var(--md-dur-150) var(--md-ease-standard); }
-#sessions-bar .bar-head .icon-btn:hover { background: color-mix(in srgb, var(--md-on-surface) 8%, transparent); color: var(--md-on-surface); }
-#sessions-bar .bar-head .icon-btn:active { background: color-mix(in srgb, var(--md-on-surface) 10%, transparent); }
-#sessions-bar .bar-head .icon-btn:focus-visible { outline: 2px solid var(--md-primary); outline-offset: -2px; }
+#sessions-bar :is(.bar-head, .sidebar-footer) .icon-btn:hover { background: color-mix(in srgb, var(--md-on-surface) 8%, transparent); color: var(--md-on-surface); }
+#sessions-bar :is(.bar-head, .sidebar-footer) .icon-btn:active { background: color-mix(in srgb, var(--md-on-surface) 10%, transparent); }
+#sessions-bar :is(.bar-head, .sidebar-footer) .icon-btn:focus-visible { outline: 2px solid var(--md-primary); outline-offset: -2px; }
 
 #sessions-bar .session-navigation { flex: none; display: flex; flex-direction: column; background: var(--md-surface-container); border-bottom: 1px solid var(--line); }
 /* 横排模式按钮：侧栏与模型选择器共用底色、状态层和触控尺寸。 */

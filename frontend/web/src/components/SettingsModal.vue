@@ -12,6 +12,7 @@ import ModelRulesEditor from "./ModelRulesEditor.vue";
 import type { AgentTemplate } from "./AgentEditor.vue";
 import UpdatePane from "./UpdatePane.vue";
 import SecurityPane from "./SecurityPane.vue";
+import ServerStatusPane from "./ServerStatusPane.vue";
 import TavernInspector from "./TavernInspector.vue";
 import SettingsHome from "./SettingsHome.vue";
 import SettingsBack from "./SettingsBack.vue";
@@ -1190,6 +1191,7 @@ defineExpose({ handleAppBack });
           </section>
         </section>
         <SecurityPane v-if="visited.has('security')" v-show="tab === 'security'" />
+        <ServerStatusPane v-if="tab === 'server'" />
         <UpdatePane v-if="visited.has('update')" v-show="tab === 'update'" :ask="ask" @prefs-saved="emit('prefs-saved')" />
         <section v-if="visited.has('tavern')" v-show="tab === 'tavern'" id="panel-tavern" class="panel">
           <h3>酒馆</h3>

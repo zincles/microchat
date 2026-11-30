@@ -315,13 +315,12 @@ defineExpose({ setSessions });
   </VMenu>
 </template>
 <style scoped>
-.sidebar-footer { display: flex; flex: none; align-items: center; gap: calc(var(--chat-space) / 2); padding: var(--chat-space); border-top: 1px solid var(--md-outline-variant); }
+.sidebar-footer { display: flex; flex: none; align-items: center; gap: calc(var(--chat-space) / 2); padding: calc(var(--chat-space) / 2) var(--chat-space); border-top: 1px solid var(--md-outline-variant); }
 .account-button { flex: 1 1 auto; min-width: 0; min-height: var(--chat-control); display: flex; align-items: center; gap: .5em; padding-inline: var(--chat-space); border: 0; border-radius: var(--md-shape-sm); color: var(--md-on-surface); background: transparent; text-align: start; font: inherit; }
  .account-icon { display: inline-flex; flex: none; width: 1.1em; height: 1.1em; }
  .account-icon :deep(svg) { width: 100%; height: 100%; }
  .online-count { margin-inline-start: auto; color: var(--md-on-surface-variant); font-size: var(--md-type-label-medium); }
-#settings-open { flex: none; width: var(--md-touch-target); height: var(--md-touch-target); padding: 0; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: var(--md-shape-full); color: var(--md-on-surface-variant); background: transparent; }
-#settings-open :deep(svg) { display: block; width: 24px; height: 24px; }
-.account-button:focus-visible, #settings-open:focus-visible { outline: 2px solid var(--md-primary); outline-offset: -2px; }
+#settings-open { flex: none; }
+.account-button:focus-visible { outline: 2px solid var(--md-primary); outline-offset: -2px; }
 </style>
 

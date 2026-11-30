@@ -53,6 +53,7 @@ func New(st *store.Store, cfg config.Config, paths config.Paths, chatService *ch
 	s.mux.HandleFunc("GET /api/v1/live/events", s.live.ServeEvents)
 	// Go 1.22+ 的 ServeMux 原生支持 `GET /x/{id}` 这种模式 —— 连路由库都不需要。
 	s.mux.HandleFunc("GET /api/v1/health", s.health)
+	s.mux.HandleFunc("GET /api/v1/system/status", s.systemStatus)
 	// 版本更新（2026-11-09）：左栏「更新」入口 —— 读当前提交、拉取并请求重启。
 	s.mux.HandleFunc("GET /api/v1/update", s.updateStatus)
 	s.mux.HandleFunc("POST /api/v1/update/pull", s.updatePull)

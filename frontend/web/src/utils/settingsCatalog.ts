@@ -1,7 +1,7 @@
 import type { MarkdownType } from "../api/types.ts";
 import type { ICONS } from "../assets/icons.ts";
 
-type SettingsPage = "chat" | "provider" | "agent" | "prompt" | "appearance" | "session" | "security" | "update" | "tavern" | "runner";
+type SettingsPage = "chat" | "provider" | "agent" | "prompt" | "appearance" | "session" | "security" | "server" | "update" | "tavern" | "runner";
 
 type SettingsPageDefinition = {
   id: SettingsPage;
@@ -28,8 +28,9 @@ export const SETTINGS_GROUPS: SettingsCategoryDefinition[] = [
   { label: "数据", pages: [
     { id: "session", label: "会话", desc: "查看会话、导入与导出记录", icon: "list" },
   ] },
-  { label: "系统设置", pages: [
+  { label: "服务器", pages: [
     { id: "security", label: "安全", desc: "安全入口与未授权访问响应", icon: "settings" },
+    { id: "server", label: "性能", desc: "CPU、内存与容器资源", icon: "server" },
     { id: "update", label: "关于与更新", desc: "品牌、应用版本与 PWA 缓存", icon: "refresh" },
   ] },
   { label: "外部", pages: [

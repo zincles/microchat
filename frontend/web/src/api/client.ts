@@ -53,6 +53,7 @@ import type {
   RerollState,
   Segment,
   SecuritySettings,
+  ServerStatus,
   Session,
   SessionStatus,
   SessionView,
@@ -305,6 +306,7 @@ export function createApi({ base, token = "", fetchFn = fetch }: CreateApiOption
   const enc = encodeURIComponent;
   return {
     call,
+    getServerStatus: (signal: AbortSignal) => call<ServerStatus>("GET", "/system/status", undefined, { signal }),
     // 版本更新：当前提交 / 拉取并请求重启（2026-11-09）。
     // 拉取走 POST；它可能跑一会儿（git 网络），后端自己 90s 超时。
     getUpdateStatus: () => call<UpdateStatus>("GET", "/update"),

@@ -1003,6 +1003,21 @@ export interface HealthResponse {
   version: string;
 }
 
+export interface ServerStatus {
+  cpu_cores?: number;
+  cpu_percent?: number;
+  memory?: { total_bytes: number; available_bytes: number };
+  group?: {
+    current_bytes: number;
+    anonymous_bytes?: number;
+    file_bytes?: number;
+    peak_bytes?: number;
+    limit_bytes?: number;
+    unlimited?: boolean;
+  };
+  process_rss_bytes?: number;
+}
+
 /** 版本更新：当前提交 / 分支 / 工作区状态。 */
 export interface UpdateStatus {
   commit: string;

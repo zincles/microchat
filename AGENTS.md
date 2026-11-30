@@ -862,6 +862,7 @@ Mermaid chunk 在首次渲染时向已通过 Cookie 校验的网页入口请求�
 | 方法 | 路径 | 响应 | 说明 |
 |---|---|---|---|
 | GET | `/health` | `{"status","version"}` | 探针。入口启用时需带 Cookie |
+| GET | `/system/status` | 服务器资源快照 | Linux `/proc` 提供服务器可见的逻辑 CPU、短窗口 CPU 占用、总 RAM 和可用 RAM，以及进程 RSS。cgroup v2 可用时提供当前运行组的内存总量、匿名内存、文件缓存、峰值和本组上限。缺失指标省略。「设置 → 服务器 → 性能」仅在打开且网页在前台时刷新。 |
 | GET/PUT | `/config/security` | `{enabled,entrance,unauthorized}` | 读取或保存安全设置。PUT 省略 `enabled` 时沿用现值。`unauthorized` 可为 `404`、`403`、`blackhole`。入口须为独立绝对路径。 |
 | GET | `/update` | `UpdateStatus` | **当前提交**：`commit` / `short` / `branch` / `subject` / `dirty` / `changed_files` / `started_at` / `restart_supported`；另外 `remote_commit` / `remote_short` / `remote_subject` / `remote_error` = **origin 目标分支最新提交及标题**（`git ls-remote`，6s 超时；读不到只填 `remote_error`，不拖垮本地面板），`remote_relation` / `ahead` / `behind` = 本地与远端关系（`same` / `ahead` / `behind` / `diverged` / `unknown`；用 `merge-base --is-ancestor` + `rev-list --count`）。前端把 `remote_commit` 与 `commit` 比对，分「已是最新 / 本地领先 N / 远端有新提交 N / 已分叉」|
 | POST | `/update/pull` | `UpdatePullResult` · **202** | **拉取最新代码并请求重启**（2026-11-09 用户定）：只走 `git pull --ff-only`（不自动 merge、不 stash；脏工作区/分叉由 git 拒绝并原样回错），成功后写 `data/.restart-request` 让容器 entrypoint 重新编译并重启前后端。**要求同源**（Origin 的 host 必须等于 Host / X-Forwarded-Host；curl 无 Origin 放行）；宿主二进制没有 entrypoint ⇒ **409**，`restart_supported:false` 时界面不假装会自己回来 |
@@ -1509,7 +1510,7 @@ Flow 的 `judge` 节点吃左侧 `state` 输入，节点配置里填 `provider`/
   没接 / 空串 ⇒ 保持原文。TestFlow 同样把 `user` 回报给编辑器。
   **FlowAgent 现在会出现在会话的助手切换器、会话设置、默认助手和命令面板里**；
   它的聊天运行时第一版只保证「发一条消息得到一条 assistant」，流式/工具/专用上下文预览仍待接线。
-- **设置目录**：五类在 `SettingsHome.vue` 单列排列，点条目直接进入。**用户配置**（对话、渠道与模型规则、智能体、提示词片段）；**外观**（外观与输入）；**数据**（会话与 MicroChat 导入导出）；**系统设置**（关于与更新）；**外部**（酒馆、Runner）。「对话」合并新会话默认、上下文与压缩、生成与标题；「外观与输入」合并主题/字体/背景、输入与发送、消息渲染。
+- **设置目录**：五类在 `SettingsHome.vue` 单列排列，点条目直接进入。**用户配置**（对话、渠道与模型规则、智能体、提示词片段）；**外观**（外观与输入）；**数据**（会话与 MicroChat 导入导出）；**服务器**（安全、性能、关于与更新）；**外部**（酒馆、Runner）。「对话」合并新会话默认、上下文与压缩、生成与标题；「外观与输入」合并主题/字体/背景、输入与发送、消息渲染。
   Runner 页只保留外部执行机（Codex / Claude Code / Pi / OMP）的连接与授权入口说明；不伪装成已接入的执行能力。
   顶层目录和子页不是页签：按需挂载，隐藏时保留查询与编辑草稿；只有 `.settings-body` 滚动，避免搜索定位污染内层窗格的滚动位置。渠道与智能体内部的真实页签仍用 Vuetify。
   设置页的 Vuetify 文本框可垂直调整高度；Flow 画布里的字段不参与，避免拖动文本框意外改变节点布局。每个设置仍按原有保存按钮或自动保存逻辑写回配置。
