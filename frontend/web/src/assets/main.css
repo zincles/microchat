@@ -2498,7 +2498,7 @@ body.theme-changing *::after {
   width: calc(100% - 2 * var(--chat-inset));
   max-width: calc(var(--tab-count) * 9em);
   height: auto;
-  margin-inline: var(--chat-inset);
+  margin-inline: auto;
   padding: 0;
 }
 .v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) .context-tabs:has(.v-tab:nth-child(4)) { --tab-count: 4; }
