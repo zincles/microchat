@@ -3891,7 +3891,7 @@ test("上下文工作区 MD3：primary tabs / 载荷行 / 状态 / 压缩树 / �
   assert.match(css, /\.pv-role \{[^}]*font-size:\s*var\(--md-type-label-small\)/, "role 标签不是 label-small");
   assert.match(css, /\.pv-content \{[^}]*font-size:\s*var\(--md-type-body-medium\)/, "载荷正文不是 body-medium");
 
-  assert.match(css, /#state-view h4 \{[^}]*color:\s*var\(--md-primary\)/, "状态表名不是 primary");
+  assert.match(css, /#state-view h3 \{[^}]*color:\s*var\(--md-primary\)/, "状态表名不是 primary");
   assert.match(css, /#state-view \.state-row \{[^}]*var\(--md-outline-variant\)/, "状态行分隔线不是 outline-variant");
 
   assert.match(css, /\.ctree-row \{[^}]*border-radius:\s*var\(--md-shape-sm\)/, "压缩树行不是 MD3 圆角");

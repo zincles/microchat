@@ -217,6 +217,8 @@ defineExpose({ setTables, setTree, setCompactWire });
       :model-value="tab"
       class="context-tabs"
       density="compact"
+      grow
+      aria-label="上下文导航"
       color="primary"
       @update:model-value="selectTab"
     >
@@ -227,29 +229,28 @@ defineExpose({ setTables, setTree, setCompactWire });
     <VTabsWindow v-model="tab" class="context-window">
     <VTabsWindowItem value="payload">
     <div id="payload-pane">
-      <p class="workspace-intro">检查按当前对话与输入内容组装的请求。这里只做预览，不调用模型；下面的序号是请求内顺序，不是历史消息编号。</p>
+      <p v-if="preview" class="workspace-intro">预览按当前对话和输入组装的请求，不调用模型。</p>
       <div class="pv-toolbar">
         <VSwitch label="启用请求预览" :model-value="preview" @update:model-value="(v) => setPreview(v === true)" color="primary" density="compact" hide-details />
-        <VBtnToggle class="workspace-view-toggle" :model-value="viz" @update:model-value="(v) => setViz(v === true)" :disabled="!preview" mandatory density="compact" color="primary" variant="tonal" aria-label="请求显示方式">
-          <VBtn :value="true" :aria-pressed="viz">分块</VBtn>
-          <VBtn :value="false" :aria-pressed="!viz">JSON</VBtn>
-        </VBtnToggle>
-        <!-- 一键折叠全部（2026-10-29 用户定）。**没有反向的"展开全部"** —— 理由写在
-             `collapseAll` 上面：折叠是收拾，展开是倾泻。全收起来了就禁用，别给人一个
-             "点了没反应"的错觉。 -->
-        <VBtn
-          v-if="viz && vizData && vizData.messages.length"
-          variant="text"
-          size="small"
-          class="collapse-all"
-          :disabled="allCollapsed"
-          :title="allCollapsed ? '已经全部折叠了' : '把每一条都收起来，只看骨架'"
-          @click="collapseAll"
-        >折叠全部</VBtn>
+        <div v-if="preview" class="pv-tools">
+          <VBtnToggle class="workspace-view-toggle" :model-value="viz" @update:model-value="(v) => setViz(v === true)" mandatory density="compact" color="primary" variant="tonal" aria-label="请求显示方式">
+            <VBtn :value="true" :aria-pressed="viz">分块</VBtn>
+            <VBtn :value="false" :aria-pressed="!viz">JSON</VBtn>
+          </VBtnToggle>
+          <VBtn
+            v-if="viz && vizData && vizData.messages.length"
+            variant="text"
+            size="small"
+            class="collapse-all"
+            :disabled="allCollapsed"
+            :title="allCollapsed ? '已经全部折叠' : '折叠所有请求项'"
+            @click="collapseAll"
+          >折叠全部</VBtn>
+        </div>
       </div>
       <div v-if="!preview" class="workspace-empty" role="status">
         <strong>请求预览已关闭</strong>
-        <p>开启后才会获取预览内容，关闭时不请求此页数据。</p>
+        <p>开启后即可查看将发给模型的内容。</p>
       </div>
       <p v-if="preview && wire && previewLoading" class="workspace-action-note" role="status">正在更新请求预览…</p>
       <p v-if="preview && wire && previewError" class="workspace-action-note" role="alert">{{ previewError }}</p>
@@ -272,11 +273,12 @@ defineExpose({ setTables, setTree, setCompactWire });
           <li v-for="(m, i) in vizData.messages" :key="i" class="pv-msg" :class="[`role-${m.role}`, { injected: m.annotation?.type === 'injection', 'preset-entry': m.annotation?.type === 'prompt' }]">
             <!-- 整行可点开合（触摸友好：大目标）—— 长块默认折叠，点开才铺全文（面板整体滚，不做嵌套滚动） -->
             <button type="button" class="pv-head" :aria-expanded="blockOpen(m, i)" @click="toggleBlock(m, i)">
-              <span class="pv-tw">{{ blockOpen(m, i) ? "▾" : "▸" }}</span>
+              <span class="pv-tw" aria-hidden="true">{{ blockOpen(m, i) ? "▾" : "▸" }}</span>
               <span class="pv-role">{{ m.role }}</span>
               <span class="pv-idx">第 {{ i + 1 }} 项</span>
-              <span v-if="m.name" class="pv-chip">{{ m.name }}</span>
+              <span v-if="m.name" class="pv-chip pv-item-name" :title="m.name">{{ m.name }}</span>
               <span class="pv-chars">{{ m.chars }} 字</span>
+              <span v-if="!blockOpen(m, i) && m.content" class="pv-preview">{{ previewBlock(m.content) }}</span>
             </button>
             <div v-if="m.annotation" class="pv-src-line">
               <span class="pv-src" :class="m.annotation.type || 'synthetic'">{{ m.annotation.type === "injection" ? "注入" : m.annotation.type === "prompt" ? "预设" : "合成" }}</span>
@@ -285,12 +287,11 @@ defineExpose({ setTables, setTree, setCompactWire });
               >depth {{ m.annotation.depth }} · {{ depthText(m.annotation.depth) }}</span>
               <code v-if="m.annotation.promptId" class="pv-prompt-id" v-text="m.annotation.promptId"></code>
             </div>
-            <div v-if="!blockOpen(m, i) && m.content" class="pv-preview">{{ previewBlock(m.content) }}</div>
             <div v-if="blockOpen(m, i) && m.reasoning" class="pv-extra">思考（reasoning_content）：{{ m.reasoning }}</div>
             <div v-if="blockOpen(m, i) && m.content" class="pv-content">{{ m.content }}</div>
             <div v-else-if="blockOpen(m, i) && !m.toolCalls" class="pv-content pv-empty">（空）</div>
-            <div v-if="m.toolCalls" class="pv-extra">tool_calls：{{ m.toolCalls }}</div>
-            <div v-if="m.toolCallId" class="pv-extra">tool_call_id：{{ m.toolCallId }}</div>
+            <div v-if="blockOpen(m, i) && m.toolCalls" class="pv-extra">tool_calls：{{ m.toolCalls }}</div>
+            <div v-if="blockOpen(m, i) && m.toolCallId" class="pv-extra">tool_call_id：{{ m.toolCallId }}</div>
           </li>
         </ol>
       </div>
@@ -302,27 +303,30 @@ defineExpose({ setTables, setTree, setCompactWire });
     </VTabsWindowItem>
     <VTabsWindowItem value="state">
     <div id="state-view">
-      <p class="workspace-intro">从消息正文中的 &lt;state&gt; 块按顺序现算；系统提示词不计入。编辑或删除消息后，世界状态随之变化。</p>
-      <div class="workspace-section-head"><strong>当前世界状态</strong><span v-if="!stateLoading && (!stateError || tableNames.length)" class="context-count">{{ tableNames.length }} 张表 · {{ stateVariableCount }} 个变量</span></div>
+      <div class="workspace-section-head">
+        <h2>当前世界状态</h2>
+        <span v-if="!stateLoading && (!stateError || tableNames.length)" class="context-count">{{ tableNames.length }} 张表 · {{ stateVariableCount }} 个变量</span>
+      </div>
       <RequestLoading v-if="stateLoading && !tableNames.length" label="正在加载世界状态…" />
       <template v-else>
         <p v-if="stateLoading" class="workspace-action-note" role="status">正在更新世界状态…</p>
         <p v-if="stateError" class="workspace-action-note" role="alert">{{ stateError }}</p>
-        <div v-if="!tableNames.length" class="workspace-empty" role="status"><strong>暂无世界状态数据</strong><p>包含 &lt;state&gt; 块的消息会在这里形成变量表。</p></div>
+        <div v-if="!stateVariableCount && !stateError" class="workspace-empty" role="status"><strong>暂无世界状态变量</strong><p>消息正文中的 &lt;state&gt; 块会更新这里的变量。</p></div>
         <section v-for="name in tableNames" :key="name" class="state-table">
-          <div class="state-table-head"><h4>{{ name }}</h4><span class="context-count">{{ Object.keys(tables[name] ?? {}).length }} 个变量</span></div>
-          <div v-for="(v, k) in tables[name]" :key="k" class="state-row">
-            <span class="k">{{ k }}</span><span class="v">{{ v }}</span>
-          </div>
-          <div v-if="!Object.keys(tables[name] ?? {}).length" class="state-table-empty">此表暂无变量</div>
+          <div class="state-table-head"><h3>{{ name }}</h3><span class="context-count">{{ Object.keys(tables[name] ?? {}).length }} 个变量</span></div>
+          <dl v-if="Object.keys(tables[name] ?? {}).length" class="state-values">
+            <div v-for="(v, k) in tables[name]" :key="k" class="state-row">
+              <dt class="k">{{ k }}</dt><dd class="v">{{ v }}</dd>
+            </div>
+          </dl>
+          <div v-else-if="stateVariableCount" class="state-table-empty">此表暂无变量</div>
         </section>
       </template>
     </div>
     </VTabsWindowItem>
     <VTabsWindowItem value="tree">
     <div id="compact-tree" class="compact-shell">
-      <p class="workspace-intro compact-intro">查看历史消息与摘要的覆盖关系，或生成新的摘要。压缩不会删除原始消息。</p>
-      <VTabs v-model="compactTab" class="compact-subtabs" density="compact" color="primary">
+      <VTabs v-model="compactTab" class="compact-subtabs" density="compact" color="primary" grow aria-label="压缩方式">
         <VTab value="preview">压缩结构</VTab>
         <VTab value="advanced">分段压缩</VTab>
         <VTab value="repair">补齐空档</VTab>
@@ -345,10 +349,12 @@ defineExpose({ setTables, setTree, setCompactWire });
           persistent-placeholder
           @keydown.enter.prevent="doCompact"
         />
-        <VBtn :loading="compactPreviewLoading" :disabled="!sessionId || compactPreviewLoading" variant="tonal" size="small" title="预览本次压缩请求，不调用模型、不写入摘要" @click="previewCompact">预览压缩请求</VBtn>
-        <VBtn :loading="compactStarting" :disabled="!sessionId || compactStarting" color="primary" variant="flat" size="small" title="调用模型生成摘要，成功后写入本次压缩结果" @click="doCompact">开始压缩</VBtn>
+        <div class="compact-actions-buttons">
+          <VBtn :loading="compactPreviewLoading" :disabled="!sessionId || compactPreviewLoading" variant="tonal" size="small" title="预览本次压缩请求，不调用模型、不写入摘要" @click="previewCompact">预览压缩请求</VBtn>
+          <VBtn :loading="compactStarting" :disabled="!sessionId || compactStarting" color="primary" variant="flat" size="small" title="调用模型生成摘要，成功后写入本次压缩结果" @click="doCompact">开始压缩</VBtn>
+        </div>
       </div>
-      <p class="workspace-action-note">先预览可检查压缩范围与请求内容；开始压缩才会调用模型并保存摘要。</p>
+      <p class="workspace-action-note">预览可检查范围和请求。开始压缩会生成摘要，原始消息保留。</p>
       <div v-if="compactWire" id="compact-payload">
         <div class="cp-head">
           <span class="cp-title">本次压缩请求</span>
@@ -365,13 +371,13 @@ defineExpose({ setTables, setTree, setCompactWire });
         <ol class="pv-list">
           <li v-for="(m, i) in compactMessages" :key="i" class="pv-msg" :class="`role-${m.role}`">
             <button type="button" class="pv-head" :aria-expanded="cpOpen(m, i)" @click="cpToggle(m, i)">
-              <span class="pv-tw">{{ cpOpen(m, i) ? "▾" : "▸" }}</span>
+              <span class="pv-tw" aria-hidden="true">{{ cpOpen(m, i) ? "▾" : "▸" }}</span>
               <span class="pv-role">{{ m.role }}</span>
               <span class="pv-idx">第 {{ i + 1 }} 项</span>
               <span class="pv-chars">{{ m.chars }} 字</span>
+              <span v-if="!cpOpen(m, i)" class="pv-preview">{{ previewBlock(m.content) }}</span>
             </button>
-            <div v-if="!cpOpen(m, i)" class="pv-preview">{{ previewBlock(m.content) }}</div>
-            <div v-else class="pv-content">{{ m.content }}</div>
+            <div v-if="cpOpen(m, i)" class="pv-content">{{ m.content }}</div>
           </li>
         </ol>
       </div>

@@ -30,6 +30,7 @@ const preview = ref<AdvancedPreview | null>(null);
 const job = ref<AdvancedJob | null>(null);
 const error = ref("");
 const pending = shallowRef<"preview" | "start" | "cancel" | null>(null);
+const configLocked = computed(() => !!pending.value || job.value?.state === "running");
 let pollTimer: ReturnType<typeof setTimeout> | null = null;
 let disposed = false;
 let lastDoneJob = "";
@@ -58,7 +59,7 @@ function requestBody(): AdvancedRequest {
 
 async function loadPreview(): Promise<void> {
   const sid = props.sessionId;
-  if (!sid || pending.value) return;
+  if (!sid || configLocked.value) return;
   const my = scope;
   pending.value = "preview";
   error.value = "";
@@ -79,7 +80,7 @@ async function loadPreview(): Promise<void> {
 
 async function start(): Promise<void> {
   const sid = props.sessionId;
-  if (!sid || pending.value || job.value?.state === "running") return;
+  if (!sid || configLocked.value || !preview.value?.total_requests) return;
   const my = scope;
   stopPolling();
   pending.value = "start";
@@ -146,6 +147,8 @@ async function cancel(): Promise<void> {
   }
 }
 
+watch([begin, end, step, concurrency, attempts], () => { preview.value = null; error.value = ""; });
+
 watch([() => props.sessionId, () => props.repair], () => {
   scope++;
   pending.value = null;
@@ -169,19 +172,20 @@ const stateText = (state: AdvancedChunk["state"] | AdvancedJob["state"] | string
 <template>
   <div class="adv-pane">
     <div class="adv-config">
-      <label class="field"><span>{{ repair ? "检查范围（留空 = 整条对话）" : "消息范围（从第几条到第几条）" }}</span>
+      <div class="field adv-range-field" role="group" aria-label="消息范围">
+        <span>{{ repair ? "消息范围（留空检查整条对话）" : "消息范围" }}</span>
         <span class="adv-range">
-          <VTextField v-model="begin" class="adv-input" type="number" min="1" placeholder="起始" aria-label="起始消息序号" density="compact" variant="outlined" hide-details />
+          <VTextField v-model="begin" class="adv-input" type="number" min="1" placeholder="起始" aria-label="起始消息序号" :disabled="configLocked" density="compact" variant="outlined" hide-details />
           <span>–</span>
-          <VTextField v-model="end" class="adv-input" type="number" min="1" placeholder="结束" aria-label="结束消息序号" density="compact" variant="outlined" hide-details />
+          <VTextField v-model="end" class="adv-input" type="number" min="1" placeholder="结束" aria-label="结束消息序号" :disabled="configLocked" density="compact" variant="outlined" hide-details />
         </span>
-      </label>
-      <label class="field"><span>每次压缩的对话段数</span><VTextField v-model="step" class="adv-input" type="number" min="1" max="64" density="compact" variant="outlined" hide-details /></label>
-      <label class="field"><span>同时处理数量</span><VTextField v-model="concurrency" class="adv-input" type="number" min="1" max="8" density="compact" variant="outlined" hide-details /></label>
-      <label class="field"><span>每段最多尝试次数</span><VTextField v-model="attempts" class="adv-input" type="number" min="1" max="10" density="compact" variant="outlined" hide-details /></label>
+      </div>
+      <label class="field"><span>每段块数</span><VTextField v-model="step" class="adv-input" type="number" min="1" max="64" :disabled="configLocked" density="compact" variant="outlined" hide-details /></label>
+      <label class="field"><span>并行段数</span><VTextField v-model="concurrency" class="adv-input" type="number" min="1" max="8" :disabled="configLocked" density="compact" variant="outlined" hide-details /></label>
+      <label class="field"><span>每段尝试上限</span><VTextField v-model="attempts" class="adv-input" type="number" min="1" max="10" :disabled="configLocked" density="compact" variant="outlined" hide-details /></label>
       <div class="row">
-        <VBtn variant="tonal" size="small" :loading="pending === 'preview'" :disabled="!!pending || !props.sessionId" @click="loadPreview">{{ repair ? "检查待补区间" : "查看压缩方案" }}</VBtn>
-        <VBtn color="primary" variant="flat" size="small" :loading="pending === 'start'" :disabled="!!pending || !preview || !preview.total_requests || job?.state === 'running'" @click="start">开始压缩</VBtn>
+        <VBtn variant="tonal" size="small" :loading="pending === 'preview'" :disabled="configLocked || !props.sessionId" @click="loadPreview">{{ repair ? "检查待补区间" : "查看压缩方案" }}</VBtn>
+        <VBtn color="primary" variant="flat" size="small" :loading="pending === 'start'" :disabled="configLocked || !preview?.total_requests" @click="start">开始压缩</VBtn>
         <VBtn v-if="job?.state === 'running'" color="error" variant="text" size="small" :loading="pending === 'cancel'" :disabled="!!pending" @click="cancel">取消任务</VBtn>
         <span class="status">{{ error }}</span>
       </div>
@@ -190,7 +194,7 @@ const stateText = (state: AdvancedChunk["state"] | AdvancedJob["state"] | string
     <p v-if="!props.sessionId" class="empty">（尚未创建对话，暂时没有可压缩内容。）</p>
     <p v-else-if="!preview && !job && !pending && !error" class="empty">{{ repair ? "点「检查待补区间」查看未覆盖的范围；这一步不调用模型或写入摘要。" : "填写消息范围后点「查看压缩方案」；这一步不调用模型或写入摘要。" }}</p>
 
-    <template v-if="preview">
+    <template v-if="preview && !job">
       <div class="adv-summary">
         <span>共 {{ preview.total_requests }} 个分段</span>
         <span>{{ preview.total_blocks }} 个对话段 · {{ preview.total_messages }} 条消息</span>
