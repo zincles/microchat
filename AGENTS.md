@@ -862,7 +862,7 @@ Mermaid chunk 在首次渲染时向已通过 Cookie 校验的网页入口请求�
 | 方法 | 路径 | 响应 | 说明 |
 |---|---|---|---|
 | GET | `/health` | `{"status","version"}` | 探针。入口启用时需带 Cookie |
-| GET | `/system/status` | 服务器资源快照 | Linux `/proc` 提供服务器可见的逻辑 CPU、短窗口 CPU 占用、总 RAM 和可用 RAM，以及进程 RSS。cgroup v2 可用时提供当前运行组的内存总量、匿名内存、文件缓存、峰值和本组上限。缺失指标省略。「设置 → 服务器 → 性能」仅在打开且网页在前台时刷新。 |
+| GET | `/system/status` | 服务器资源快照 | Linux `/proc` 提供服务器可见的逻辑 CPU、短窗口 CPU 占用、总 RAM 和可用 RAM，以及进程 RSS。cgroup v2 可用时提供当前运行组的内存总量、匿名内存、文件缓存、峰值和本组上限。缺失指标省略。「设置 → 服务器 → 性能」在前台打开时每 2 秒尝试刷新，上一请求未结束时跳过这次采样。 |
 | GET/PUT | `/config/security` | `{enabled,entrance,unauthorized}` | 读取或保存安全设置。PUT 省略 `enabled` 时沿用现值。`unauthorized` 可为 `404`、`403`、`blackhole`。入口须为独立绝对路径。 |
 | GET | `/update` | `UpdateStatus` | **当前提交**：`commit` / `short` / `branch` / `subject` / `dirty` / `changed_files` / `started_at` / `restart_supported`；另外 `remote_commit` / `remote_short` / `remote_subject` / `remote_error` = **origin 目标分支最新提交及标题**（`git ls-remote`，6s 超时；读不到只填 `remote_error`，不拖垮本地面板），`remote_relation` / `ahead` / `behind` = 本地与远端关系（`same` / `ahead` / `behind` / `diverged` / `unknown`；用 `merge-base --is-ancestor` + `rev-list --count`）。前端把 `remote_commit` 与 `commit` 比对，分「已是最新 / 本地领先 N / 远端有新提交 N / 已分叉」|
 | POST | `/update/pull` | `UpdatePullResult` · **202** | **拉取最新代码并请求重启**（2026-11-09 用户定）：只走 `git pull --ff-only`（不自动 merge、不 stash；脏工作区/分叉由 git 拒绝并原样回错），成功后写 `data/.restart-request` 让容器 entrypoint 重新编译并重启前后端。**要求同源**（Origin 的 host 必须等于 Host / X-Forwarded-Host；curl 无 Origin 放行）；宿主二进制没有 entrypoint ⇒ **409**，`restart_supported:false` 时界面不假装会自己回来 |

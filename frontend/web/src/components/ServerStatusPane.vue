@@ -8,7 +8,8 @@ const api = sharedApi();
 const status = shallowRef<ServerStatus>();
 const error = shallowRef("");
 const updated = shallowRef<Date>();
-let timer: ReturnType<typeof setTimeout> | undefined;
+const refreshSeconds = 2;
+let timer: ReturnType<typeof setInterval> | undefined;
 let request: AbortController | undefined;
 
 const bytes = (value?: number): string => {
@@ -18,29 +19,37 @@ const bytes = (value?: number): string => {
 };
 
 async function refresh(): Promise<void> {
+  if (request || document.hidden) return;
   const controller = new AbortController();
   request = controller;
+  const deadline = setTimeout(() => controller.abort(), 10_000);
   try {
-    const result = await api.getServerStatus(AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]));
-    if (controller.signal.aborted) return;
+    const result = await api.getServerStatus(controller.signal);
+    if (request !== controller) return;
     status.value = result;
     updated.value = new Date();
     error.value = "";
   } catch (cause) {
-    if (!controller.signal.aborted) error.value = `无法读取服务器状态：${cause instanceof Error ? cause.message : String(cause)}`;
+    if (request === controller) {
+      error.value = controller.signal.aborted ? "服务器状态读取超时" : `无法读取服务器状态：${cause instanceof Error ? cause.message : String(cause)}`;
+    }
   } finally {
-    if (!controller.signal.aborted) timer = setTimeout(refresh, 5000);
+    clearTimeout(deadline);
+    if (request === controller) request = undefined;
   }
 }
 
 function stop(): void {
-  clearTimeout(timer);
+  clearInterval(timer);
   request?.abort();
+  request = undefined;
 }
 
 function syncVisibility(): void {
   stop();
-  if (!document.hidden) void refresh();
+  if (document.hidden) return;
+  void refresh();
+  timer = setInterval(refresh, refreshSeconds * 1000);
 }
 
 onMounted(() => {
@@ -82,7 +91,7 @@ onUnmounted(() => {
         <p v-if="status.group" class="hint">运行组内存包含文件缓存。在容器部署中，运行组通常对应容器。</p>
       </section>
     </div>
-    <p v-if="updated" class="hint">最近采样 {{ updated.toLocaleTimeString() }}</p>
+    <p v-if="updated" class="hint">每 {{ refreshSeconds }} 秒自动刷新 · 最近更新 {{ updated.toLocaleTimeString() }}</p>
     <p v-if="error" class="status" role="status">{{ error }}</p>
   </section>
 </template>
