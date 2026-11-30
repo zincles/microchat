@@ -9,6 +9,7 @@ import (
 const SecurityFile = "security.json"
 
 type SecuritySettings struct {
+	Enabled      bool   `json:"enabled"`
 	Entrance     string `json:"entrance"`
 	Unauthorized string `json:"unauthorized"`
 }
@@ -35,7 +36,7 @@ func (s SecuritySettings) Validate() error {
 }
 
 func LoadSecurity(paths Paths) (SecurityConfig, error) {
-	cfg := SecurityConfig{SecuritySettings: SecuritySettings{Entrance: "/login", Unauthorized: "blackhole"}}
+	cfg := SecurityConfig{SecuritySettings: SecuritySettings{Enabled: true, Entrance: "/login", Unauthorized: "blackhole"}}
 	if err := loadJSON(paths.Config(SecurityFile), &cfg); err != nil {
 		return cfg, err
 	}

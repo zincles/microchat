@@ -715,7 +715,7 @@ Mermaid chunk 在首次渲染时向已通过 Cookie 校验的网页入口请求�
 
 **唯一权威是 Go 版的路由表**（`core/internal/server/`）。业务接口挂在 **`/api/v1`** 下。
 
-- Cookie 校验在静态文件与业务 API 之前，包括 SSE 和 CORS 预检。安全入口的 `GET` 显示调试面板，`POST` 签发 HttpOnly、SameSite=Lax 的签名 Cookie 并 `303` 到 `/`。HTTPS 下还设置 Secure，TLS 反代应传递 `X-Forwarded-Proto: https`。
+- 安全入口启用时，Cookie 校验在静态文件与业务 API 之前，包括 SSE 和 CORS 预检。入口的 `GET` 显示调试面板，`POST` 签发 HttpOnly、SameSite=Lax 的签名 Cookie 并 `303` 到 `/`。HTTPS 下还设置 Secure，TLS 反代应传递 `X-Forwarded-Proto: https`。
 - 未授权时根据设置返回空体 `404`、空体 `403` 或中止 HTTP 请求。默认入口为 `/login`，默认响应为黑洞。
 - **改了端口映射要 `podman compose up -d`，不是 `restart`** —— `restart` 只重启容器、**不重新创建**，
   端口绑定还是老的（踩过：改完 `ss` 一看还是 `*:8788`，全网卡都在听，而 `restart` 报"成功"）。
@@ -737,7 +737,7 @@ Mermaid chunk 在首次渲染时向已通过 Cookie 校验的网页入口请求�
 - **不要照旧版补回来** ✗ —— 旧版是参照，不是目标；要加先改这张表。
 ### 访问边界
 
-「设置 → 安全」保存 `data/config/security.json`，立即更新入口路径和未授权响应。签名密钥随实例持久化，只在服务端读取。Cookie 有效期 30 天，重启不影响有效凭据。早期数据库遗留的账号表和归属列由 store 的兼容清理处理。
+「设置 → 安全」将启用状态、入口路径和未授权响应保存到 `data/config/security.json`，即时生效。缺少 `enabled` 的配置按启用处理。关闭后首页和业务 API 无需 Cookie，调试登录路径停止签发 Cookie，已保存的入口路径和响应方式仍可用于再次启用。签名密钥随实例持久化，只在服务端读取，Cookie 有效期 30 天。早期数据库遗留的账号表和归属列由 store 的兼容清理处理。
 ### 跨客户端实时更新
 
 `POST /api/v1/live/heartbeat` 接收 `{client_id}`，回 `{online_clients}`；`GET /api/v1/live/events` 是全局 SSE，发 `session_changed` / `session_deleted`（`{session_id, revision}`）、`presence`（`{online_clients}`）与 `agents_changed`（`{}`）。客户端以 `localStorage` 的 `mc_client_id` 标识浏览器 profile，同 profile 多标签共用一票；在线数是最多 90 秒租约、进程内近似计数，不代表用户身份。SSE 只发失效通知，不带消息正文、令牌或渠道数据；断线重连后客户端重新核对快照。
@@ -861,8 +861,8 @@ Mermaid chunk 在首次渲染时向已通过 Cookie 校验的网页入口请求�
 
 | 方法 | 路径 | 响应 | 说明 |
 |---|---|---|---|
-| GET | `/health` | `{"status","version"}` | 需带 Cookie 的探针 |
-| GET/PUT | `/config/security` | `{entrance,unauthorized}` | 读取或整份更新安全设置，`unauthorized` 可为 `404`、`403`、`blackhole`。入口须为独立绝对路径。 |
+| GET | `/health` | `{"status","version"}` | 探针。入口启用时需带 Cookie |
+| GET/PUT | `/config/security` | `{enabled,entrance,unauthorized}` | 读取或保存安全设置。PUT 省略 `enabled` 时沿用现值。`unauthorized` 可为 `404`、`403`、`blackhole`。入口须为独立绝对路径。 |
 | GET | `/update` | `UpdateStatus` | **当前提交**：`commit` / `short` / `branch` / `subject` / `dirty` / `changed_files` / `started_at` / `restart_supported`；另外 `remote_commit` / `remote_short` / `remote_subject` / `remote_error` = **origin 目标分支最新提交及标题**（`git ls-remote`，6s 超时；读不到只填 `remote_error`，不拖垮本地面板），`remote_relation` / `ahead` / `behind` = 本地与远端关系（`same` / `ahead` / `behind` / `diverged` / `unknown`；用 `merge-base --is-ancestor` + `rev-list --count`）。前端把 `remote_commit` 与 `commit` 比对，分「已是最新 / 本地领先 N / 远端有新提交 N / 已分叉」|
 | POST | `/update/pull` | `UpdatePullResult` · **202** | **拉取最新代码并请求重启**（2026-11-09 用户定）：只走 `git pull --ff-only`（不自动 merge、不 stash；脏工作区/分叉由 git 拒绝并原样回错），成功后写 `data/.restart-request` 让容器 entrypoint 重新编译并重启前后端。**要求同源**（Origin 的 host 必须等于 Host / X-Forwarded-Host；curl 无 Origin 放行）；宿主二进制没有 entrypoint ⇒ **409**，`restart_supported:false` 时界面不假装会自己回来 |
 | POST | `/update/rebase` | `UpdatePullResult` · **202** | **分叉时变基并重启**（2026-11-09 用户定）：`git pull --rebase` 把本地未推送提交重放到远端最新提交上；**失败会尽力 `git rebase --abort` 回原状**（半截 rebase 比失败更难收拾），错误里带 git 原文。同 Origin 闸与 409 条件同 `/update/pull`；成功后同样写重启标记。界面只在 `remote_relation = diverged` 时把主按钮切成「变基并重启」 |

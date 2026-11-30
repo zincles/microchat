@@ -54,17 +54,19 @@ func (g *AccessGate) Handler(api, web http.Handler) http.Handler {
 		settings := g.settings
 		g.mu.RUnlock()
 
-		if r.URL.EscapedPath() == settings.Entrance && (r.Method == http.MethodGet || r.Method == http.MethodPost || r.Method == http.MethodHead) {
-			g.login(w, r, settings)
-			return
-		}
-		if !g.authorized(r) || (!safeMethod(r.Method) && !localRequest(r)) {
-			denyAccess(w, settings.Unauthorized)
-			return
+		if settings.Enabled {
+			if r.URL.EscapedPath() == settings.Entrance && (r.Method == http.MethodGet || r.Method == http.MethodPost || r.Method == http.MethodHead) {
+				g.login(w, r, settings)
+				return
+			}
+			if !g.authorized(r) || (!safeMethod(r.Method) && !localRequest(r)) {
+				denyAccess(w, settings.Unauthorized)
+				return
+			}
 		}
 		w.Header().Set("Cache-Control", "private, no-store")
 		if r.URL.Path == securityAPI {
-			g.serveSettings(w, r)
+			g.serveSettings(w, r, settings.Enabled)
 			return
 		}
 		if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") || web == nil {
@@ -148,7 +150,7 @@ func (g *AccessGate) login(w http.ResponseWriter, r *http.Request, settings conf
 	}
 }
 
-func (g *AccessGate) serveSettings(w http.ResponseWriter, r *http.Request) {
+func (g *AccessGate) serveSettings(w http.ResponseWriter, r *http.Request, wasEnabled bool) {
 	w.Header().Set("Cache-Control", "no-store")
 	switch r.Method {
 	case http.MethodGet, http.MethodHead:
@@ -157,17 +159,35 @@ func (g *AccessGate) serveSettings(w http.ResponseWriter, r *http.Request) {
 		g.mu.RUnlock()
 		writeJSON(w, http.StatusOK, settings)
 	case http.MethodPut:
-		var settings config.SecuritySettings
-		r.Body = http.MaxBytesReader(w, r.Body, 4096)
-		if !decodeJSON(w, r, &settings) {
+		if !wasEnabled && !localRequest(r) {
+			w.WriteHeader(http.StatusForbidden)
 			return
 		}
+		var req struct {
+			Enabled      *bool  `json:"enabled"`
+			Entrance     string `json:"entrance"`
+			Unauthorized string `json:"unauthorized"`
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 4096)
+		if !decodeJSON(w, r, &req) {
+			return
+		}
+		settings := config.SecuritySettings{Entrance: req.Entrance, Unauthorized: req.Unauthorized}
 		if err := settings.Validate(); err != nil {
 			writeError(w, http.StatusUnprocessableEntity, "invalid", err.Error())
 			return
 		}
 		g.mu.Lock()
 		defer g.mu.Unlock()
+		// 写入前重新检查，防止关闭期间已进入的请求覆盖刚启用的入口。
+		if g.settings.Enabled && !wasEnabled && !g.authorized(r) {
+			denyAccess(w, g.settings.Unauthorized)
+			return
+		}
+		settings.Enabled = g.settings.Enabled
+		if req.Enabled != nil {
+			settings.Enabled = *req.Enabled
+		}
 		if err := config.SaveJSON(g.path, config.SecurityConfig{SecuritySettings: settings, CookieKey: string(g.key)}); err != nil {
 			writeStoreError(w, err)
 			return

@@ -597,6 +597,7 @@ export interface ProviderView {
 }
 
 export interface SecuritySettings {
+  enabled: boolean;
   entrance: string;
   unauthorized: "404" | "403" | "blackhole";
 }

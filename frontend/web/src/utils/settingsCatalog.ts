@@ -74,6 +74,7 @@ const FIELDS = [
   ["session", "import-json", "导入 MicroChat 对话", "会话 聊天记录 json"],
   ["tavern", "import-preset", "导入酒馆预设", "SillyTavern preset JSON"],
   ["tavern", "import-st", "导入酒馆聊天记录", "SillyTavern 会话 JSONL"],
+  ["security", "security-enabled", "启用安全入口", "开关 Cookie 登录"],
   ["security", "security-entrance", "安全入口地址", "登录 Cookie 路径"],
   ["security", "security-response", "未授权访问响应", "404 403 黑洞"],
   ["update", "auto-update", "自动更新", "GitHub 每 5 分钟 检查更新"],

@@ -13,6 +13,11 @@ import (
 
 func TestAccessGate(t *testing.T) {
 	paths := config.Paths{ConfigDir: t.TempDir()}
+	if err := config.SaveJSON(paths.Config(config.SecurityFile), map[string]string{
+		"entrance": "/login", "unauthorized": "blackhole",
+	}); err != nil {
+		t.Fatal(err)
+	}
 	newGate := func() *httptest.Server {
 		t.Helper()
 		gate, err := NewAccessGate(paths)
@@ -93,5 +98,21 @@ func TestAccessGate(t *testing.T) {
 	srv = newGate()
 	assertResponse(http.MethodGet, "/test-access", "", nil, nil, 200, "获取合法Cookie")
 	assertResponse(http.MethodGet, "/api/v1/health", "", nil, nil, 404, "")
+	assertResponse(http.MethodGet, "/api/v1/health", "", cookie, nil, 200, `"ok"`)
+
+	disabled := `{"enabled":false,"entrance":"/test-access","unauthorized":"404"}`
+	assertResponse(http.MethodPut, securityAPI, disabled, cookie, nil, 200, `"enabled":false`)
+	assertResponse(http.MethodGet, "/assets/app.js", "", nil, nil, 200, "app script")
+	assertResponse(http.MethodPost, "/test-access", "", nil, nil, 404, "404 page not found")
+	assertResponse(http.MethodOptions, "/api/v1/health", "", nil, nil, 204, "")
+	assertResponse(http.MethodPut, securityAPI, disabled, nil, map[string]string{"Origin": "https://elsewhere.invalid"}, 403, "")
+	assertResponse(http.MethodPut, securityAPI, `{"entrance":"/test-access","unauthorized":"404"}`, nil, nil, 200, `"enabled":false`)
+	srv.Close()
+	srv = newGate()
+	assertResponse(http.MethodGet, "/api/v1/health", "", nil, nil, 200, `"ok"`)
+	assertResponse(http.MethodGet, securityAPI, "", nil, nil, 200, `"enabled":false`)
+	assertResponse(http.MethodPut, securityAPI, `{"enabled":true,"entrance":"/test-access","unauthorized":"404"}`, nil, nil, 200, `"enabled":true`)
+	assertResponse(http.MethodGet, "/api/v1/health", "", nil, nil, 404, "")
+	assertResponse(http.MethodGet, "/test-access", "", nil, nil, 200, "获取合法Cookie")
 	assertResponse(http.MethodGet, "/api/v1/health", "", cookie, nil, 200, `"ok"`)
 }
