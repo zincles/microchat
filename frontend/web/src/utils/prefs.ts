@@ -146,7 +146,7 @@ function merge(base: Prefs, incoming: unknown): Prefs {
   if (!Array.isArray(out.markdown?.disabled)) {
     out.markdown = { ...out.markdown, disabled: [] };
   }
-  if (out.theme_style !== "miuix") out.theme_style = DEFAULT_THEME_STYLE;
+  if (out.theme_style !== "md3" && out.theme_style !== "miuix") out.theme_style = DEFAULT_THEME_STYLE;
   return out;
 }
 

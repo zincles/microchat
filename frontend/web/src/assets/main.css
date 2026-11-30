@@ -2480,6 +2480,56 @@ body.theme-changing *::after {
   border-bottom: 0;
 }
 
+/* Miuix 工作区用圆角分段标记当前页，压缩子导航使用较轻的中性色。 */
+.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) #context-workspace :is(.context-tabs, .compact-subtabs) {
+  --context-tab-selected-bg: var(--md-primary-container);
+  --context-tab-selected-fg: var(--md-on-primary-container);
+  height: auto;
+  border: 0;
+}
+.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) #context-workspace .context-tabs {
+  padding: 0.25em;
+  border-radius: var(--v-miuix-control-radius);
+  background: var(--md-surface-container);
+}
+.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) #context-workspace .compact-subtabs {
+  --context-tab-selected-bg: var(--md-surface-container-high);
+  --context-tab-selected-fg: var(--md-on-surface);
+}
+.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) #context-workspace :is(.context-tabs, .compact-subtabs) .v-slide-group__content {
+  gap: 0.25em;
+  flex: 1 1 0;
+  min-width: 0;
+}
+.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) #context-workspace :is(.context-tabs, .compact-subtabs) .v-tab {
+  flex: 1 1 0;
+  max-width: none;
+  height: auto;
+  min-height: var(--md-touch-target);
+  border-radius: var(--v-miuix-option-radius);
+  color: var(--md-on-surface-variant);
+  white-space: normal;
+  text-align: center;
+  line-height: 1.2;
+}
+.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) #context-workspace :is(.context-tabs, .compact-subtabs) .v-tab > .v-btn__content {
+  min-width: 0;
+  white-space: normal;
+  text-wrap: balance;
+}
+.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) #context-workspace :is(.context-tabs, .compact-subtabs) .v-tab--selected {
+  background: var(--context-tab-selected-bg);
+  color: var(--context-tab-selected-fg) !important;
+  font-weight: 600 !important;
+}
+.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) #context-workspace :is(.context-tabs, .compact-subtabs) .v-tab:focus-visible {
+  outline: 2px solid var(--md-primary);
+  outline-offset: -2px;
+}
+@media (forced-colors: none) {
+  .v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) #context-workspace :is(.context-tabs, .compact-subtabs) .v-tab__slider { display: none; }
+}
+
 /* Miuix：outlined 字段使用独立中性填充底与圆角；
    plain 留给聊天输入和整段编辑器，由各自的外层控制几何。 */
 .v-theme--miuix-light .v-field:not(.v-field--variant-plain),
