@@ -865,8 +865,8 @@ Mermaid chunk 在首次渲染时向已通过 Cookie 校验的网页入口请求�
 | GET | `/health` | `{"status","version"}` | 探针。入口启用时需带 Cookie |
 | GET | `/system/status` | 服务器资源快照 | Linux `/proc` 提供服务器可见的逻辑 CPU、短窗口 CPU 占用、总 RAM 和可用 RAM，以及进程 RSS。cgroup v2 可用时提供当前运行组的内存总量、匿名内存、文件缓存、峰值和本组上限。缺失指标省略。「设置 → 服务器 → 性能」在前台打开时每 2 秒尝试刷新，上一请求未结束时跳过这次采样。 |
 | GET/PUT | `/config/security` | `{enabled,entrance,unauthorized}` | 读取或保存安全设置。PUT 省略 `enabled` 时沿用现值。`unauthorized` 可为 `404`、`403`、`blackhole`。入口须为独立绝对路径。 |
-| GET | `/images?before=` | `{entries,next_before?}` | 分页读取全局生图历史。首页附带当前在跑的任务或最近一次未完成的结果。升级时旧库里的原图自动迁到 `data/images/`，保留图库 ID 与参数。 |
-| POST | `/images` | `ImageJob` · 202 | `{provider,family,model,prompt,quality?}`。`gpt-image` 用 OpenAI 或兼容自定义渠道，支持 `size`。`grok-image` 用 xAI 或兼容自定义渠道，支持 `aspect_ratio` 和 `resolution`。模型 ID 原样透传到 `/images/generations`。已有任务在跑返回 409，通过 `/tasks/{task_id}/cancel` 请求取消。 |
+| GET | `/images?before=&group_id=` | `{entries,next_before?}` | 分页读取生图历史。给出 `group_id` 时只列同一绘图任务的版本。首页附带范围内当前在跑的任务或最近一次未完成的结果。 |
+| POST | `/images` | `ImageJob` · 202 | `{provider,family,model,prompt,quality?,source_image_id?}`。省略来源时开启绘图任务，指定来源时生成同组备选。GPT Image 支持 `size`，Grok Image 支持 `aspect_ratio` 和 `resolution`。已有任务在跑返回 409，通过 `/tasks/{task_id}/cancel` 请求取消。 |
 | GET | `/images/{image_id}/file` | 图片字节 | 返回已保存的 PNG、JPEG 或 WebP，`?download=1` 作附件下载。 |
 | DELETE | `/images/{image_id}` | 204 | 删除已归档的图片及其参数。 |
 | GET | `/update` | `UpdateStatus` | **当前提交**：`commit` / `short` / `branch` / `subject` / `dirty` / `changed_files` / `started_at` / `restart_supported`；另外 `remote_commit` / `remote_short` / `remote_subject` / `remote_error` = **origin 目标分支最新提交及标题**（`git ls-remote`，6s 超时；读不到只填 `remote_error`，不拖垮本地面板），`remote_relation` / `ahead` / `behind` = 本地与远端关系（`same` / `ahead` / `behind` / `diverged` / `unknown`；用 `merge-base --is-ancestor` + `rev-list --count`）。前端把 `remote_commit` 与 `commit` 比对，分「已是最新 / 本地领先 N / 远端有新提交 N / 已分叉」|
@@ -1154,7 +1154,7 @@ Flow 的 `judge` 节点吃左侧 `state` 输入，节点配置里填 `provider`/
   会话按**今天 / 昨天 / 一周内 / 一月内 / 更久**分组，高亮当前；每行一个「会话选项」菜单。`#content` 内聊天和设置互斥显示。
   **聊天没有通栏顶栏。** 左上是模型按钮，右上是工作区切换；中间无背景且不挡点击。左栏打开时只在栏内收起，关闭时在聊天、上下文／工作流、设置、关于与账户页显示打开按钮；窄屏也可点遮罩收起。上下文环在输入卡内、发送键左侧。
   聊天区的滚动口占满工作区；约束阅读宽度的是 `.messages-inner`，输入卡共用列宽。下方由 `--composer-h` 保留输入卡的实测高度，上方由 `--chat-controls-h` 给悬浮控件让位。
-- **生图**：左上复用对话的模型选择器，只提供生图模型。右上「工作 / 图库」切换。「工作」复用对话输入卡、参数菜单和发送按钮。提示词下方可选画幅、画质，生成和取消不经过聊天 Agent。「图库」按生成时间倒序分页，汇总本服务器的成功结果，可下载、复用参数和删除。切走页面时任务继续运行，重新进入后从服务器同步。
+- **生图**：左上复用对话的模型选择器，右上切换「工作 / 图库」。「工作」在中央显示主图，右侧托盘可切换同一绘图任务的备选，窄屏改为主图下方横向滚动。当前任务中再次提交或点「重新生成」会追加版本，成功图片仍全部进入全局图库。旧图各自作为独立绘图任务，删除最早一张也不影响其余版本的归属。
 - 接线全在 `src/App.vue`（SFC 直接挂模板）；`src/api/client.ts` 只调 `/api/v1`；`src/utils/` 放纯函数（contract 测试钉住请求形状）。
 - **TypeScript 迁移（2026-11-06，完成）**：`src/` 下**已经没有 `.js`**，23 个 `.vue` 全部
   `lang="ts"`；`api/`、`utils/`、组件、入口与 `App.vue` 都是 TS。严格档 `tsconfig.json`

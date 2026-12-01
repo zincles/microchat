@@ -459,6 +459,7 @@ export function createApi({ base, token = "", fetchFn = fetch }: CreateApiOption
     cancelTask: (id: string) => call<CancelTaskResult>("POST", `/tasks/${enc(id)}/cancel`),
 
     images: (before?: string) => call<ImagePage>("GET", before ? `/images?before=${enc(before)}` : "/images", undefined, { cache: "no-store" }),
+    imageVariants: (groupId: string, before?: string) => call<ImagePage>("GET", `/images?group_id=${enc(groupId)}${before ? `&before=${enc(before)}` : ""}`, undefined, { cache: "no-store" }),
     createImage: (body: CreateImageRequest) => call<ImageJob>("POST", "/images", body),
     imageFileUrl: (id: string, download = false) => `${base}/images/${enc(id)}/file${download ? "?download=1" : ""}`,
     deleteImage: (id: string) => call<void>("DELETE", `/images/${enc(id)}`),

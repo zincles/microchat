@@ -78,8 +78,8 @@ func TestGeneratedImageFileMigration(t *testing.T) {
 		t.Fatalf("迁移后仍存在旧 BLOB 列：%d, %v", blobColumns, err)
 	}
 	ctx := context.Background()
-	items, err := st.ListGeneratedImages(ctx, "", 1)
-	if err != nil || len(items) != 1 || items[0].ID != id || items[0].Prompt != "灯塔" || items[0].DurationMS != 456 {
+	items, err := st.ListGeneratedImages(ctx, "", id, 1)
+	if err != nil || len(items) != 1 || items[0].ID != id || items[0].GroupID != id || items[0].Prompt != "灯塔" || items[0].DurationMS != 456 {
 		t.Fatalf("图库元数据变化：%+v, %v", items, err)
 	}
 	path := filepath.Join(imageDir, id+".png")

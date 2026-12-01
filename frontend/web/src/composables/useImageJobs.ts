@@ -149,6 +149,7 @@ export function useImageJobs(active: Readonly<Ref<boolean>>) {
     try {
       await sharedApi().deleteImage(job.id);
       if (mounted && address === apiBase()) history.value = history.value.filter((entry) => entry.id !== job.id);
+      return mounted && address === apiBase();
     } catch (error) {
       if (mounted && address === apiBase()) actionError.value = error instanceof Error ? error.message : String(error);
     } finally {

@@ -18,6 +18,8 @@ interface RerollApi {
   rerollSummaryEnter(id: string, idx: number): Promise<RerollAccepted>;
   rerollSummarySwitch(id: string, idx: number): Promise<RerollState>;
   turnText(id: string, from: number, thinkFrom: number): Promise<StreamSlice>;
+  cancelTask(id: string): Promise<{ canceled: boolean }>;
+  stop(id: string): Promise<{ stopped: boolean }>;
 }
 
 export interface RerollDeps {
@@ -54,6 +56,7 @@ export interface Reroll {
   summaryVersion: (delta: number) => Promise<void>;
   rerollNow: (targetId?: string | null) => Promise<void>;
   rerollGo: (delta: number) => Promise<void>;
+  stopReroll: (sid: string) => Promise<boolean>;
 }
 
 type Family = "message" | "summary";
@@ -61,6 +64,8 @@ interface PendingCandidate {
   kind: Family;
   target: string;
   idx: number | null; // null = 还在等受理回执
+  acceptance?: Promise<RerollAccepted>;
+  stopRequested?: boolean;
 }
 
 export function useReroll({
@@ -176,7 +181,8 @@ export function useReroll({
       while (state.active && targetOf(state) === target && state.running) {
         const idx = state.items.find((item) => item.pending)?.idx;
         if (idx !== undefined && target) {
-          intent = { kind, target, idx };
+          intent ??= { kind, target, idx };
+          intent.idx = idx;
           pending.set(sid, intent);
         }
         paintState(state);
@@ -199,12 +205,14 @@ export function useReroll({
 
       // count 含正在生成的占位。必须确认同一目标的这个位次已经有正文，取消不能切到旧候选。
       const idx = intent?.idx;
-      if (idx && state.active && targetOf(state) === intent?.target && !state.error && state.current_idx !== idx &&
+      if (idx && !intent?.stopRequested && state.active && targetOf(state) === intent?.target && !state.error && state.current_idx !== idx &&
           state.items.some((item) => item.idx === idx && !item.pending)) {
         if (kind === "message") await waitTypewriter();
         if (!owns()) return;
-        const applied = await applyVersion(sid, kind, idx);
-        if (!owns() || applied) return;
+        if (!intent?.stopRequested) {
+          const applied = await applyVersion(sid, kind, idx);
+          if (!owns() || applied) return;
+        }
       }
       pending.delete(sid);
       paintState(state);
@@ -232,8 +240,10 @@ export function useReroll({
       rerollStarting.value = target;
     }
     let response: RerollAccepted;
-    try { response = await accept(); }
-    catch (err) {
+    try {
+      intent.acceptance = accept();
+      response = await intent.acceptance;
+    } catch (err) {
       pending.delete(sid);
       if (getSessionID() === sid) {
         rerollStarting.value = null;
@@ -245,6 +255,25 @@ export function useReroll({
     intent.target = targetOf(response.state) ?? target;
     intent.idx = response.state.items.find((item) => item.pending)?.idx ?? 0;
     if (getSessionID() === sid) await observeReroll(response.state);
+  }
+
+  async function stopReroll(sid: string): Promise<boolean> {
+    const intent = pending.get(sid);
+    if (intent?.kind !== "message") return false;
+    if (intent.stopRequested) return true;
+    intent.stopRequested = true;
+    try {
+      // 尚未受理时，先拿这次的任务 ID，不能把停止请求发给会话里别的轮次。
+      const accepted = await intent.acceptance?.catch(() => null);
+      if (accepted === null) return true;
+      if (accepted?.task_id) await api.cancelTask(accepted.task_id);
+      else await api.stop(sid);
+      refreshTasks();
+      return true;
+    } catch (err) {
+      intent.stopRequested = false;
+      throw err;
+    }
   }
 
   async function rerollNow(targetId: string | null = null): Promise<void> {
@@ -284,6 +313,6 @@ export function useReroll({
     isLive, bubbleContent, bubbleReasoning, rowDuration,
     refreshRerolls: () => observeReroll(), resetRerollView,
     summaryRefresh, summaryVersion: (delta) => move("summary", delta),
-    rerollNow, rerollGo: (delta) => move("message", delta),
+    rerollNow, rerollGo: (delta) => move("message", delta), stopReroll,
   };
 }

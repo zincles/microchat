@@ -168,7 +168,7 @@ const accountOpen = ref(false);
 const sidebarMode = shallowRef<"chat" | "image" | "project">("chat");
 const imageOpened = shallowRef(false);
 const imageDraft = shallowRef(0);
-const imageWorkId = shallowRef<string | null>();
+const imageWorkGroup = shallowRef<string | null>();
 const imageTab = shallowRef<"work" | "gallery">("work");
 const mainWorkspaceVisible = computed(() => !settingsOpen.value && !accountOpen.value);
 const chatVisible = computed(() => mainWorkspaceVisible.value && sidebarMode.value !== "image");
@@ -176,9 +176,9 @@ const imageVisible = computed(() => mainWorkspaceVisible.value && sidebarMode.va
 const imageJobs = useImageJobs(imageVisible);
 const { history: imageHistory, current: imageCurrent, reading: imagesReading, nextBefore: imagesNextBefore, historyError: imagesError } = imageJobs;
 const imageEntries = computed(() => imageCurrent.value ? [imageCurrent.value, ...imageHistory.value] : imageHistory.value);
-const imageWorkJob = computed(() => imageWorkId.value === undefined
-  ? imageEntries.value[0]
-  : imageEntries.value.find((job) => job.id === imageWorkId.value));
+const imageGroupId = computed(() => imageWorkGroup.value === undefined
+  ? imageEntries.value[0]?.group_id : imageWorkGroup.value);
+const imageWorkJob = computed(() => imageEntries.value.find((job) => job.group_id === imageGroupId.value));
 watch([sidebarMode, accountOpen], () => { activeChatMenu.value = null; });
 
 function selectSidebarMode(mode: typeof sidebarMode.value): void {
@@ -193,23 +193,23 @@ function selectSidebarMode(mode: typeof sidebarMode.value): void {
 
 function newImageDraft(): void {
   selectSidebarMode("image");
-  imageWorkId.value = null;
+  imageWorkGroup.value = null;
   imageTab.value = "work";
   imageDraft.value++;
 }
 
 function openImageJob(id: string): void {
   selectSidebarMode("image");
-  imageWorkId.value = id;
+  imageWorkGroup.value = id;
   imageTab.value = "work";
 }
 
 async function submitImage(request: CreateImageRequest): Promise<void> {
   const draft = imageDraft.value;
-  const selected = imageWorkId.value;
-  const job = await imageJobs.submit(request);
-  if (job && imageTab.value === "work" && draft === imageDraft.value && selected === imageWorkId.value) {
-    imageWorkId.value = job.id;
+  const selected = imageWorkGroup.value;
+  const job = await imageJobs.submit({ ...request, source_image_id: request.source_image_id ?? imageWorkJob.value?.id });
+  if (job && imageTab.value === "work" && draft === imageDraft.value && selected === imageWorkGroup.value) {
+    imageWorkGroup.value = job.group_id;
   }
 }
 
@@ -711,7 +711,7 @@ const {
   rerollState, summaryReroll, rerollStarting,
   isLive, bubbleContent, bubbleReasoning, rowDuration,
   refreshRerolls, resetRerollView,
-  summaryRefresh, summaryVersion, rerollNow, rerollGo,
+  summaryRefresh, summaryVersion, rerollNow, rerollGo, stopReroll,
 } = useReroll({
   api,
   toast,
@@ -1467,6 +1467,7 @@ const { runCommand } = useCommands({
   fillModelSelect,
   compactNow,
   rerollNow: () => currentAgentIsFlow.value ? regenerateNow() : rerollNow(),
+  stopCurrent,
   resend,
   reloadWindow,
   refreshStateView,
@@ -1600,12 +1601,16 @@ async function sendFromDraft(text: string, receipt: DraftReceipt): Promise<void>
   localRev++;
   await pollTurn(s.id, accepted.turn.message_id, live);
 }
-function stopCurrent() {
+async function stopCurrent(): Promise<void> {
   const sid = sessionID;
   if (!sid) return; // 草稿没有会话可停
-  void runComposerRequest("stop", async () => {
-    try { await api.stop(sid); }
-    catch (err) { toast(`停止失败：${errText(err)}`, "error"); }
+  await runComposerRequest("stop", async () => {
+    try {
+      if (rerollingId.value && await stopReroll(sid)) return;
+      await api.stop(sid);
+    } catch (err) {
+      toast(`停止失败：${errText(err)}`, "error");
+    }
   });
 }
 function onComposerSubmit(text: string): void {
@@ -1812,7 +1817,7 @@ onUnmounted(() => {
         :brand-icon="brandPrefs.brand_icon"
         :mode="sidebarMode"
         :image-jobs="imageEntries"
-        :active-image-id="imageTab === 'work' && imageVisible ? imageWorkJob?.id : undefined"
+        :active-image-id="imageTab === 'work' && imageVisible ? imageGroupId ?? undefined : undefined"
         :images-reading="imagesReading"
         :images-next-page="!!imagesNextBefore"
         :images-error="imagesError"
@@ -1842,7 +1847,8 @@ onUnmounted(() => {
         </template>
       </AccountPane>
       <ImageWorkspace v-if="imageOpened" v-show="imageVisible" v-model:tab="imageTab" :active="imageVisible"
-        :new-draft="imageDraft" :jobs="imageJobs" :work-job="imageWorkJob" :ask="askConfirm" @submit="submitImage">
+        :new-draft="imageDraft" :jobs="imageJobs" :work-job="imageWorkJob" :work-group="imageGroupId"
+        :ask="askConfirm" @submit="submitImage" @open-work="openImageJob">
         <template #sidebar-toggle>
           <SidebarToggle v-if="imageVisible && leftHidden" id="sidebar-open" @click="toggleLeftFromButton" />
         </template>
@@ -1971,6 +1977,7 @@ onUnmounted(() => {
       :native-tools-disabled="sessionInfo.native_tools_disabled ?? []"
       :thinking-pending="composerRequestPending('thinking')"
       :tools-pending="composerRequestPending('tools')"
+      :rerolling="!!rerollingId"
       :stopping="composerRequestPending('stop')"
       :can-continue="canContinue"
       :flow="currentAgentIsFlow"

@@ -26,6 +26,7 @@ const props = withDefaults(defineProps<{
   nativeToolsDisabled?: string[];
   thinkingPending?: boolean;
   toolsPending?: boolean;
+  rerolling?: boolean;
   stopping?: boolean;
   canContinue?: boolean;
   // flow：FlowAgent 暂不支持推理档位与工具选择 —— 底部小面板里直接藏起来。
@@ -40,13 +41,14 @@ const props = withDefaults(defineProps<{
 });
 
 const text = defineModel<string>({ required: true });
-const running = ref(false);
+const turnRunning = ref(false);
+const running = computed(() => turnRunning.value || props.rerolling);
 const hasText = computed(() => !!text.value.trim());
 const continueMode = computed(() => !hasText.value && props.canContinue);
 const actionLabel = computed(() => running.value ? "停止" : continueMode.value ? "续写" : "发送");
 
 function setRunning(v: unknown): void {
-  running.value = !!v;
+  turnRunning.value = !!v;
 }
 function onValue(value: unknown): void {
   const input = String(value ?? "");

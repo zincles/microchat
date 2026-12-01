@@ -21,14 +21,17 @@ func (s *Store) SaveGeneratedImage(ctx context.Context, image model.GeneratedIma
 	if err != nil {
 		return err
 	}
+	if image.GroupID == "" {
+		image.GroupID = image.ID
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	_, err = tx.ExecContext(ctx, `INSERT INTO generated_images
-		(id, provider, model, prompt, family, size, quality, aspect_ratio, resolution, created_at, duration_ms, content_type)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, image.ID, image.Provider, image.Model, image.Prompt,
+		(id, group_id, provider, model, prompt, family, size, quality, aspect_ratio, resolution, created_at, duration_ms, content_type)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, image.ID, image.GroupID, image.Provider, image.Model, image.Prompt,
 		image.Family, image.Size, image.Quality, image.AspectRatio, image.Resolution,
 		image.CreatedAt, image.DurationMS, contentType)
 	if err != nil {
@@ -56,14 +59,18 @@ func (s *Store) SaveGeneratedImage(ctx context.Context, image model.GeneratedIma
 }
 
 // ListGeneratedImages 只读取历史元数据。游标是上一页最后一张图片的 ID。
-func (s *Store) ListGeneratedImages(ctx context.Context, before string, limit int) ([]model.GeneratedImage, error) {
-	query := `SELECT id, provider, model, prompt, family, size, quality, aspect_ratio, resolution, created_at, duration_ms FROM generated_images`
-	args := []any{limit}
-	if before != "" {
-		query += " WHERE id < ?"
-		args = []any{before, limit}
+func (s *Store) ListGeneratedImages(ctx context.Context, before, groupID string, limit int) ([]model.GeneratedImage, error) {
+	query := `SELECT id, group_id, provider, model, prompt, family, size, quality, aspect_ratio, resolution, created_at, duration_ms FROM generated_images WHERE 1=1`
+	var args []any
+	if groupID != "" {
+		query += " AND group_id = ?"
+		args = append(args, groupID)
 	}
-	rows, err := s.db.QueryContext(ctx, query+" ORDER BY id DESC LIMIT ?", args...)
+	if before != "" {
+		query += " AND id < ?"
+		args = append(args, before)
+	}
+	rows, err := s.db.QueryContext(ctx, query+" ORDER BY id DESC LIMIT ?", append(args, limit)...)
 	if err != nil {
 		return nil, err
 	}
@@ -72,7 +79,7 @@ func (s *Store) ListGeneratedImages(ctx context.Context, before string, limit in
 	var images []model.GeneratedImage
 	for rows.Next() {
 		var image model.GeneratedImage
-		if err := rows.Scan(&image.ID, &image.Provider, &image.Model, &image.Prompt,
+		if err := rows.Scan(&image.ID, &image.GroupID, &image.Provider, &image.Model, &image.Prompt,
 			&image.Family, &image.Size, &image.Quality, &image.AspectRatio, &image.Resolution,
 			&image.CreatedAt, &image.DurationMS); err != nil {
 			return nil, err
@@ -80,6 +87,15 @@ func (s *Store) ListGeneratedImages(ctx context.Context, before string, limit in
 		images = append(images, image)
 	}
 	return images, rows.Err()
+}
+
+func (s *Store) GeneratedImageGroup(ctx context.Context, id string) (string, error) {
+	var groupID string
+	err := s.db.QueryRowContext(ctx, "SELECT group_id FROM generated_images WHERE id = ?", id).Scan(&groupID)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = ErrNotFound
+	}
+	return groupID, err
 }
 
 func (s *Store) GeneratedImageFile(ctx context.Context, id string) (string, *os.File, error) {

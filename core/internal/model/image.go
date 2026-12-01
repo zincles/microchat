@@ -16,6 +16,7 @@ type ImageOptions struct {
 // GeneratedImage 保存一次成功生图的请求参数与耗时。图片字节单独读取。
 type GeneratedImage struct {
 	ID       string `json:"id"`
+	GroupID  string `json:"group_id"`
 	Provider string `json:"provider"`
 	Model    string `json:"model"`
 	Prompt   string `json:"prompt"`

@@ -28,6 +28,7 @@ function harness(canRerollMessage: (id: string) => boolean | Promise<boolean> = 
   const versionWrites: Array<[string, number]> = [];
   const stateReads: Array<[string, string]> = [];
   const messageEntries: string[] = [];
+  const stopTasks: string[] = [];
   const streamDisplay = ref({ text: "", reasoning: "" });
   const scope = effectScope();
   const view = scope.run(() => useReroll({
@@ -39,6 +40,8 @@ function harness(canRerollMessage: (id: string) => boolean | Promise<boolean> = 
       rerollSummarySwitch: async () => { throw new Error("不是摘要切版"); },
       rerollSwitch: async (id, idx) => { versionWrites.push([id, idx]); archived = `第 ${idx} 版的归档`; return { ...state, current_idx: idx }; },
       turnText: async () => ({ text: "还在生成的字", from: 0, next: 18, thinking: "", think_from: 0, think_next: 0, done: false }),
+      cancelTask: async (id) => { stopTasks.push(id); return { canceled: true }; },
+      stop: async () => assert.fail("停止不应发给会话里的其他轮次"),
     },
     toast: (message) => assert.fail(message),
     getSessionID: () => sid, getEpoch: () => epoch, getLastMsgId: () => "reply", canRerollMessage: () => canRerollMessage(sid), isWindowLoading: () => false,
@@ -53,7 +56,32 @@ function harness(canRerollMessage: (id: string) => boolean | Promise<boolean> = 
     return view.refreshRerolls();
   };
   const row = (): AppRow => ({ id: "reply", messageId: "reply", role: "assistant", content: archived });
-  return { view, accepted, versionWrites, stateReads, messageEntries, row, changeView, setState: (s: RerollState) => { state = s; }, waitForText: () => output.promise, close: () => scope.stop() };
+  return { view, accepted, versionWrites, stateReads, messageEntries, stopTasks, row, changeView, setState: (s: RerollState) => { state = s; }, waitForText: () => output.promise, close: () => scope.stop() };
+}
+
+for (const beforeAcceptance of [true, false]) {
+  test(`输入栏${beforeAcceptance ? "在受理前" : "在流式生成中"}停止重摇，保留原候选并退出等待`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const h = harness();
+    t.after(h.close);
+    const initial = h.view.rerollNow("reply");
+    assert.equal(h.view.rerollStarting.value, "reply");
+    const earlyStop = beforeAcceptance ? h.view.stopReroll("a") : undefined;
+    assert.deepEqual(h.stopTasks, []);
+    h.accepted.resolve({ task_id: "reroll-task", state: candidateState(3, 1, true) });
+    await h.waitForText();
+    assert.equal(await (earlyStop ?? h.view.stopReroll("a")), true);
+    assert.deepEqual(h.stopTasks, ["reroll-task"]);
+    // 生成与取消同时收尾时，即使服务端已经留下新候选，也保留当前选中版本。
+    h.setState(candidateState(beforeAcceptance ? 2 : 3, 1));
+    t.mock.timers.tick(400);
+    await initial;
+    assert.equal(h.view.rerollStarting.value, null);
+    assert.equal(h.view.rerollState.value.running, false);
+    assert.equal(h.view.rerollState.value.current_idx, 1);
+    assert.deepEqual(h.versionWrites, []);
+    assert.equal(h.view.bubbleContent(h.row()), "原文");
+  });
 }
 
 test("重摇切出再切回：恢复流文字，只应用原会话新生成的那一版", async (t) => {

@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, reactive, shallowRef, useTemplateRef, watch } from "vue";
 import {
-  VAlert, VBtn, VDialog, VListItem, VProgressLinear, VSelect, VSheet, VTab, VTabs, VTextField, VTextarea,
+  VAlert, VBtn, VDialog, VList, VListItem, VMenu, VProgressLinear, VSelect, VSheet, VTab, VTabs, VTextField, VTextarea,
 } from "vuetify/components";
 import type { CreateImageRequest, ImageFamily, ImageJob, ImageQuality, ImageResolution, ImageSize, ProviderView } from "../api/types.ts";
+import { ICONS } from "../assets/icons.ts";
 import type { useImageJobs } from "../composables/useImageJobs.ts";
 import ComposerAction from "./ComposerAction.vue";
 import ModelPicker from "./ModelPicker.vue";
@@ -17,9 +18,10 @@ const props = defineProps<{
   newDraft?: number;
   jobs: ReturnType<typeof useImageJobs>;
   workJob?: ImageJob;
+  workGroup?: string | null;
   ask: (text: string, options?: ConfirmOptions) => Promise<boolean>;
 }>();
-const emit = defineEmits<{ submit: [request: CreateImageRequest] }>();
+const emit = defineEmits<{ submit: [request: CreateImageRequest]; "open-work": [group: string] }>();
 const tab = defineModel<"work" | "gallery">("tab", { required: true });
 
 const familyOptions = [
@@ -79,6 +81,11 @@ const loadingProviders = shallowRef(false);
 const modelDialog = shallowRef(false);
 const manualModel = reactive({ provider: "", model: "", family: "gpt-image" as ImageFamily });
 const selectedId = shallowRef<string>();
+const selectedVariantId = shallowRef<string>();
+const variantPage = shallowRef<{ group: string; entries: ImageJob[]; next?: string }>();
+const variantsLoading = shallowRef(false);
+const variantsError = shallowRef(false);
+let variantRequest = 0;
 const previewError = shallowRef(false);
 let providerRefresh = 0;
 
@@ -144,9 +151,16 @@ const {
   historyError, actionError, refresh, loadMore, cancel, remove,
 } = props.jobs;
 const workRunning = computed(() => props.workJob?.status === "running" ? props.workJob : undefined);
+const latestKnown = computed(() => history.value.find((job) => job.group_id === props.workGroup));
+const variants = computed(() => {
+  const page = variantPage.value;
+  const entries = page && page.group === props.workGroup ? page.entries : [];
+  const latest = latestKnown.value;
+  return latest && !entries.some((job) => job.id === latest.id) ? [latest, ...entries] : entries;
+});
 const selected = computed(() => tab.value === "gallery"
   ? history.value.find((job) => job.id === selectedId.value)
-  : props.workJob?.status === "done" ? props.workJob : undefined);
+  : variants.value.find((job) => job.id === selectedVariantId.value) ?? variants.value[0]);
 const previewUrl = computed(() => selected.value ? sharedApi().imageFileUrl(selected.value.id) : undefined);
 const downloadUrl = computed(() => selected.value ? sharedApi().imageFileUrl(selected.value.id, true) : undefined);
 const gallery = computed(() => history.value.map((job) => ({ job, url: sharedApi().imageFileUrl(job.id) })));
@@ -163,6 +177,32 @@ const resultOptions = computed(() => {
 });
 const canSubmit = computed(() => !busy.value && !running.value && !loadingProviders.value && !providerError.value
   && !!compatibleProvider.value && !!draft.model.trim() && !!draft.prompt.trim());
+const canRegenerate = computed(() => !busy.value && !running.value && !loadingProviders.value && !providerError.value
+  && !!selected.value && providers.value.some((provider) => provider.id === selected.value?.provider));
+
+async function readVariants(before?: string) {
+  const group = props.workGroup;
+  if (!group || !props.active || tab.value !== "work") return;
+  const request = ++variantRequest;
+  const address = apiBase();
+  variantsLoading.value = true;
+  variantsError.value = false;
+  try {
+    const page = await sharedApi().imageVariants(group, before);
+    if (request !== variantRequest || group !== props.workGroup || address !== apiBase()) return;
+    const entries = page.entries.filter((job) => job.status === "done");
+    const previous = variantPage.value;
+    variantPage.value = {
+      group,
+      entries: before && previous?.group === group ? [...previous.entries, ...entries] : entries,
+      next: page.next_before,
+    };
+  } catch {
+    if (request === variantRequest) variantsError.value = true;
+  } finally {
+    if (request === variantRequest) variantsLoading.value = false;
+  }
+}
 
 function selectModel(provider: string, model: string, family: ImageFamily) {
   if (draft.family !== family) Object.assign(draft, defaultOptions);
@@ -232,6 +272,7 @@ function resetDraft() {
 }
 
 function reuse(job: ImageJob) {
+  if (tab.value === "gallery") emit("open-work", job.group_id);
   tab.value = "work";
   Object.assign(draft, {
     provider: job.provider,
@@ -248,11 +289,20 @@ function reuse(job: ImageJob) {
 
 function generate() {
   if (!canSubmit.value) return;
+  const sourceImageId = selected.value?.id;
+  selectedVariantId.value = undefined;
   const { provider, model, prompt, family, quality, size, aspect_ratio, resolution } = draft;
   emit("submit", {
-    provider, model: model.trim(), prompt, family, quality,
+    provider, model: model.trim(), prompt, family, quality, source_image_id: sourceImageId,
     ...(family === "gpt-image" ? { size } : { aspect_ratio, resolution }),
   });
+}
+
+function regenerate(job: ImageJob) {
+  if (!canRegenerate.value) return;
+  selectedVariantId.value = undefined;
+  const { provider, model, prompt, family, quality, size, aspect_ratio, resolution } = job;
+  emit("submit", { provider, model, prompt, family, quality, size, aspect_ratio, resolution, source_image_id: job.id });
 }
 
 function submitFromPrompt(event: KeyboardEvent) {
@@ -276,10 +326,17 @@ async function closePreview() {
 }
 
 async function deleteSelected(job: ImageJob) {
-  await remove(job, () => props.ask("删除这张图片及其生成记录？此操作无法撤销。", {
+  const deleted = await remove(job, () => props.ask("删除这张图片及其生成记录？此操作无法撤销。", {
     destructive: true,
     action: "删除图片",
   }));
+  if (!deleted) return;
+  const page = variantPage.value;
+  if (page?.group === job.group_id) {
+    variantPage.value = { ...page, entries: page.entries.filter((variant) => variant.id !== job.id) };
+  }
+  if (selectedVariantId.value === job.id) selectedVariantId.value = undefined;
+  if (tab.value === "work") void readVariants();
   if (tab.value === "gallery" && selectedId.value === job.id && !history.value.some((entry) => entry.id === job.id)) {
     selectedId.value = undefined;
     galleryPanel.value?.focus();
@@ -296,15 +353,24 @@ watch(tab, (value) => {
   if (scrollPanel.value) scrollPanel.value.scrollTop = 0;
   if (value === "gallery") refresh();
 });
-watch(() => props.workJob?.id, () => {
-  if (tab.value === "work" && scrollPanel.value) scrollPanel.value.scrollTop = 0;
-});
+watch([() => props.workGroup, () => props.active, tab, () => latestKnown.value?.id], ([group], previous) => {
+  if (group !== previous?.[0]) {
+    selectedVariantId.value = undefined;
+    variantPage.value = undefined;
+    variantRequest++;
+    variantsLoading.value = false;
+    variantsError.value = false;
+    if (tab.value === "work" && scrollPanel.value) scrollPanel.value.scrollTop = 0;
+  }
+  void readVariants();
+}, { immediate: true });
 onMounted(() => {
   document.addEventListener("visibilitychange", refreshProviders);
   void refreshProviders();
   if (props.newDraft) resetDraft();
 });
 onUnmounted(() => {
+  variantRequest++;
   providerRefresh++;
   document.removeEventListener("visibilitychange", refreshProviders);
 });
@@ -343,7 +409,7 @@ onUnmounted(() => {
         :id="tab === 'work' ? 'image-work-panel' : 'image-gallery-panel'"
         :aria-labelledby="tab === 'work' ? 'image-work-tab' : 'image-gallery-tab'"
         class="image-content"
-        :class="{ 'image-gallery-detail': tab === 'gallery' && selected }"
+        :class="{ 'image-gallery-detail': tab === 'gallery' && selected, 'image-work-content': tab === 'work', 'has-variants': tab === 'work' && selected }"
         role="tabpanel"
       >
         <div v-if="historyError || actionError" class="image-feedback image-errors">
@@ -355,13 +421,13 @@ onUnmounted(() => {
         </div>
 
         <template v-if="tab === 'work'">
-          <VAlert v-if="providerError" type="error" variant="tonal">
+          <VAlert v-if="providerError" class="image-feedback" type="error" variant="tonal">
             {{ providerError }}
             <VBtn type="button" variant="text" @click="refreshProviders">重试</VBtn>
           </VAlert>
-          <p v-else-if="!loadingProviders && !providerOptions.length" class="image-muted">请在设置中配置支持图像生成的 OpenAI、xAI 或自定义渠道。</p>
-          <p v-else-if="!loadingProviders && draft.provider && !compatibleProvider" class="image-muted">原渠道 {{ draft.provider }} 不可用，请选择其他渠道。</p>
-          <section v-if="workRunning || submitting" class="image-panel">
+          <p v-else-if="!loadingProviders && !providerOptions.length" class="image-feedback image-muted">请在设置中配置支持图像生成的 OpenAI、xAI 或自定义渠道。</p>
+          <p v-else-if="!loadingProviders && draft.provider && !compatibleProvider" class="image-feedback image-muted">原渠道 {{ draft.provider }} 不可用，请选择其他渠道。</p>
+          <section v-if="workRunning || submitting" class="image-panel image-generation">
             <div class="image-status" role="status">
               {{ workRunning ? (cancelRequested ? '正在取消…' : `正在生成 · ${workRunning.model}`) : '正在提交…' }}
               <VProgressLinear indeterminate color="primary" aria-label="生成进度" />
@@ -369,16 +435,39 @@ onUnmounted(() => {
             <p v-if="workRunning" class="image-prompt">{{ workRunning.prompt }}</p>
             <VBtn v-if="workRunning?.task_id" type="button" class="image-panel-action" variant="tonal" :loading="canceling" :disabled="busy || !!cancelRequested" @click="cancel">取消生成</VBtn>
           </section>
-          <section v-else-if="!selected && workJob" class="image-panel">
+          <section v-else-if="workJob && workJob.status !== 'done'" class="image-panel image-generation">
             <VAlert v-if="workJob.status === 'failed'" type="error" variant="tonal">{{ workJob.error || '生成失败' }}</VAlert>
             <p v-else class="image-muted" role="status">生成已取消</p>
             <VBtn type="button" variant="text" class="image-panel-action" @click="reuse(workJob)">复用本次设置</VBtn>
           </section>
-          <p v-else-if="!selected && !reading && !historyError" class="image-empty">暂无生成结果</p>
+          <p v-else-if="!selected && !reading && !variantsLoading && !historyError" class="image-empty">暂无生成结果</p>
         </template>
 
-        <section v-if="selected" ref="preview-panel" class="image-panel image-preview" tabindex="-1" aria-labelledby="image-result-title">
-          <h2 id="image-result-title" class="image-section-title">生成结果</h2>
+        <section v-if="selected" ref="preview-panel" class="image-preview" tabindex="-1" aria-label="生成结果">
+          <div class="image-preview-tools">
+            <VBtn v-if="tab === 'gallery'" type="button" icon variant="text" title="返回图库列表" aria-label="返回图库列表" @click="closePreview">
+              <span aria-hidden="true" v-html="ICONS.arrowLeft" />
+            </VBtn>
+            <div class="image-preview-actions">
+              <VBtn v-if="tab === 'work'" type="button" icon variant="text" title="重新生成" aria-label="重新生成" :disabled="!canRegenerate" @click="regenerate(selected)">
+                <span aria-hidden="true" v-html="ICONS.refresh" />
+              </VBtn>
+              <VBtn :href="downloadUrl" icon variant="text" title="下载图片" aria-label="下载图片">
+                <span aria-hidden="true" v-html="ICONS.download" />
+              </VBtn>
+              <VMenu location="bottom end">
+                <template #activator="{ props: activator }">
+                  <VBtn v-bind="activator" type="button" icon variant="text" title="图片选项" aria-label="图片选项">
+                    <span aria-hidden="true" v-html="ICONS.more" />
+                  </VBtn>
+                </template>
+                <VList density="compact" aria-label="图片选项">
+                  <VListItem title="复用设置" @click="reuse(selected)" />
+                  <VListItem title="删除图片" class="text-error" :disabled="busy" @click="deleteSelected(selected)" />
+                </VList>
+              </VMenu>
+            </div>
+          </div>
           <div class="image-frame">
             <p v-if="previewError" class="image-preview-error" role="status">无法加载图片预览</p>
             <img v-else :key="previewUrl" class="image-result" :src="previewUrl" :alt="`生成图片：${selected.prompt}`" @error="previewError = true" />
@@ -389,13 +478,20 @@ onUnmounted(() => {
             · {{ resultOptions }}
             <template v-if="selected.duration_ms !== undefined"> · {{ (selected.duration_ms / 1000).toFixed(1) }} 秒</template>
           </p>
-          <div class="image-actions">
-            <VBtn :href="downloadUrl" variant="tonal" color="primary">下载图片</VBtn>
-            <VBtn type="button" variant="text" @click="reuse(selected)">复用设置</VBtn>
-            <VBtn type="button" variant="text" color="error" :disabled="busy" @click="deleteSelected(selected)">删除图片</VBtn>
-            <VBtn v-if="tab === 'gallery'" type="button" variant="text" @click="closePreview">返回图库列表</VBtn>
-          </div>
         </section>
+
+        <aside v-if="tab === 'work' && (variants.length || variantsError)" class="image-variants" aria-labelledby="image-variants-title">
+          <h2 id="image-variants-title" class="image-section-title">备选图</h2>
+          <div class="image-variant-list">
+            <button v-for="job in variants" :key="job.id" type="button" class="image-variant"
+              :title="`${job.model} · ${dateFormat.format(job.created_at)}`" :aria-label="`${job.prompt} · ${job.model} · ${dateFormat.format(job.created_at)}`"
+              :aria-pressed="selected?.id === job.id" @click="selectedVariantId = job.id">
+              <img :src="sharedApi().imageFileUrl(job.id)" alt="" loading="lazy" decoding="async" />
+            </button>
+            <VBtn v-if="variantsError" type="button" variant="text" @click="readVariants()">重试</VBtn>
+            <VBtn v-else-if="variantPage?.next" type="button" variant="text" :loading="variantsLoading" @click="readVariants(variantPage.next)">更多备选</VBtn>
+          </div>
+        </aside>
 
         <section v-if="tab === 'gallery'" ref="gallery-panel" class="image-history" aria-label="生成记录" tabindex="-1">
           <ul v-if="gallery.length" class="image-list">
@@ -503,11 +599,28 @@ onUnmounted(() => {
 .image-errors { display: grid; gap: 8px; }
 .image-section-title, .image-muted, .image-prompt, .image-preview-error { margin: 0; }
 .image-section-title { font-size: var(--md-type-title-medium); font-weight: 600; }
-.image-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.image-preview { display: grid; min-width: 0; gap: 8px; overflow-wrap: anywhere; }
+.image-preview-tools { display: flex; align-items: center; }
+.image-preview-actions { display: flex; margin-inline-start: auto; }
+#image-workspace .image-preview-tools .v-btn { width: var(--chat-control); height: var(--chat-control); }
+.image-preview-tools :deep(svg) { display: block; width: 18px; height: 18px; }
+.image-work-content { max-width: none; }
+.image-generation { grid-column: 1 / -1; }
+.image-variants { min-width: 0; display: grid; gap: 8px; }
+.image-variant-list { display: flex; gap: 8px; min-width: 0; overflow-x: auto; overscroll-behavior-inline: contain; padding: 3px; }
+.image-variant { flex: 0 0 84px; padding: 0; border-radius: var(--md-shape-sm); overflow: hidden; }
+.image-variant img { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; }
+.image-variant[aria-pressed="true"] { outline: 2px solid var(--md-primary); outline-offset: 1px; }
+@container (min-width: 760px) {
+  .image-work-content.has-variants { grid-template-columns: minmax(0, 1fr) clamp(96px, 14cqi, 152px); }
+  .image-variants { position: sticky; top: 0; }
+  .image-variant-list { flex-direction: column; max-height: 60dvh; overflow-y: auto; overscroll-behavior: contain; }
+  .image-variant { flex: none; }
+}
 .image-status { display: grid; gap: 8px; }
 .image-panel-action { justify-self: start; }
 .image-frame { background: var(--md-surface-container); border-radius: var(--md-shape-md); overflow: hidden; }
-.image-result { display: block; width: 100%; max-height: 62vh; object-fit: contain; }
+.image-result { display: block; width: 100%; max-height: 66dvh; object-fit: contain; }
 .image-preview-error { padding: 16px; }
 .image-prompt { white-space: pre-wrap; }
 .image-muted, .image-empty { color: var(--md-on-surface-variant); }

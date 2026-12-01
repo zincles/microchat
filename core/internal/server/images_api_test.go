@@ -89,16 +89,25 @@ func TestImageGenerationCancelAndArchive(t *testing.T) {
 	if invalid := call(box.server, "POST", path, `{"provider":"images","family":"grok-image","model":"grok-imagine-image-2.0","prompt":"灯塔","quality":"high"}`); invalid.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("Grok 不支持高画质档：%d %s", invalid.Code, invalid.Body)
 	}
-	grok := start(`{"provider":"images","family":"grok-image","model":"grok-imagine-image-2.0","prompt":"灯塔","aspect_ratio":"16:9","resolution":"2k","quality":"medium"}`)
+	grok := start(`{"provider":"images","family":"grok-image","model":"grok-imagine-image-2.0","prompt":"灯塔","aspect_ratio":"16:9","resolution":"2k","quality":"medium","source_image_id":"` + second.ID + `"}`)
 	grok = waitFor(grok.ID, "done")
-	if grok.Family != model.ImageFamilyGrok || grok.AspectRatio != "16:9" || grok.Resolution != "2k" || grok.Quality != "medium" || grok.Size != "" {
+	if grok.GroupID != second.ID || grok.Family != model.ImageFamilyGrok || grok.AspectRatio != "16:9" || grok.Resolution != "2k" || grok.Quality != "medium" || grok.Size != "" {
 		t.Fatalf("Grok 归档参数变化：%+v", grok)
 	}
-	if rec := call(box.server, "DELETE", path+"/"+grok.ID, ""); rec.Code != http.StatusNoContent {
-		t.Fatalf("删除 Grok 图片：%d %s", rec.Code, rec.Body)
+	groupPath := path + "?group_id=" + second.ID
+	variants := decodeBody[imagegen.Page](t, call(box.server, "GET", groupPath, ""))
+	if len(variants.Entries) != 2 || variants.Entries[0].ID != grok.ID || variants.Entries[1].ID != second.ID {
+		t.Fatalf("原图与备选未按组返回：%+v", variants.Entries)
 	}
 	if rec := call(box.server, "DELETE", saved, ""); rec.Code != http.StatusNoContent {
 		t.Fatalf("删除生成图像：%d %s", rec.Code, rec.Body)
+	}
+	variants = decodeBody[imagegen.Page](t, call(box.server, "GET", groupPath, ""))
+	if len(variants.Entries) != 1 || variants.Entries[0].ID != grok.ID {
+		t.Fatalf("删除首图后备选归属变化：%+v", variants.Entries)
+	}
+	if rec := call(box.server, "DELETE", path+"/"+grok.ID, ""); rec.Code != http.StatusNoContent {
+		t.Fatalf("删除 Grok 图片：%d %s", rec.Code, rec.Body)
 	}
 	page := decodeBody[imagegen.Page](t, call(box.server, "GET", path, ""))
 	if len(page.Entries) != 0 {

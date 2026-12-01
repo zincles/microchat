@@ -15,7 +15,6 @@ interface CommandApi {
   agents(): Promise<Agent[] | { agents?: Agent[] }>;
   listSummaries(id: string): Promise<Summary[]>;
   rerollSwitch(id: string, idx: number): Promise<unknown>;
-  stop(id: string): Promise<unknown>;
   deleteSession(id: string): Promise<unknown>;
 }
 
@@ -39,6 +38,7 @@ export interface CommandsDeps {
   fillModelSelect: () => unknown;
   compactNow: (blocks?: number | null) => Promise<void>;
   rerollNow: (targetId?: string | null) => Promise<void>;
+  stopCurrent: () => Promise<void>;
   resend: () => Promise<void>;
   reloadWindow: () => Promise<boolean>;
   refreshStateView: (id?: string | null) => void;
@@ -50,7 +50,7 @@ export interface CommandsDeps {
 
 export function useCommands({
   api, toast, overlaysRef, getSessionID, getEpoch, isDraft, isFlow, vueMessages, startDraft, enterSession,
-  fillModelSelect, compactNow, rerollNow, resend, reloadWindow, refreshStateView, refreshRerolls,
+  fillModelSelect, compactNow, rerollNow, stopCurrent, resend, reloadWindow, refreshStateView, refreshRerolls,
   openMessageEditor, openSummaryEdit, deleteMessagesFlow,
 }: CommandsDeps) {
   const runners: Record<string, (args: string[]) => Promise<unknown>> = {
@@ -90,7 +90,7 @@ export function useCommands({
       if (my !== getEpoch()) return;
       await reloadWindow();
     },
-    stop: async () => { const sid = getSessionID(); if (sid) await api.stop(sid); },
+    stop: stopCurrent,
     resend: async () => { await resend(); },
     delete: async () => {
       const sid = getSessionID();

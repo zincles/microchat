@@ -28,9 +28,10 @@ const (
 )
 
 type Request struct {
-	Provider string `json:"provider"`
-	Model    string `json:"model"`
-	Prompt   string `json:"prompt"`
+	Provider      string `json:"provider"`
+	Model         string `json:"model"`
+	Prompt        string `json:"prompt"`
+	SourceImageID string `json:"source_image_id"`
 	model.ImageOptions
 }
 
@@ -58,7 +59,7 @@ func New(st *store.Store, tasks *task.Registry) *Service {
 	return &Service{store: st, tasks: tasks}
 }
 
-func (s *Service) Start(p providers.Provider, req Request) (Job, error) {
+func (s *Service) Start(ctx context.Context, p providers.Provider, req Request) (Job, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.current.Status == running {
@@ -68,16 +69,27 @@ func (s *Service) Start(p providers.Provider, req Request) (Job, error) {
 	if err != nil {
 		return Job{}, err
 	}
+	groupID := id.String()
+	if source := req.SourceImageID; source != "" {
+		if s.current.ID == source {
+			groupID = s.current.GroupID
+		} else {
+			groupID, err = s.store.GeneratedImageGroup(ctx, source)
+			if err != nil {
+				return Job{}, err
+			}
+		}
+	}
 	started := time.Now()
-	ctx, cancel := context.WithCancel(context.Background())
+	jobCtx, cancel := context.WithCancel(context.Background())
 	guard := s.tasks.Begin(task.KindImage, nil, req.Model)
 	guard.Cancellable(cancel)
 	job := Job{GeneratedImage: model.GeneratedImage{
-		ID: id.String(), Provider: p.ID, Model: req.Model, Prompt: req.Prompt,
+		ID: id.String(), GroupID: groupID, Provider: p.ID, Model: req.Model, Prompt: req.Prompt,
 		ImageOptions: req.ImageOptions, CreatedAt: started.UnixMilli(),
 	}, Status: running, TaskID: guard.ID()}
 	s.current = job
-	go s.generate(ctx, cancel, guard, p, job, started)
+	go s.generate(jobCtx, cancel, guard, p, job, started)
 	return job, nil
 }
 
@@ -113,15 +125,15 @@ func (s *Service) generate(ctx context.Context, cancel context.CancelFunc, guard
 	s.current = job
 }
 
-func (s *Service) List(ctx context.Context, before string) (Page, error) {
+func (s *Service) List(ctx context.Context, before, groupID string) (Page, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	images, err := s.store.ListGeneratedImages(ctx, before, pageSize+1)
+	images, err := s.store.ListGeneratedImages(ctx, before, groupID, pageSize+1)
 	if err != nil {
 		return Page{}, err
 	}
 	page := Page{Entries: make([]Job, 0, min(len(images), pageSize)+1)}
-	if before == "" && s.current.ID != "" {
+	if before == "" && s.current.ID != "" && (groupID == "" || s.current.GroupID == groupID) {
 		page.Entries = append(page.Entries, s.current)
 	}
 	if len(images) > pageSize {

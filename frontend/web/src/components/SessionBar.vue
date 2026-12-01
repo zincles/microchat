@@ -83,11 +83,14 @@ const mode = defineModel<"chat" | "image" | "project">("mode", { required: true 
 const newButton = useTemplateRef<HTMLButtonElement>("newButton");
 const sessionList = useTemplateRef<HTMLDivElement>("sessionList");
 const groupedSessions = computed(() => groupSessions(sessions.value));
-const imageRows = computed(() => props.imageJobs.map((job) => ({
-  id: job.id,
-  title: job.prompt.replace(/\s+/g, " ").trim() || "绘图任务",
-  status: job.status,
-})));
+const imageRows = computed(() => {
+  const groups = new Map<string, { id: string; title: string; status: ImageJob["status"] }>();
+  for (const job of props.imageJobs) {
+    const id = job.group_id;
+    if (!groups.has(id)) groups.set(id, { id, title: job.prompt.replace(/\s+/g, " ").trim() || "绘图任务", status: job.status });
+  }
+  return [...groups.values()];
+});
 
 function selectFoundSession(id: string): void {
   mode.value = "chat";

@@ -48,10 +48,12 @@ export interface CreateImageRequest {
   aspect_ratio?: string;
   resolution?: ImageResolution;
   quality: ImageQuality;
+  source_image_id?: string;
 }
 
 export interface ImageJob extends CreateImageRequest {
   id: string;
+  group_id: string;
   status: "running" | "done" | "failed" | "canceled";
   created_at: number;
   duration_ms?: number;

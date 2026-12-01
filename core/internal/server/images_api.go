@@ -17,20 +17,26 @@ import (
 )
 
 func (s *Server) listImages(w http.ResponseWriter, r *http.Request) {
-	before := r.URL.Query().Get("before")
-	if before != "" {
-		if id, err := uuid.Parse(before); err != nil || id.Version() != 7 || id.String() != before {
-			writeError(w, http.StatusBadRequest, "invalid", "图片历史游标无效")
-			return
-		}
+	before, group := r.URL.Query().Get("before"), r.URL.Query().Get("group_id")
+	if !validOptionalImageID(before) || !validOptionalImageID(group) {
+		writeError(w, http.StatusBadRequest, "invalid", "图片游标或任务 ID 无效")
+		return
 	}
-	page, err := s.images.List(r.Context(), before)
+	page, err := s.images.List(r.Context(), before, group)
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, page)
+}
+
+func validOptionalImageID(value string) bool {
+	if value == "" {
+		return true
+	}
+	id, err := uuid.Parse(value)
+	return err == nil && id.Version() == 7 && id.String() == value
 }
 
 func (s *Server) createImage(w http.ResponseWriter, r *http.Request) {
@@ -50,6 +56,10 @@ func (s *Server) createImage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, "invalid", "模型标识最多 256 字节，提示词最多 32000 字符")
 		return
 	}
+	if !validOptionalImageID(req.SourceImageID) {
+		writeError(w, http.StatusUnprocessableEntity, "invalid", "来源图片 ID 无效")
+		return
+	}
 	if problem := imageOptionsProblem(&req.ImageOptions); problem != "" {
 		writeError(w, http.StatusUnprocessableEntity, "invalid", problem)
 		return
@@ -65,9 +75,13 @@ func (s *Server) createImage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, "invalid", "所选渠道不支持这个生图模型系列")
 		return
 	}
-	job, err := s.images.Start(p, req)
+	job, err := s.images.Start(r.Context(), p, req)
 	if errors.Is(err, imagegen.ErrBusy) {
 		writeError(w, http.StatusConflict, "conflict", err.Error())
+		return
+	}
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "not_found", "来源图片不存在")
 		return
 	}
 	if err != nil {
