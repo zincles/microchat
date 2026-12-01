@@ -325,7 +325,8 @@ async function closePreview() {
   if (id) document.getElementById(`image-entry-${id}`)?.focus();
 }
 
-async function deleteSelected(job: ImageJob) {
+async function deleteSelected(job: ImageJob, fromTray = false) {
+  const index = fromTray ? variants.value.findIndex((variant) => variant.id === job.id) : -1;
   const deleted = await remove(job, () => props.ask("删除这张图片及其生成记录？此操作无法撤销。", {
     destructive: true,
     action: "删除图片",
@@ -340,6 +341,12 @@ async function deleteSelected(job: ImageJob) {
   if (tab.value === "gallery" && selectedId.value === job.id && !history.value.some((entry) => entry.id === job.id)) {
     selectedId.value = undefined;
     galleryPanel.value?.focus();
+  }
+  if (fromTray && props.active && tab.value === "work" && props.workGroup === job.group_id) {
+    const remaining = variants.value;
+    const next = remaining[Math.min(index, remaining.length - 1)];
+    await nextTick();
+    (next ? document.getElementById(`image-variant-${next.id}`) : scrollPanel.value)?.focus({ preventScroll: true });
   }
 }
 
@@ -404,44 +411,45 @@ onUnmounted(() => {
       </VTabs>
     </header>
 
-    <div ref="scroll-panel" class="image-scroll">
+    <div ref="scroll-panel" class="image-scroll" :class="{ 'image-scroll--gallery': tab === 'gallery' }" tabindex="-1">
       <div
         :id="tab === 'work' ? 'image-work-panel' : 'image-gallery-panel'"
         :aria-labelledby="tab === 'work' ? 'image-work-tab' : 'image-gallery-tab'"
         class="image-content"
-        :class="{ 'image-gallery-detail': tab === 'gallery' && selected, 'image-work-content': tab === 'work', 'has-variants': tab === 'work' && selected }"
+        :class="{ 'image-gallery-detail': tab === 'gallery' && selected, 'image-work-content': tab === 'work' }"
         role="tabpanel"
       >
-        <div v-if="historyError || actionError" class="image-feedback image-errors">
-          <VAlert v-if="historyError" type="error" variant="tonal">
-            {{ historyError }}
-            <VBtn type="button" variant="text" @click="refresh">重试</VBtn>
-          </VAlert>
-          <VAlert v-if="actionError" type="error" variant="tonal">{{ actionError }}</VAlert>
-        </div>
+        <div class="image-top">
+          <div v-if="historyError || actionError" class="image-errors">
+            <VAlert v-if="historyError" type="error" variant="tonal" density="compact">
+              {{ historyError }}
+              <VBtn type="button" variant="text" @click="refresh">重试</VBtn>
+            </VAlert>
+            <VAlert v-if="actionError" type="error" variant="tonal" density="compact">{{ actionError }}</VAlert>
+          </div>
 
-        <template v-if="tab === 'work'">
-          <VAlert v-if="providerError" class="image-feedback" type="error" variant="tonal">
-            {{ providerError }}
-            <VBtn type="button" variant="text" @click="refreshProviders">重试</VBtn>
-          </VAlert>
-          <p v-else-if="!loadingProviders && !providerOptions.length" class="image-feedback image-muted">请在设置中配置支持图像生成的 OpenAI、xAI 或自定义渠道。</p>
-          <p v-else-if="!loadingProviders && draft.provider && !compatibleProvider" class="image-feedback image-muted">原渠道 {{ draft.provider }} 不可用，请选择其他渠道。</p>
-          <section v-if="workRunning || submitting" class="image-panel image-generation">
-            <div class="image-status" role="status">
-              {{ workRunning ? (cancelRequested ? '正在取消…' : `正在生成 · ${workRunning.model}`) : '正在提交…' }}
-              <VProgressLinear indeterminate color="primary" aria-label="生成进度" />
-            </div>
-            <p v-if="workRunning" class="image-prompt">{{ workRunning.prompt }}</p>
-            <VBtn v-if="workRunning?.task_id" type="button" class="image-panel-action" variant="tonal" :loading="canceling" :disabled="busy || !!cancelRequested" @click="cancel">取消生成</VBtn>
-          </section>
-          <section v-else-if="workJob && workJob.status !== 'done'" class="image-panel image-generation">
-            <VAlert v-if="workJob.status === 'failed'" type="error" variant="tonal">{{ workJob.error || '生成失败' }}</VAlert>
-            <p v-else class="image-muted" role="status">生成已取消</p>
-            <VBtn type="button" variant="text" class="image-panel-action" @click="reuse(workJob)">复用本次设置</VBtn>
-          </section>
-          <p v-else-if="!selected && !reading && !variantsLoading && !historyError" class="image-empty">暂无生成结果</p>
-        </template>
+          <template v-if="tab === 'work'">
+            <VAlert v-if="providerError" type="error" variant="tonal" density="compact">
+              {{ providerError }}
+              <VBtn type="button" variant="text" @click="refreshProviders">重试</VBtn>
+            </VAlert>
+            <p v-else-if="!loadingProviders && !providerOptions.length" class="image-muted">请在设置中配置支持图像生成的 OpenAI、xAI 或自定义渠道。</p>
+            <p v-else-if="!loadingProviders && draft.provider && !compatibleProvider" class="image-muted">原渠道 {{ draft.provider }} 不可用，请选择其他渠道。</p>
+            <section v-if="workRunning || submitting" class="image-panel image-generation">
+              <div class="image-status" role="status" :title="workRunning?.prompt">
+                {{ workRunning ? (cancelRequested ? '正在取消…' : `正在生成 · ${workRunning.model}`) : '正在提交…' }}
+                <VProgressLinear indeterminate color="primary" aria-label="生成进度" />
+              </div>
+              <VBtn v-if="workRunning?.task_id" type="button" size="small" class="image-panel-action" variant="tonal" :loading="canceling" :disabled="busy || !!cancelRequested" @click="cancel">取消生成</VBtn>
+            </section>
+            <section v-else-if="workJob && workJob.status !== 'done'" class="image-panel image-generation">
+              <VAlert v-if="workJob.status === 'failed'" type="error" variant="tonal" density="compact">{{ workJob.error || '生成失败' }}</VAlert>
+              <p v-else class="image-muted" role="status">生成已取消</p>
+              <VBtn type="button" size="small" variant="text" class="image-panel-action" @click="reuse(workJob)">复用本次设置</VBtn>
+            </section>
+            <p v-else-if="!selected && !reading && !variantsLoading && !historyError" class="image-empty">暂无生成结果</p>
+          </template>
+        </div>
 
         <section v-if="selected" ref="preview-panel" class="image-preview" tabindex="-1" aria-label="生成结果">
           <div class="image-preview-tools">
@@ -472,8 +480,8 @@ onUnmounted(() => {
             <p v-if="previewError" class="image-preview-error" role="status">无法加载图片预览</p>
             <img v-else :key="previewUrl" class="image-result" :src="previewUrl" :alt="`生成图片：${selected.prompt}`" @error="previewError = true" />
           </div>
-          <p class="image-prompt">{{ selected.prompt }}</p>
-          <p class="image-muted">
+          <p class="image-prompt" :title="selected.prompt">{{ selected.prompt }}</p>
+          <p class="image-muted" :title="`${selected.model} · ${resultProvider} · ${resultOptions}`">
             {{ selected.model }} · {{ resultProvider }}
             · {{ resultOptions }}
             <template v-if="selected.duration_ms !== undefined"> · {{ (selected.duration_ms / 1000).toFixed(1) }} 秒</template>
@@ -483,11 +491,24 @@ onUnmounted(() => {
         <aside v-if="tab === 'work' && (variants.length || variantsError)" class="image-variants" aria-labelledby="image-variants-title">
           <h2 id="image-variants-title" class="image-section-title">备选图</h2>
           <div class="image-variant-list">
-            <button v-for="job in variants" :key="job.id" type="button" class="image-variant"
-              :title="`${job.model} · ${dateFormat.format(job.created_at)}`" :aria-label="`${job.prompt} · ${job.model} · ${dateFormat.format(job.created_at)}`"
-              :aria-pressed="selected?.id === job.id" @click="selectedVariantId = job.id">
-              <img :src="sharedApi().imageFileUrl(job.id)" alt="" loading="lazy" decoding="async" />
-            </button>
+            <div v-for="job in variants" :key="job.id" class="image-variant-item">
+              <button :id="`image-variant-${job.id}`" type="button" class="image-variant"
+                :title="`${job.model} · ${dateFormat.format(job.created_at)}`" :aria-label="`${job.prompt} · ${job.model} · ${dateFormat.format(job.created_at)}`"
+                :aria-pressed="selected?.id === job.id" @click="selectedVariantId = job.id">
+                <img :src="sharedApi().imageFileUrl(job.id)" alt="" loading="lazy" decoding="async" />
+              </button>
+              <VMenu location="bottom end" scroll-strategy="close">
+                <template #activator="{ props: activator }">
+                  <VBtn v-bind="activator" type="button" icon class="image-variant-options" variant="flat" color="surface-container-high"
+                    title="备选图选项" :aria-label="`备选图选项：${job.prompt}`">
+                    <span aria-hidden="true" v-html="ICONS.more" />
+                  </VBtn>
+                </template>
+                <VList role="menu" density="compact" aria-label="备选图选项">
+                  <VListItem role="menuitem" title="删除图片" class="text-error" :disabled="busy" @click="deleteSelected(job, true)" />
+                </VList>
+              </VMenu>
+            </div>
             <VBtn v-if="variantsError" type="button" variant="text" @click="readVariants()">重试</VBtn>
             <VBtn v-else-if="variantPage?.next" type="button" variant="text" :loading="variantsLoading" @click="readVariants(variantPage.next)">更多备选</VBtn>
           </div>
@@ -506,7 +527,7 @@ onUnmounted(() => {
           <p v-else-if="!reading && !historyError" class="image-empty">图库暂无图片</p>
           <VBtn v-if="nextBefore" type="button" class="image-panel-action" variant="tonal" :loading="reading" :disabled="busy" @click="loadMore">加载更多</VBtn>
         </section>
-        <VProgressLinear v-if="reading && !history.length && !running && !submitting" indeterminate class="image-feedback" color="primary" aria-label="加载生成记录" />
+        <VProgressLinear v-if="reading && !history.length && !running && !submitting" indeterminate class="image-feedback image-reading" color="primary" aria-label="加载生成记录" />
       </div>
     </div>
 
@@ -576,7 +597,8 @@ onUnmounted(() => {
 .image-model-dialog { max-height: calc(100dvh - 24px); overflow: auto; padding: 20px; }
 .image-model-dialog :deep(.v-input) { min-width: 0; }
 .image-model-done { justify-self: end; min-height: var(--md-touch-target); }
-.image-scroll { min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.image-scroll { min-height: 0; overflow: clip; }
+.image-scroll--gallery { overflow: auto; overscroll-behavior: contain; }
 .image-content {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -595,8 +617,9 @@ onUnmounted(() => {
   border-radius: var(--md-shape-lg);
   overflow-wrap: anywhere;
 }
-.image-feedback { grid-column: 1 / -1; overflow-wrap: anywhere; }
-.image-errors { display: grid; gap: 8px; }
+.image-top, .image-feedback { grid-column: 1 / -1; min-width: 0; overflow-wrap: anywhere; }
+.image-top, .image-errors { display: grid; gap: 8px; }
+.image-top:empty { display: none; }
 .image-section-title, .image-muted, .image-prompt, .image-preview-error { margin: 0; }
 .image-section-title { font-size: var(--md-type-title-medium); font-weight: 600; }
 .image-preview { display: grid; min-width: 0; gap: 8px; overflow-wrap: anywhere; }
@@ -604,18 +627,59 @@ onUnmounted(() => {
 .image-preview-actions { display: flex; margin-inline-start: auto; }
 #image-workspace .image-preview-tools .v-btn { width: var(--chat-control); height: var(--chat-control); }
 .image-preview-tools :deep(svg) { display: block; width: 18px; height: 18px; }
-.image-work-content { max-width: none; }
-.image-generation { grid-column: 1 / -1; }
-.image-variants { min-width: 0; display: grid; gap: 8px; }
-.image-variant-list { display: flex; gap: 8px; min-width: 0; overflow-x: auto; overscroll-behavior-inline: contain; padding: 3px; }
-.image-variant { flex: 0 0 84px; padding: 0; border-radius: var(--md-shape-sm); overflow: hidden; }
+.image-work-content {
+  height: 100%;
+  max-width: none;
+  padding: clamp(8px, 1.5cqi, 20px);
+  gap: var(--chat-space);
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+.image-work-content .image-preview {
+  grid-row: 2;
+  align-self: stretch;
+  min-height: 0;
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
+}
+.image-work-content .image-reading { grid-row: 2; }
+.image-work-content :is(.image-prompt, .image-preview > .image-muted) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.image-work-content .image-result { width: 100%; height: 100%; max-height: none; }
+.image-work-content .image-generation { grid-template-columns: minmax(0, 1fr) auto; align-items: center; padding: var(--chat-space); gap: var(--chat-space); }
+.image-variants {
+  grid-row: 3;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--chat-space);
+  padding: var(--chat-space);
+  background: var(--md-surface-container-low);
+  border-radius: var(--md-shape-lg);
+}
+.image-variant-list { display: flex; gap: var(--chat-space); min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 3px; }
+.image-variant-item { position: relative; flex: 0 0 clamp(44px, calc(var(--vvh, 100dvh) / 6), 84px); min-width: 0; }
+.image-variant { display: block; width: 100%; padding: 0; border-radius: var(--md-shape-sm); overflow: hidden; }
 .image-variant img { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; }
-.image-variant[aria-pressed="true"] { outline: 2px solid var(--md-primary); outline-offset: 1px; }
+.image-variant:is([aria-pressed="true"], :focus-visible) { outline: 2px solid var(--md-primary); outline-offset: 1px; }
+#image-workspace .image-variant-options {
+  position: absolute;
+  inset-block-start: 3px;
+  inset-inline-end: 3px;
+  width: var(--chat-control);
+  height: var(--chat-control);
+}
+.image-variant-options :deep(svg) { display: block; }
+@media (hover: hover) and (pointer: fine) {
+  #image-workspace .image-variant-item:not(:hover):not(:focus-within) .image-variant-options:not([aria-expanded="true"]) { opacity: 0; }
+}
 @container (min-width: 760px) {
-  .image-work-content.has-variants { grid-template-columns: minmax(0, 1fr) clamp(96px, 14cqi, 152px); }
-  .image-variants { position: sticky; top: 0; }
-  .image-variant-list { flex-direction: column; max-height: 60dvh; overflow-y: auto; overscroll-behavior: contain; }
-  .image-variant { flex: none; }
+  .image-work-content:has(.image-variants) { grid-template-columns: minmax(0, 1fr) clamp(108px, 14cqi, 164px); }
+  .image-variants { grid-column: 2; grid-row: 2; align-self: stretch; }
+  .image-variant-list { flex-direction: column; }
+  .image-variant-item { flex: none; }
 }
 .image-status { display: grid; gap: 8px; }
 .image-panel-action { justify-self: start; }
@@ -663,10 +727,11 @@ onUnmounted(() => {
   width: min(calc(100% - 2 * var(--chat-space)), var(--read-col, 840px));
   margin: 0 auto calc(var(--chat-space) / 2 + env(safe-area-inset-bottom, 0px));
 }
+#image-workspace .image-composer :deep(textarea.v-field__input) { max-height: max(3em, calc(var(--vvh, 100dvh) / 4)); }
 @container (min-width: 760px) {
   .image-gallery-detail { grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); }
   .image-gallery-detail .image-history { grid-column: 1; grid-row: 1; }
   .image-gallery-detail .image-preview { grid-column: 2; grid-row: 1; }
-  .image-gallery-detail:has(.image-errors) :is(.image-history, .image-preview) { grid-row: 2; }
+  .image-gallery-detail:has(.image-top:not(:empty)) :is(.image-history, .image-preview) { grid-row: 2; }
 }
 </style>
