@@ -215,14 +215,17 @@ code, pre, kbd, samp { font-family: var(--app-font-mono, ui-monospace, SFMono-Re
 /* 工作区切换共用一个胶囊表面，保留 Vuetify 的键盘交互与选中指示器。 */
 .workspace-tabs { flex: none; margin-inline-start: auto; border-radius: var(--md-shape-full);
   background: var(--md-surface-container); box-shadow: var(--md-elev-1); overflow: hidden; }
-.workspace-controls .workspace-tabs .v-tab { min-width: var(--md-touch-target); padding-inline: var(--chat-space);
-  text-transform: none; font-size: var(--md-type-label-large); color: var(--md-on-surface-variant); }
+#app .workspace-controls .workspace-tabs .v-tab {
+  min-width: calc(var(--md-touch-target) + 1.5 * var(--chat-space));
+  padding-inline: var(--chat-space);
+}
+.workspace-controls .workspace-tabs .v-tab {
+  text-transform: none;
+  font-size: var(--md-type-label-large);
+  color: var(--md-on-surface-variant);
+}
 .workspace-controls .workspace-tabs .v-tab.v-tab--selected { color: var(--md-primary); }
 .workspace-controls .workspace-tabs .v-tab:focus-visible { outline: 2px solid var(--md-primary); outline-offset: -2px; }
-#chat-controls .workspace-tabs .v-tab {
-  min-width: calc(var(--md-touch-target) + var(--chat-space));
-  padding-inline: calc(var(--chat-space) * 0.75);
-}
 /* 工作区窗口：聊天与上下文共用一块，由 VTabsWindow 做左右滑动。 */
 .workspace-window { flex: 1 1 auto; min-height: 0; width: 100%; }
 /* VWindow 的 container/item 高度必须显式钉死，否则 #messages-vue 会被内容撑到 2000px。 */
@@ -241,7 +244,6 @@ code, pre, kbd, samp { font-family: var(--app-font-mono, ui-monospace, SFMono-Re
 /* 窄屏让模型名缩短，不缩触控区域或文字，也不增加第二行。 */
 @media (max-width: 700px) {
   .workspace-controls .model-caret { display: none; }
-  .workspace-controls .workspace-tabs .v-tab { padding-inline: calc(var(--chat-space) / 2); }
 }
 /* 更极端（如 320px 且放大字体）：模型图标让位给名字，完整名字仍在按钮 title。 */
 @media (max-width: 360px) {
