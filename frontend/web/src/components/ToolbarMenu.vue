@@ -2,10 +2,10 @@
 // 输入栏选择器共用浮层、触发器的无障碍关系和选中后的焦点归还。
 import { nextTick, useId, useTemplateRef, watch } from "vue";
 import { VBtn, VList, VMenu } from "vuetify/components";
-import { useChatMenu } from "../composables/useChatMenu.ts";
+import { useChatMenu, type ChatMenu } from "../composables/useChatMenu.ts";
 
 const props = withDefaults(defineProps<{
-  name: "agent" | "thinking" | "tools";
+  name: Exclude<ChatMenu, "model" | "context" | "image-model">;
   title: string;
   label?: string;
   pending?: boolean;
@@ -73,13 +73,14 @@ function onEscape(event: KeyboardEvent): void {
           variant="outlined"
           rounded="xl"
           size="small"
+          class="toolbar-option-btn"
           :class="buttonClass"
           :title="title"
           :aria-label="title"
           :loading="pending"
           :aria-disabled="pending || undefined"
         >
-          <span :class="labelClass">{{ label }}</span>
+          <span class="toolbar-option-label" :class="labelClass">{{ label }}</span>
           <span class="toolbar-chevron" aria-hidden="true"></span>
         </VBtn>
       </slot>

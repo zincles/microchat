@@ -3,6 +3,7 @@
 import { computed, ref } from "vue";
 import { VBtn, VSheet, VTextarea } from "vuetify/components";
 import { ICONS } from "../assets/icons.ts";
+import ComposerAction from "./ComposerAction.vue";
 import ThinkingMenu from "./ThinkingMenu.vue";
 import ToolsMenu from "./ToolsMenu.vue";
 import type { ThinkingOption } from "../utils/thinking.ts";
@@ -120,22 +121,15 @@ defineExpose({ submit, setRunning });
             <span v-html="ICONS.menu"></span>
           </VBtn>
           <slot name="status" />
-          <VBtn
+          <ComposerAction
             id="send-btn"
-            type="button"
-            icon
-            variant="flat"
-            rounded="circle"
+            :label="actionLabel"
+            :symbol="running ? 'stop' : continueMode ? 'down' : 'send'"
             :color="running ? 'error' : hasText || canContinue ? 'primary' : undefined"
-            class="composer-send-btn"
             :loading="stopping"
             :disabled="stopping || (!running && !hasText && !canContinue)"
-            :title="actionLabel"
-            :aria-label="actionLabel"
             @click="running ? stop() : submit()"
-          >
-            <span aria-hidden="true" v-html="running ? ICONS.stop : continueMode ? ICONS.down : ICONS.send"></span>
-          </VBtn>
+          />
         </div>
       </div>
     </VSheet>

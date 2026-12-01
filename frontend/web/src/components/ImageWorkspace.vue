@@ -1,11 +1,15 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, reactive, shallowRef, useTemplateRef, watch } from "vue";
 import {
-  VAlert, VBtn, VCombobox, VDialog, VList, VListItem, VMenu, VProgressLinear, VSelect, VSheet, VTab, VTabs, VTextarea,
+  VAlert, VBtn, VDialog, VListItem, VProgressLinear, VSelect, VSheet, VTab, VTabs, VTextField, VTextarea,
 } from "vuetify/components";
 import type { ImageFamily, ImageJob, ImageQuality, ImageResolution, ImageSize, ProviderView } from "../api/types.ts";
 import { useImageJobs } from "../composables/useImageJobs.ts";
+import ComposerAction from "./ComposerAction.vue";
+import ModelPicker from "./ModelPicker.vue";
+import ToolbarMenu from "./ToolbarMenu.vue";
 import type { ConfirmOptions } from "../types/app.ts";
+import { modelKey, modelLabel, parseModelKey, providerDisplayName, type ModelGroup } from "../utils/format.ts";
 import { apiBase, sharedApi } from "../utils/prefs.ts";
 
 const props = defineProps<{
@@ -70,31 +74,66 @@ const providerError = shallowRef("");
 const loadingProviders = shallowRef(false);
 const tab = shallowRef<"work" | "gallery">("work");
 const modelDialog = shallowRef(false);
+const manualModel = reactive({ provider: "", model: "", family: "gpt-image" as ImageFamily });
 const selectedId = shallowRef<string>();
 // undefined opens the latest result. null waits for a job submitted from the new draft.
 const workResultFloor = shallowRef<string | null>();
 const previewError = shallowRef(false);
 let providerRefresh = 0;
 
+function channelFamily(vendor?: string): ImageFamily | undefined {
+  if (vendor === "openai") return "gpt-image";
+  if (vendor === "xai") return "grok-image";
+}
+
+function imageFamilyOf(id: string): ImageFamily | undefined {
+  if (/[-.](?:chat|video)(?=[-.]|$)/i.test(id.split("/").at(-1) ?? "")) return;
+  if (imageModelPatterns["gpt-image"].test(id)) return "gpt-image";
+  if (imageModelPatterns["grok-image"].test(id)) return "grok-image";
+}
+
 const providerOptions = computed(() => providers.value.map((provider) => ({
-  title: provider.alias || provider.name || provider.id,
+  title: providerDisplayName(provider),
   value: provider.id,
 })));
 const selectedProvider = computed(() => providers.value.find((provider) => provider.id === draft.provider));
-const nativeFamily = computed(() => {
-  const vendor = selectedProvider.value?.vendor;
-  if (vendor === "openai") return "gpt-image";
-  if (vendor === "xai") return "grok-image";
-});
+const nativeFamily = computed(() => channelFamily(selectedProvider.value?.vendor));
 const compatibleProvider = computed(() => selectedProvider.value && (!nativeFamily.value || nativeFamily.value === draft.family));
-const familyLabel = computed(() => familyOptions.find((option) => option.value === draft.family)?.title);
-const modelOptions = computed(() => {
-  const pattern = imageModelPatterns[draft.family];
-  const discovered = (selectedProvider.value?.models ?? [])
-    .map((model) => model.upstream_id)
-    .filter((id) => pattern.test(id) && !/[-.](?:chat|video)(?=[-.]|$)/i.test(id.split("/").at(-1) ?? ""));
-  return [...new Set([...officialModels[draft.family], ...discovered])];
-});
+const manualProvider = computed(() => providers.value.find((provider) => provider.id === manualModel.provider));
+const selectedModel = computed(() => draft.provider && draft.model ? modelKey(draft.provider, draft.model) : "");
+const modelGroups = computed<ModelGroup[]>(() => providers.value.map((provider) => {
+  const family = channelFamily(provider.vendor);
+  const ids = new Map<string, ImageFamily>();
+  for (const option of familyOptions) {
+    if (!family || family === option.value) {
+      for (const id of officialModels[option.value]) ids.set(id, option.value);
+    }
+  }
+  const discovered = new Map((provider.models ?? []).map((model) => [model.upstream_id, model]));
+  for (const id of discovered.keys()) {
+    const detected = imageFamilyOf(id);
+    if (detected && (!family || family === detected)) ids.set(id, detected);
+  }
+  // 手动输入的网关别名也作为当前选项显示，保留它实际使用的请求格式。
+  if (provider.id === draft.provider && draft.model && compatibleProvider.value) ids.set(draft.model, draft.family);
+  return {
+    provider: provider.id,
+    items: Array.from(ids, ([id, imageFamily]) => {
+      const model = discovered.get(id);
+      const brand = model?.brand || (imageFamily === "gpt-image" ? "OpenAI" : "xAI");
+      return {
+        value: modelKey(provider.id, id),
+        label: modelLabel(model) || id,
+        upstream_id: id,
+        provider_name: provider.name || provider.id,
+        alias: provider.alias,
+        brand,
+        owner: brand,
+        icon: model?.icon || (imageFamily === "gpt-image" ? "gpt" : "grok"),
+      };
+    }),
+  };
+}));
 const qualityOptions = computed(() => draft.family === "grok-image" ? grokQualities : qualities);
 const sizeLabel = computed(() => sizes.find((option) => option.value === draft.size)?.title.split(" · ")[0]);
 const aspectRatioLabel = computed(() => draft.aspect_ratio === "auto" ? "自动" : draft.aspect_ratio);
@@ -133,13 +172,37 @@ const resultOptions = computed(() => {
 const canSubmit = computed(() => !busy.value && !running.value && !loadingProviders.value && !providerError.value
   && !!compatibleProvider.value && !!draft.model.trim() && !!draft.prompt.trim());
 
-function setFamily(family: ImageFamily) {
-  if (draft.family !== family) Object.assign(draft, defaultOptions, { family, model: "" });
+function selectModel(provider: string, model: string, family: ImageFamily) {
+  if (draft.family !== family) Object.assign(draft, defaultOptions);
+  Object.assign(draft, { provider, model, family });
 }
 
-function setProvider(provider: string | null) {
-  draft.provider = provider ?? "";
-  if (nativeFamily.value) setFamily(nativeFamily.value);
+function pickModel(key: string) {
+  const choice = parseModelKey(key);
+  if (!choice) return;
+  const channel = providers.value.find((provider) => provider.id === choice.provider);
+  const family = channelFamily(channel?.vendor) ?? imageFamilyOf(choice.model);
+  if (channel && family) selectModel(choice.provider, choice.model, family);
+}
+
+function openManualModel(close: () => void) {
+  const provider = selectedProvider.value ?? providers.value[0];
+  if (!provider) return;
+  Object.assign(manualModel, { provider: provider.id, model: draft.model, family: draft.family });
+  close();
+  modelDialog.value = true;
+}
+
+function saveManualModel() {
+  const model = manualModel.model.trim();
+  const provider = manualProvider.value;
+  if (!model || !provider) return;
+  selectModel(provider.id, model, channelFamily(provider.vendor) ?? manualModel.family);
+  modelDialog.value = false;
+}
+
+function focusModelTrigger() {
+  if (props.active) document.getElementById("image-model-btn")?.focus({ preventScroll: true });
 }
 
 async function refreshProviders() {
@@ -154,7 +217,6 @@ async function refreshProviders() {
     providers.value = configured.filter((provider) =>
       (provider.vendor === "openai" || provider.vendor === "xai" || provider.vendor === "custom") && provider.protocol !== "systemone",
     );
-    if (!draft.provider) setProvider(providers.value[0]?.id ?? null);
   } catch (error) {
     if (request === providerRefresh && address === apiBase()) {
       providerError.value = error instanceof Error ? error.message : String(error);
@@ -257,41 +319,27 @@ onUnmounted(() => {
 
 <template>
   <section id="image-workspace" class="image-workspace" aria-label="图片生成">
-    <header class="image-header">
+    <header class="workspace-controls image-header">
       <slot name="sidebar-toggle" />
-      <VDialog v-model="modelDialog" width="400" max-width="calc(100vw - 24px)" aria-labelledby="image-model-title">
-        <template #activator="{ props: activator }">
-          <VBtn v-bind="activator" variant="tonal" class="image-model-btn" :title="draft.model || '选择绘图模型'" :aria-label="draft.model ? `选择绘图模型，当前 ${draft.model}` : '选择绘图模型'">
-            <span class="image-model-label">{{ draft.model || '选择模型' }}</span>
-          </VBtn>
+      <ModelPicker :groups="modelGroups" :selected="selectedModel" :loading="loadingProviders && !providers.length"
+        placeholder="选择绘图模型" menu-name="image-model" trigger-id="image-model-btn" @select="pickModel">
+        <template v-if="providerOptions.length" #actions="{ close }">
+          <VBtn class="model-default-btn" type="button" variant="tonal" size="small" @click="openManualModel(close)">输入模型 ID</VBtn>
         </template>
-        <div class="image-panel image-model-dialog">
-          <h2 id="image-model-title" class="image-section-title">选择绘图模型</h2>
-          <VSelect :model-value="draft.provider" :items="providerOptions" :loading="loadingProviders" label="渠道" variant="outlined" hide-details @update:model-value="setProvider" />
-          <VSelect v-if="selectedProvider?.vendor === 'custom'" :model-value="draft.family" :items="familyOptions" label="图像模型系列" variant="outlined" hide-details @update:model-value="setFamily" />
-          <p v-else-if="compatibleProvider" class="image-muted">模型系列 · {{ familyLabel }}</p>
-          <VCombobox
-            :model-value="draft.model"
-            :items="modelOptions"
-            :return-object="false"
-            label="图像模型 ID"
-            hint="可选用建议模型，或输入网关的完整模型 ID"
-            persistent-hint
-            variant="outlined"
-            @update:model-value="draft.model = $event ?? ''"
-          />
-          <VAlert v-if="providerError" type="error" variant="tonal">
-            {{ providerError }}
-            <VBtn type="button" variant="text" @click="refreshProviders">重试</VBtn>
-          </VAlert>
-          <p v-else-if="!loadingProviders && !providerOptions.length" class="image-muted">请在设置中配置支持图像生成的 OpenAI、xAI 或自定义渠道。</p>
-          <p v-else-if="!loadingProviders && draft.provider && !selectedProvider" class="image-muted">原渠道 {{ draft.provider }} 不可用，请选择其他渠道。</p>
-          <p v-else-if="selectedProvider && !compatibleProvider" class="image-muted">当前渠道不支持 {{ familyLabel }}，请选择支持此系列的渠道。</p>
-          <VBtn type="button" variant="text" color="primary" class="image-model-done" @click="modelDialog = false">完成模型选择</VBtn>
-        </div>
+      </ModelPicker>
+      <VDialog v-model="modelDialog" width="400" max-width="calc(100vw - 24px)" aria-labelledby="image-model-title" @after-leave="focusModelTrigger">
+        <VSheet tag="form" class="image-panel image-model-dialog" @submit.prevent="saveManualModel">
+          <h2 id="image-model-title" class="image-section-title">输入绘图模型 ID</h2>
+          <VSelect v-model="manualModel.provider" :items="providerOptions" label="渠道" variant="outlined" hide-details />
+          <VSelect v-if="manualProvider?.vendor === 'custom'" v-model="manualModel.family" :items="familyOptions"
+            label="图像模型系列" variant="outlined" hide-details />
+          <VTextField v-model="manualModel.model" label="图像模型 ID" maxlength="256" variant="outlined" hide-details />
+          <VBtn type="submit" variant="text" color="primary" class="image-model-done"
+            :disabled="!manualProvider || !manualModel.model.trim()">使用模型</VBtn>
+        </VSheet>
       </VDialog>
 
-      <VTabs v-model="tab" class="workspace-tabs image-tabs" density="compact" aria-label="图片工作区">
+      <VTabs v-model="tab" class="workspace-tabs" height="var(--chat-nav-size)" color="primary" aria-label="图片工作区">
         <VTab id="image-work-tab" value="work" aria-controls="image-work-panel">工作</VTab>
         <VTab id="image-gallery-tab" value="gallery" aria-controls="image-gallery-panel">图库</VTab>
       </VTabs>
@@ -314,6 +362,12 @@ onUnmounted(() => {
         </div>
 
         <template v-if="tab === 'work'">
+          <VAlert v-if="providerError" type="error" variant="tonal">
+            {{ providerError }}
+            <VBtn type="button" variant="text" @click="refreshProviders">重试</VBtn>
+          </VAlert>
+          <p v-else-if="!loadingProviders && !providerOptions.length" class="image-muted">请在设置中配置支持图像生成的 OpenAI、xAI 或自定义渠道。</p>
+          <p v-else-if="!loadingProviders && draft.provider && !compatibleProvider" class="image-muted">原渠道 {{ draft.provider }} 不可用，请选择其他渠道。</p>
           <section v-if="running || submitting" class="image-panel">
             <div class="image-status" role="status">
               {{ cancelRequested ? '正在取消…' : running ? `正在生成 · ${running.model}` : '正在提交…' }}
@@ -383,43 +437,30 @@ onUnmounted(() => {
         @keydown="submitFromPrompt"
       />
       <div class="composer-toolbar">
-        <div class="composer-options image-parameters">
-          <VMenu v-if="draft.family === 'gpt-image'" location="top start">
-            <template #activator="{ props: activator }">
-              <VBtn v-bind="activator" type="button" variant="outlined">尺寸 · {{ sizeLabel }}</VBtn>
-            </template>
-            <VList class="image-option-list" density="compact" aria-label="图片尺寸">
-              <VListItem v-for="size in sizes" :key="size.value" :value="size.value" :title="size.title" :active="draft.size === size.value" @click="draft.size = size.value" />
-            </VList>
-          </VMenu>
+        <div class="composer-options">
+          <ToolbarMenu v-if="draft.family === 'gpt-image'" name="image-size" :title="`尺寸：${sizeLabel}`" :label="`尺寸 · ${sizeLabel}`" :width="208">
+            <VListItem v-for="size in sizes" :key="size.value" :title="size.title" role="option"
+              :active="draft.size === size.value" :aria-selected="draft.size === size.value" @click="draft.size = size.value" />
+          </ToolbarMenu>
           <template v-else>
-            <VMenu location="top start" max-height="min(360px, 60dvh)">
-              <template #activator="{ props: activator }">
-                <VBtn v-bind="activator" type="button" variant="outlined">宽高比 · {{ aspectRatioLabel }}</VBtn>
-              </template>
-              <VList class="image-option-list" density="compact" aria-label="图片宽高比">
-                <VListItem v-for="ratio in aspectRatios" :key="ratio.value" :value="ratio.value" :title="ratio.title" :active="draft.aspect_ratio === ratio.value" @click="draft.aspect_ratio = ratio.value" />
-              </VList>
-            </VMenu>
-            <VMenu location="top start">
-              <template #activator="{ props: activator }">
-                <VBtn v-bind="activator" type="button" variant="outlined">分辨率 · {{ draft.resolution.toUpperCase() }}</VBtn>
-              </template>
-              <VList class="image-option-list" density="compact" aria-label="图片分辨率">
-                <VListItem v-for="resolution in resolutions" :key="resolution.value" :value="resolution.value" :title="resolution.title" :active="draft.resolution === resolution.value" @click="draft.resolution = resolution.value" />
-              </VList>
-            </VMenu>
+            <ToolbarMenu name="image-ratio" :title="`宽高比：${aspectRatioLabel}`" :label="`宽高比 · ${aspectRatioLabel}`">
+              <VListItem v-for="ratio in aspectRatios" :key="ratio.value" :title="ratio.title" role="option"
+                :active="draft.aspect_ratio === ratio.value" :aria-selected="draft.aspect_ratio === ratio.value" @click="draft.aspect_ratio = ratio.value" />
+            </ToolbarMenu>
+            <ToolbarMenu name="image-resolution" :title="`分辨率：${draft.resolution.toUpperCase()}`" :label="`分辨率 · ${draft.resolution.toUpperCase()}`">
+              <VListItem v-for="resolution in resolutions" :key="resolution.value" :title="resolution.title" role="option"
+                :active="draft.resolution === resolution.value" :aria-selected="draft.resolution === resolution.value" @click="draft.resolution = resolution.value" />
+            </ToolbarMenu>
           </template>
-          <VMenu location="top start">
-            <template #activator="{ props: activator }">
-              <VBtn v-bind="activator" type="button" variant="outlined">质量 · {{ qualityLabel }}</VBtn>
-            </template>
-            <VList class="image-option-list" density="compact" aria-label="图片质量">
-              <VListItem v-for="quality in qualityOptions" :key="quality.value" :value="quality.value" :title="quality.title" :active="draft.quality === quality.value" @click="draft.quality = quality.value" />
-            </VList>
-          </VMenu>
+          <ToolbarMenu name="image-quality" :title="`质量：${qualityLabel}`" :label="`质量 · ${qualityLabel}`">
+            <VListItem v-for="quality in qualityOptions" :key="quality.value" :title="quality.title" role="option"
+              :active="draft.quality === quality.value" :aria-selected="draft.quality === quality.value" @click="draft.quality = quality.value" />
+          </ToolbarMenu>
         </div>
-        <VBtn type="submit" class="image-send" variant="flat" color="primary" aria-keyshortcuts="Control+Enter Meta+Enter" :loading="submitting" :disabled="!canSubmit">生成图片</VBtn>
+        <div class="composer-top-actions">
+          <ComposerAction type="submit" label="生成图片" :color="canSubmit ? 'primary' : undefined"
+            aria-keyshortcuts="Control+Enter Meta+Enter" :loading="submitting" :disabled="!canSubmit" />
+        </div>
       </div>
     </VSheet>
   </section>
@@ -438,19 +479,11 @@ onUnmounted(() => {
   color: var(--md-on-surface);
 }
 .image-header {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 56px;
-  padding-inline: clamp(8px, 2cqi, 24px);
-  background: var(--md-surface);
-  border-bottom: 1px solid var(--md-outline-variant);
+  --chat-controls-h: calc(var(--chat-nav-size) + var(--chat-space) / 2);
+  position: relative;
+  z-index: 6;
+  transform: translateY(0);
 }
-#image-workspace .image-model-btn { flex: 0 1 auto; min-width: 0; max-width: 100%; letter-spacing: normal; }
-.image-model-btn :deep(.v-btn__content) { min-width: 0; }
-.image-model-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-#image-workspace .image-tabs :deep(.v-tab) { min-width: var(--md-touch-target); padding-inline: 12px; letter-spacing: normal; }
-.image-tabs :deep(.v-tab--selected) { color: var(--md-primary); }
 .image-model-dialog { max-height: calc(100dvh - 24px); overflow: auto; padding: 20px; }
 .image-model-dialog :deep(.v-input) { min-width: 0; }
 .image-model-done { justify-self: end; min-height: var(--md-touch-target); }
@@ -524,27 +557,10 @@ onUnmounted(() => {
   width: min(calc(100% - 2 * var(--chat-space)), var(--read-col, 840px));
   margin: 0 auto calc(var(--chat-space) / 2 + env(safe-area-inset-bottom, 0px));
 }
-#image-workspace .image-composer .v-btn { min-height: var(--md-touch-target); }
-#image-workspace .image-parameters .v-btn {
-  min-width: 0;
-  max-width: 100%;
-  padding-inline: var(--chat-space);
-  border-color: var(--md-outline-variant);
-  color: var(--md-on-surface-variant);
-  letter-spacing: normal;
-}
-#image-workspace .image-parameters .v-btn[aria-expanded="true"] { border-color: var(--md-primary); color: var(--md-primary); }
-#image-workspace .image-parameters :deep(.v-btn__content) { white-space: normal; }
-.image-option-list :deep(.v-list-item) { min-height: var(--md-touch-target); }
-#image-workspace .image-send { flex: none; padding-inline: calc(1.5 * var(--chat-space)); }
 @container (min-width: 760px) {
   .image-gallery-detail { grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); }
   .image-gallery-detail .image-history { grid-column: 1; grid-row: 1; }
   .image-gallery-detail .image-preview { grid-column: 2; grid-row: 1; }
   .image-gallery-detail:has(.image-errors) :is(.image-history, .image-preview) { grid-row: 2; }
-}
-@container (max-width: 400px) {
-  .image-header { gap: 4px; }
-  #image-workspace .image-model-btn, #image-workspace .image-tabs :deep(.v-tab) { padding-inline: 8px; }
 }
 </style>

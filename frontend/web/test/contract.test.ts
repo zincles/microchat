@@ -1774,7 +1774,7 @@ test("Miuix：输入控件填充、字段 focus ring 与选择列表使用原生
   assert.match(css, /\.v-list-item--active[\s\S]{0,160}primary-container/, "菜单选中项未使用 Miuix 主色容器");
   assert.match(css, /\.v-list:is\([^)]*miuix[^)]*\) \.v-list-item\s*\{[^}]*var\(--v-miuix-option-radius\)/,
     "Miuix 菜单项未采用独立圆角");
-  assert.match(css, /#chat-controls \.model-search[\s\S]{0,400}var\(--v-theme-miuix-field-surface\)/,
+  assert.match(css, /\.model-anchor \.model-search[\s\S]{0,400}var\(--v-theme-miuix-field-surface\)/,
     "模型搜索框未切换为 Miuix 填充输入样式");
   assert.match(css, /#app \.session-search-dialog:is\([^)]*miuix[^)]*\) \.session-search-field input[\s\S]{0,180}var\(--v-theme-miuix-field-surface\)/,
     "会话搜索框未应用 Miuix 填充输入样式");
@@ -2136,10 +2136,10 @@ test("模型面板：按钮上那行字（列表里有 → 显示名；没有 �
 
 test("窄屏模型名超长则省略，不拆成两行", () => {
   const css = readFileSync(join(SRC, "assets", "main.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
-  const top = readFileSync(join(SRC, "components", "ChatControls.vue"), "utf8");
+  const picker = readFileSync(join(SRC, "components", "ModelPicker.vue"), "utf8");
   assert.match(css, /\.model-btn-label \{[^}]*white-space:\s*nowrap/, "模型名没有保持单行");
   assert.ok(!/\.model-btn-label[^}]*white-space:\s*normal/.test(css), "窄屏又允许模型名换行（顶栏会被撑高）");
-  assert.match(top, /:title="curModelLabel \?/, "模型名被省略时按钮没有完整名字的提示");
+  assert.match(picker, /:title="triggerTitle"/, "模型名被省略时按钮没有完整名字的提示");
 });
 
 
@@ -3782,7 +3782,9 @@ test("输入区：Vuetify 4 MD3 接管 input/send/think", () => {
   // 组件：Vuetify 自己的输入/按钮/菜单，不再手写 .composer-box / #send-btn 外形
   assert.match(composer, /<VTextarea[\s\S]*variant="plain"/, "输入框不是 Vuetify plain 输入");
   assert.match(composer, /class="composer-shell"/, "输入框没有低对比浮卡外壳");
-  assert.match(composer, /<VBtn[\s\S]*id="send-btn"/, "发送键不是 Vuetify VBtn");
+  const action = readFileSync(join(SRC, "components", "ComposerAction.vue"), "utf8");
+  assert.match(composer, /<ComposerAction\s+id="send-btn"/, "发送键没有使用可共用的输入卡按钮");
+  assert.match(action, /<VBtn\b/, "输入卡按钮没有使用 Vuetify VBtn");
   const menu = readFileSync(join(SRC, "components/ToolbarMenu.vue"), "utf8");
   assert.match(menu, /<VList/, "思考选项不是 Vuetify VList");
   assert.match(menu, /<VBtn/, "思考入口不是 Vuetify VBtn");

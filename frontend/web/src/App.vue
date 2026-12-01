@@ -170,7 +170,7 @@ const imageDraft = shallowRef(0);
 const mainWorkspaceVisible = computed(() => !settingsOpen.value && !accountOpen.value);
 const chatVisible = computed(() => mainWorkspaceVisible.value && sidebarMode.value !== "image");
 const imageVisible = computed(() => mainWorkspaceVisible.value && sidebarMode.value === "image");
-watch(sidebarMode, () => { activeChatMenu.value = null; });
+watch([sidebarMode, accountOpen], () => { activeChatMenu.value = null; });
 
 function selectSidebarMode(mode: typeof sidebarMode.value): void {
   const wasImage = sidebarMode.value === "image";

@@ -1,6 +1,7 @@
 import { computed, inject, onScopeDispose, provide, shallowRef, type InjectionKey, type ShallowRef } from "vue";
 
-export type ChatMenu = "model" | "context" | "agent" | "thinking" | "tools";
+export type ChatMenu = "model" | "context" | "agent" | "thinking" | "tools"
+  | "image-model" | "image-size" | "image-ratio" | "image-resolution" | "image-quality";
 const activeKey: InjectionKey<ShallowRef<ChatMenu | null>> = Symbol("chat-menu");
 
 /** 每个聊天界面只有一个打开的选择器；不影响设置页或对话框自己的浮层。 */

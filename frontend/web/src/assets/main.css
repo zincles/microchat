@@ -215,10 +215,10 @@ code, pre, kbd, samp { font-family: var(--app-font-mono, ui-monospace, SFMono-Re
 /* 工作区切换共用一个胶囊表面，保留 Vuetify 的键盘交互与选中指示器。 */
 .workspace-tabs { flex: none; margin-inline-start: auto; border-radius: var(--md-shape-full);
   background: var(--md-surface-container); box-shadow: var(--md-elev-1); overflow: hidden; }
-#chat-controls .workspace-tabs .v-tab { min-width: var(--md-touch-target); padding-inline: var(--chat-space);
+.workspace-controls .workspace-tabs .v-tab { min-width: var(--md-touch-target); padding-inline: var(--chat-space);
   text-transform: none; font-size: var(--md-type-label-large); color: var(--md-on-surface-variant); }
-#chat-controls .workspace-tabs .v-tab.v-tab--selected { color: var(--md-primary); }
-#chat-controls .workspace-tabs .v-tab:focus-visible { outline: 2px solid var(--md-primary); outline-offset: -2px; }
+.workspace-controls .workspace-tabs .v-tab.v-tab--selected { color: var(--md-primary); }
+.workspace-controls .workspace-tabs .v-tab:focus-visible { outline: 2px solid var(--md-primary); outline-offset: -2px; }
 /* 工作区窗口：聊天与上下文共用一块，由 VTabsWindow 做左右滑动。 */
 .workspace-window { flex: 1 1 auto; min-height: 0; width: 100%; }
 /* VWindow 的 container/item 高度必须显式钉死，否则 #messages-vue 会被内容撑到 2000px。 */
@@ -236,12 +236,12 @@ code, pre, kbd, samp { font-family: var(--app-font-mono, ui-monospace, SFMono-Re
 }
 /* 窄屏让模型名缩短，不缩触控区域或文字，也不增加第二行。 */
 @media (max-width: 700px) {
-  #chat-controls .model-caret { display: none; }
-  #chat-controls .workspace-tabs .v-tab { padding-inline: calc(var(--chat-space) / 2); }
+  .workspace-controls .model-caret { display: none; }
+  .workspace-controls .workspace-tabs .v-tab { padding-inline: calc(var(--chat-space) / 2); }
 }
 /* 更极端（如 320px 且放大字体）：模型图标让位给名字，完整名字仍在按钮 title。 */
 @media (max-width: 360px) {
-  #chat-controls .model-btn .model-icon { display: none; }
+  .workspace-controls .model-btn .model-icon { display: none; }
 }
 /* 上下文工作区（2026-10-29）：占满消息列那块地方（顶栏是悬浮层，所以顶部要自己留出高度）。
  * **没有输入行** —— 这不是说话的地方，切回来才说。 */
@@ -544,8 +544,8 @@ code, pre, kbd, samp { font-family: var(--app-font-mono, ui-monospace, SFMono-Re
   flex: 1 1 auto; display: flex; flex-direction: column; min-width: 0; min-height: 0; width: 100%; position: relative; overflow: hidden;
 }
 /* 透明定位容器不吃点击：只有左侧按钮、模型浮板和右侧切换各自可交互。 */
-#chat-controls { position: absolute; inset: 0 0 auto; z-index: 6; display: flex; align-items: center;
-  padding: calc(var(--chat-space) / 2) calc(2 * var(--chat-space)) 0; gap: var(--chat-space); pointer-events: none; }
+.workspace-controls { display: flex; align-items: center; padding: calc(var(--chat-space) / 2) calc(2 * var(--chat-space)) 0; gap: var(--chat-space); }
+#chat-controls { position: absolute; inset: 0 0 auto; z-index: 6; pointer-events: none; }
 #chat-controls :is(#sidebar-open, .model-btn, .model-menu, .workspace-tabs) { pointer-events: auto; }
 /* 滚动口占满工作区；阅读列和输入卡同宽，不再保留已不存在的头像占位。 */
 #messages-vue { flex: 1; overflow-y: auto; overscroll-behavior: contain; min-height: 0; }
@@ -613,7 +613,7 @@ code, pre, kbd, samp { font-family: var(--app-font-mono, ui-monospace, SFMono-Re
   #scrim-left { display: block; position: fixed; inset: 0; z-index: 15; background: rgb(0 0 0 / 45%); opacity: 0; pointer-events: none; transition: opacity var(--md-dur-200) var(--md-ease-standard); }
   #sessions-bar:not(.collapsed) ~ #scrim-left { opacity: 1; pointer-events: auto; }
   #chat-col { --chat-inset: calc(2 * var(--chat-space)); }
-  #chat-controls { padding-inline: var(--chat-space); gap: calc(var(--chat-space) / 2); }
+  .workspace-controls { padding-inline: var(--chat-space); gap: calc(var(--chat-space) / 2); }
   /* Vuetify VTab 默认 min-width 90 ⇒ 四个 tab 在 390px 下会溢出、show-arrows 吃掉 104px。
    * 窄屏压到内容宽度；再窄也还是 Vuetify 的 slide group 横滚。 */
   #app .settings-tabs .v-tab, #app .agent-tabs .v-tab { min-width: 0; padding-inline: 0.6em; }
@@ -1039,21 +1039,21 @@ code, pre, kbd, samp { font-family: var(--app-font-mono, ui-monospace, SFMono-Re
 .composer-top-actions { display: flex; flex: none; align-items: center; gap: calc(var(--chat-space) / 2); }
 /* 文字区占满上层，动作区始终保留自己的列。 */
 .composer-input { flex: 1 1 auto; width: 100%; min-width: 0; }
-#composer .composer-toolbar :is(.composer-send-btn, .composer-menu-btn) { width: var(--chat-control); height: var(--chat-control); }
-#composer .composer-send-btn:disabled { opacity: 1; background: var(--md-surface-container-high); color: var(--md-on-surface-variant); }
-#composer .composer-send-btn svg { width: 20px; height: 20px; }
+#app .composer-toolbar :is(.composer-send-btn, .composer-menu-btn) { width: var(--chat-control); height: var(--chat-control); }
+#app .composer-send-btn:disabled { opacity: 1; background: var(--md-surface-container-high); color: var(--md-on-surface-variant); }
+.composer-send-btn svg { width: 20px; height: 20px; }
 /* 发送图标按 SVG 的几何中心对齐；VBtn 的 content 默认被 inline 基线撑高，箭头会偏上一截。 */
 .composer-top-actions .v-btn__content, .composer-top-actions .v-btn__content > span { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; line-height: 0; }
 .composer-toolbar .agent-btn { width: var(--chat-control); height: var(--chat-control); min-width: var(--chat-control); min-height: var(--chat-control); font-size: 0.82em; outline: 1px solid var(--md-outline-variant); }
-#composer .composer-toolbar :is(.thinking-btn, .tools-btn) {
+#app .composer-toolbar .toolbar-option-btn {
   min-width: var(--chat-action); max-width: 100%; min-height: var(--chat-control); height: auto;
   padding: calc(var(--chat-space) / 4) calc(0.75 * var(--chat-space)); font-size: var(--md-type-label-medium); line-height: 1.35; text-transform: none;
   border-color: color-mix(in srgb, var(--md-outline) 55%, transparent); color: var(--md-on-surface-variant);
 }
-#composer .composer-toolbar :is(.thinking-btn, .tools-btn)[aria-expanded="true"] { border-color: color-mix(in srgb, var(--md-primary) 70%, transparent); color: var(--md-primary); }
-#composer .composer-toolbar button:focus-visible { outline: 2px solid var(--md-primary); outline-offset: 2px; }
+#app .composer-toolbar .toolbar-option-btn[aria-expanded="true"] { border-color: color-mix(in srgb, var(--md-primary) 70%, transparent); color: var(--md-primary); }
+#app .composer-toolbar button:focus-visible { outline: 2px solid var(--md-primary); outline-offset: 2px; }
 .composer-options .v-btn__content { min-width: 0; }
-.thinking-label, .tools-label { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+.toolbar-option-label { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 .tools-label { font-variant-numeric: tabular-nums; }
 /* 自绘勾选框：Vuetify 默认 checkbox 图标走 MDI 字体，本项目没装 —— 会画成空白。 */
 .tool-check { width: 1.15em; height: 1.15em; flex: none; margin-inline-end: 0.45em;
@@ -1535,9 +1535,9 @@ button.danger:hover { background: color-mix(in srgb, var(--md-error) 8%, transpa
 
 /* 模型搜索栏：全局 input 基线（`input:not(…):not(…)`，特异性 0,4）会压掉类选择器 ——
  * 带定位容器 ID 才能覆盖全局输入规则。 */
-#chat-controls .model-search { border: none; border-bottom: none; border-radius: var(--md-shape-full);
+#app .model-anchor .model-search { border: none; border-bottom: none; border-radius: var(--md-shape-full);
   background: var(--md-surface-container-high); padding: 0 1em; }
-#chat-controls .model-search:focus { background: var(--md-surface-container-highest);
+#app .model-anchor .model-search:focus { background: var(--md-surface-container-highest);
   border-bottom-color: transparent; box-shadow: inset 0 0 0 2px var(--md-primary); }
 
 /* 思考折叠的 summary / 展开箭头（MD3 可展开列表）。 */
@@ -2637,15 +2637,15 @@ body.theme-changing *::after {
 .v-theme--miuix-light .v-btn[aria-haspopup="menu"],
 .v-theme--miuix-dark .v-btn[aria-haspopup="menu"] { border-radius: var(--v-miuix-control-radius); }
 
-.v-theme--miuix-light #chat-controls .model-search,
-.v-theme--miuix-dark #chat-controls .model-search,
+#app .v-theme--miuix-light .model-anchor .model-search,
+#app .v-theme--miuix-dark .model-anchor .model-search,
 #app .session-search-dialog:is(.v-theme--miuix-light, .v-theme--miuix-dark) .session-search-field input {
   border: 0;
   border-radius: var(--v-miuix-control-radius);
   background: rgb(var(--v-theme-miuix-field-surface));
 }
-.v-theme--miuix-light #chat-controls .model-search:focus,
-.v-theme--miuix-dark #chat-controls .model-search:focus,
+#app .v-theme--miuix-light .model-anchor .model-search:focus,
+#app .v-theme--miuix-dark .model-anchor .model-search:focus,
 #app .session-search-dialog:is(.v-theme--miuix-light, .v-theme--miuix-dark) .session-search-field input:focus {
   box-shadow: inset 0 0 0 var(--v-miuix-focus-width) rgb(var(--v-theme-primary));
 }
