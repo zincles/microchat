@@ -3238,7 +3238,7 @@ test("输入框：Vuetify MD3 输入栏 + 发送键", () => {
   assert.match(composer, /<VTextarea[\s\S]*variant="plain"/, "输入框仍然用 Vuetify 的高亮 filled 形态");
   assert.ok(!/solo-filled/.test(composer), "输入框还在用 solo-filled");
   assert.match(composer, /color="surface-container-low"/, "输入栏没用低对比容器色");
-  assert.match(composer, /<style scoped>/, "输入栏表面样式没有收在组件内");
+  assert.match(composer, /<style scoped src="[^"\n]+composer-shell\.css">/, "输入栏没有使用共享的局部表面样式");
   assert.match(composer, /class="composer-top-actions"/, "发送键没有放进输入面板控件行");
   assert.match(composer, /id="send-btn"/, "没有发送键");
   assert.ok(!composer.includes('id="expand-btn"'), "全屏键还留着");

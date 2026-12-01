@@ -1030,7 +1030,6 @@ code, pre, kbd, samp { font-family: var(--app-font-mono, ui-monospace, SFMono-Re
   .msg-foot ul { text-align: start; }
 }
 #composer {
-  --composer-inset: calc(1.5 * var(--chat-space));
   position: absolute; bottom: 0; left: 50%; width: var(--chat-column);
   display: flex; flex-direction: column; align-items: stretch; z-index: 5;
   padding: 0 0 calc(var(--chat-space) / 2 + env(safe-area-inset-bottom, 0px)); }

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, reactive, shallowRef, useTemplateRef, watch } from "vue";
 import {
-  VAlert, VBtn, VCombobox, VDialog, VList, VListItem, VMenu, VProgressLinear, VSelect, VTab, VTabs, VTextarea,
+  VAlert, VBtn, VCombobox, VDialog, VList, VListItem, VMenu, VProgressLinear, VSelect, VSheet, VTab, VTabs, VTextarea,
 } from "vuetify/components";
 import type { ImageFamily, ImageJob, ImageQuality, ImageResolution, ImageSize, ProviderView } from "../api/types.ts";
 import { useImageJobs } from "../composables/useImageJobs.ts";
@@ -367,48 +367,65 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <form v-if="tab === 'work'" class="image-composer" @submit.prevent="generate">
-      <VTextarea ref="prompt-field" v-model="draft.prompt" label="提示词" variant="outlined" rows="2" auto-grow max-rows="5" hide-details @keydown="submitFromPrompt" />
-      <div class="image-actions image-composer-actions">
-        <VMenu v-if="draft.family === 'gpt-image'" location="top start">
-          <template #activator="{ props: activator }">
-            <VBtn v-bind="activator" type="button" variant="tonal">尺寸 · {{ sizeLabel }}</VBtn>
-          </template>
-          <VList class="image-option-list" density="compact" aria-label="图片尺寸">
-            <VListItem v-for="size in sizes" :key="size.value" :value="size.value" :title="size.title" :active="draft.size === size.value" @click="draft.size = size.value" />
-          </VList>
-        </VMenu>
-        <template v-else>
-          <VMenu location="top start" max-height="min(360px, 60dvh)">
+    <VSheet v-if="tab === 'work'" tag="form" class="composer-shell image-composer" color="surface-container-low" @submit.prevent="generate">
+      <VTextarea
+        ref="prompt-field"
+        v-model="draft.prompt"
+        class="composer-input"
+        variant="plain"
+        density="compact"
+        aria-label="提示词"
+        placeholder="描述你想生成的图片…"
+        :rows="1"
+        :max-rows="6"
+        auto-grow
+        hide-details
+        @keydown="submitFromPrompt"
+      />
+      <div class="composer-toolbar">
+        <div class="composer-options image-parameters">
+          <VMenu v-if="draft.family === 'gpt-image'" location="top start">
             <template #activator="{ props: activator }">
-              <VBtn v-bind="activator" type="button" variant="tonal">宽高比 · {{ aspectRatioLabel }}</VBtn>
+              <VBtn v-bind="activator" type="button" variant="outlined">尺寸 · {{ sizeLabel }}</VBtn>
             </template>
-            <VList class="image-option-list" density="compact" aria-label="图片宽高比">
-              <VListItem v-for="ratio in aspectRatios" :key="ratio.value" :value="ratio.value" :title="ratio.title" :active="draft.aspect_ratio === ratio.value" @click="draft.aspect_ratio = ratio.value" />
+            <VList class="image-option-list" density="compact" aria-label="图片尺寸">
+              <VListItem v-for="size in sizes" :key="size.value" :value="size.value" :title="size.title" :active="draft.size === size.value" @click="draft.size = size.value" />
             </VList>
           </VMenu>
+          <template v-else>
+            <VMenu location="top start" max-height="min(360px, 60dvh)">
+              <template #activator="{ props: activator }">
+                <VBtn v-bind="activator" type="button" variant="outlined">宽高比 · {{ aspectRatioLabel }}</VBtn>
+              </template>
+              <VList class="image-option-list" density="compact" aria-label="图片宽高比">
+                <VListItem v-for="ratio in aspectRatios" :key="ratio.value" :value="ratio.value" :title="ratio.title" :active="draft.aspect_ratio === ratio.value" @click="draft.aspect_ratio = ratio.value" />
+              </VList>
+            </VMenu>
+            <VMenu location="top start">
+              <template #activator="{ props: activator }">
+                <VBtn v-bind="activator" type="button" variant="outlined">分辨率 · {{ draft.resolution.toUpperCase() }}</VBtn>
+              </template>
+              <VList class="image-option-list" density="compact" aria-label="图片分辨率">
+                <VListItem v-for="resolution in resolutions" :key="resolution.value" :value="resolution.value" :title="resolution.title" :active="draft.resolution === resolution.value" @click="draft.resolution = resolution.value" />
+              </VList>
+            </VMenu>
+          </template>
           <VMenu location="top start">
             <template #activator="{ props: activator }">
-              <VBtn v-bind="activator" type="button" variant="tonal">分辨率 · {{ draft.resolution.toUpperCase() }}</VBtn>
+              <VBtn v-bind="activator" type="button" variant="outlined">质量 · {{ qualityLabel }}</VBtn>
             </template>
-            <VList class="image-option-list" density="compact" aria-label="图片分辨率">
-              <VListItem v-for="resolution in resolutions" :key="resolution.value" :value="resolution.value" :title="resolution.title" :active="draft.resolution === resolution.value" @click="draft.resolution = resolution.value" />
+            <VList class="image-option-list" density="compact" aria-label="图片质量">
+              <VListItem v-for="quality in qualityOptions" :key="quality.value" :value="quality.value" :title="quality.title" :active="draft.quality === quality.value" @click="draft.quality = quality.value" />
             </VList>
           </VMenu>
-        </template>
-        <VMenu location="top start">
-          <template #activator="{ props: activator }">
-            <VBtn v-bind="activator" type="button" variant="tonal">质量 · {{ qualityLabel }}</VBtn>
-          </template>
-          <VList class="image-option-list" density="compact" aria-label="图片质量">
-            <VListItem v-for="quality in qualityOptions" :key="quality.value" :value="quality.value" :title="quality.title" :active="draft.quality === quality.value" @click="draft.quality = quality.value" />
-          </VList>
-        </VMenu>
+        </div>
         <VBtn type="submit" class="image-send" variant="flat" color="primary" aria-keyshortcuts="Control+Enter Meta+Enter" :loading="submitting" :disabled="!canSubmit">生成图片</VBtn>
       </div>
-    </form>
+    </VSheet>
   </section>
 </template>
+
+<style scoped src="../assets/composer-shell.css"></style>
 
 <style scoped>
 .image-workspace {
@@ -503,18 +520,23 @@ onUnmounted(() => {
   background: var(--md-surface-container);
 }
 .image-entry-prompt, .image-entry-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.image-composer {
-  display: grid;
-  gap: 8px;
-  width: min(100%, 840px);
-  min-width: 0;
-  margin-inline: auto;
-  padding: 8px clamp(12px, 3cqi, 32px) max(12px, env(safe-area-inset-bottom));
-  background: var(--md-surface);
+.image-composer.composer-shell {
+  width: min(calc(100% - 2 * var(--chat-space)), var(--read-col, 840px));
+  margin: 0 auto calc(var(--chat-space) / 2 + env(safe-area-inset-bottom, 0px));
 }
-#image-workspace .image-composer-actions > .v-btn { min-height: var(--md-touch-target); }
+#image-workspace .image-composer .v-btn { min-height: var(--md-touch-target); }
+#image-workspace .image-parameters .v-btn {
+  min-width: 0;
+  max-width: 100%;
+  padding-inline: var(--chat-space);
+  border-color: var(--md-outline-variant);
+  color: var(--md-on-surface-variant);
+  letter-spacing: normal;
+}
+#image-workspace .image-parameters .v-btn[aria-expanded="true"] { border-color: var(--md-primary); color: var(--md-primary); }
+#image-workspace .image-parameters :deep(.v-btn__content) { white-space: normal; }
 .image-option-list :deep(.v-list-item) { min-height: var(--md-touch-target); }
-#image-workspace .image-send { margin-inline-start: auto; }
+#image-workspace .image-send { flex: none; padding-inline: calc(1.5 * var(--chat-space)); }
 @container (min-width: 760px) {
   .image-gallery-detail { grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); }
   .image-gallery-detail .image-history { grid-column: 1; grid-row: 1; }
@@ -524,7 +546,5 @@ onUnmounted(() => {
 @container (max-width: 400px) {
   .image-header { gap: 4px; }
   #image-workspace .image-model-btn, #image-workspace .image-tabs :deep(.v-tab) { padding-inline: 8px; }
-  .image-composer-actions { gap: 6px; }
-  #image-workspace .image-composer-actions > .v-btn { padding-inline: 10px; letter-spacing: normal; }
 }
 </style>
