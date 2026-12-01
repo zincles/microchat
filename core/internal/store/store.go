@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -15,8 +16,9 @@ import (
 )
 
 type Store struct {
-	db *sql.DB
-	mu sync.Mutex
+	db       *sql.DB
+	mu       sync.Mutex
+	imageDir string
 }
 
 // Open 打开（必要时创建）数据库并跑完迁移。
@@ -39,9 +41,14 @@ func Open(path string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	st := &Store{db: db}
+	st := &Store{db: db, imageDir: filepath.Join(filepath.Dir(path), "images")}
 	if err := st.migrate(); err != nil {
+		_ = db.Close()
 		return nil, err
+	}
+	if err := st.recoverImageFiles(); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("恢复图库文件: %w", err)
 	}
 	return st, nil
 }
@@ -62,6 +69,12 @@ func (s *Store) migrate() error {
 		tx, err := s.db.Begin()
 		if err != nil {
 			return err
+		}
+		if i+1 == imageFileMigrationVersion {
+			if err := s.exportGeneratedImages(tx); err != nil {
+				_ = tx.Rollback()
+				return fmt.Errorf("迁移图库文件: %w", err)
+			}
 		}
 		if _, err := tx.Exec(all[i]); err != nil {
 			_ = tx.Rollback()

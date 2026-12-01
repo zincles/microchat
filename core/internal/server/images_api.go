@@ -4,8 +4,8 @@ import (
 	"errors"
 	"mime"
 	"net/http"
-	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -123,7 +123,7 @@ func imageOptionsProblem(opts *model.ImageOptions) string {
 
 func (s *Server) getImageFile(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("image_id")
-	contentType, data, err := s.store.GeneratedImageFile(r.Context(), id)
+	contentType, file, err := s.store.GeneratedImageFile(r.Context(), id)
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "not_found", "图片不存在")
 		return
@@ -132,15 +132,15 @@ func (s *Server) getImageFile(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
+	defer file.Close()
 	w.Header().Set("Content-Type", contentType)
-	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "private, no-store")
 	if r.URL.Query().Get("download") == "1" {
 		ext := strings.TrimPrefix(contentType, "image/")
 		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": id + "." + ext}))
 	}
-	_, _ = w.Write(data)
+	http.ServeContent(w, r, id, time.Time{}, file)
 }
 
 func (s *Server) deleteImage(w http.ResponseWriter, r *http.Request) {

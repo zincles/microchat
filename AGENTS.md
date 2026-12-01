@@ -63,7 +63,7 @@ reminder/                  ← 专题参考（`tool-calls.md` 工具调用 / `je
 | `abilities` | 能力身份（枚举） | 产出不进历史/树/变量；失败不阻塞一轮；**缺条目 = 默认全开** |
 | `template` | ST 控制宏求值 | `setvar/getvar`、`trim`、`//` 注释、`lastUserMessage` 按文本顺序执行；变量由调用方作用域持有；未知宏保留；**不递归** |
 | `chat` | 一轮生成怎么跑 | 拿到整段才 INSERT；出站装配前按 Agent 的 `preset_id` 现读原始预设（解析成 prompt entries；不复制） |
-| `imagegen` | 独立生图任务 | 一次生成一张图，同一时刻一个任务。上游返回成功后，将图片及其参数一次写入 SQLite。 |
+| `imagegen` | 独立生图任务 | 一次生成一张图，同一时刻一个任务。原图保存在数据目录的 `images/`，SQLite 保存图库参数与索引。 |
 | `turn` | 这一轮的流细节 | 增量用于实时显示，游标读不消费。压缩进度在 `Registry.compactions` 按会话单独登记，对外读取快照。 |
 | `task` | 作业的身份 + 生死（= 一次上游请求的全程） | `defer` 兜底（**Go 没有 Drop**）；绝不留下僵尸条目；TaskID 是 UUIDv7、不进库；**按停只是「请求停止」**（真停不停由任务自己决定 —— 见「取消 = 没做过」）|
 | `reroll` | 重摇的**候选列表**（进程内、会话级） | 候选**只在内存里**（不建表、不写库、Copy 不带走）；两个平行家族：**尾条 assistant**（reroll-message）与**没有父的摘要**（reroll-summary）；切换 = 就地换正文（消息 **UUID 不变** / 摘要 **id 不变**）；与生成**共用同一把闸**；**装配与摘要都不另写一份**（借 chat 的装配、借 compact 的生成半程）；**候选生成走流式**（普通消息族，流进 `turn` 缓冲、摇完清空；摘要族仍整段式走 compact 半程；**FlowAgent 不用消息重摇**：走 `POST .../regenerate`，用当前历史重跑整张图并原地换尾条） |
@@ -865,7 +865,7 @@ Mermaid chunk 在首次渲染时向已通过 Cookie 校验的网页入口请求�
 | GET | `/health` | `{"status","version"}` | 探针。入口启用时需带 Cookie |
 | GET | `/system/status` | 服务器资源快照 | Linux `/proc` 提供服务器可见的逻辑 CPU、短窗口 CPU 占用、总 RAM 和可用 RAM，以及进程 RSS。cgroup v2 可用时提供当前运行组的内存总量、匿名内存、文件缓存、峰值和本组上限。缺失指标省略。「设置 → 服务器 → 性能」在前台打开时每 2 秒尝试刷新，上一请求未结束时跳过这次采样。 |
 | GET/PUT | `/config/security` | `{enabled,entrance,unauthorized}` | 读取或保存安全设置。PUT 省略 `enabled` 时沿用现值。`unauthorized` 可为 `404`、`403`、`blackhole`。入口须为独立绝对路径。 |
-| GET | `/images?before=` | `{entries,next_before?}` | 分页读取全局生图历史。首页附带当前在跑的任务或最近一次未完成的结果。成功的图片及参数留在 SQLite。 |
+| GET | `/images?before=` | `{entries,next_before?}` | 分页读取全局生图历史。首页附带当前在跑的任务或最近一次未完成的结果。升级时旧库里的原图自动迁到 `data/images/`，保留图库 ID 与参数。 |
 | POST | `/images` | `ImageJob` · 202 | `{provider,family,model,prompt,quality?}`。`gpt-image` 用 OpenAI 或兼容自定义渠道，支持 `size`。`grok-image` 用 xAI 或兼容自定义渠道，支持 `aspect_ratio` 和 `resolution`。模型 ID 原样透传到 `/images/generations`。已有任务在跑返回 409，通过 `/tasks/{task_id}/cancel` 请求取消。 |
 | GET | `/images/{image_id}/file` | 图片字节 | 返回已保存的 PNG、JPEG 或 WebP，`?download=1` 作附件下载。 |
 | DELETE | `/images/{image_id}` | 204 | 删除已归档的图片及其参数。 |

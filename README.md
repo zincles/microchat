@@ -29,7 +29,7 @@ docker compose up -d
 
 「设置 → 安全」可启用安全入口，并修改入口路径和未授权响应。启用后，默认在 `/login` 点击「获取合法Cookie」进入应用。开关与配置随 `data/config/security.json` 保存，修改立即生效。黑洞会由 Go 中止连接或请求流，反代可能将上游中断转成 `502`。旧版 PWA 若仍在显示离线壳，清除该站点的 Service Worker 和缓存后重新打开应用。
 
-会话库、配置与背景都在 `data/`，默认配置目录是 `data/config/`。备份或迁移整个数据目录；若单独指定了配置目录，记得另存。不要把数据或渠道密钥提交到 Git。只改源码用 `docker compose restart`；改镜像或依赖构建层用 `docker compose up -d --build`，改端口映射要重建容器。
+会话库、配置、背景和生图原图都在 `data/`。生图文件在 `data/images/`，可在「生图 → 图库」预览、下载或删除。请备份或迁移整个数据目录，另行指定的配置目录也要备份。只改源码用 `docker compose restart`，改镜像或依赖构建层用 `docker compose up -d --build`，改端口映射要重建容器。
 
 ## 内置更新
 
