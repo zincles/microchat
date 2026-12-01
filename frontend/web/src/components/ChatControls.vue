@@ -66,7 +66,7 @@ defineExpose({ setSession, setModels });
     <VTabs
       :model-value="workspace"
       class="workspace-tabs"
-      height="var(--chat-control)"
+      height="var(--chat-nav-size)"
       color="primary"
       aria-label="工作区"
       @update:model-value="setWorkspace"

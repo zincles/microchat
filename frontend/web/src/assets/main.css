@@ -219,7 +219,10 @@ code, pre, kbd, samp { font-family: var(--app-font-mono, ui-monospace, SFMono-Re
   text-transform: none; font-size: var(--md-type-label-large); color: var(--md-on-surface-variant); }
 .workspace-controls .workspace-tabs .v-tab.v-tab--selected { color: var(--md-primary); }
 .workspace-controls .workspace-tabs .v-tab:focus-visible { outline: 2px solid var(--md-primary); outline-offset: -2px; }
-#chat-controls .workspace-tabs .v-tab { min-width: var(--md-touch-target); padding-inline: calc(var(--chat-space) / 2); }
+#chat-controls .workspace-tabs .v-tab {
+  min-width: calc(var(--md-touch-target) + var(--chat-space));
+  padding-inline: calc(var(--chat-space) * 0.75);
+}
 /* 工作区窗口：聊天与上下文共用一块，由 VTabsWindow 做左右滑动。 */
 .workspace-window { flex: 1 1 auto; min-height: 0; width: 100%; }
 /* VWindow 的 container/item 高度必须显式钉死，否则 #messages-vue 会被内容撑到 2000px。 */
