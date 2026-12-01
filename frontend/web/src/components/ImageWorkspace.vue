@@ -3,8 +3,8 @@ import { computed, nextTick, onMounted, onUnmounted, reactive, shallowRef, useTe
 import {
   VAlert, VBtn, VDialog, VListItem, VProgressLinear, VSelect, VSheet, VTab, VTabs, VTextField, VTextarea,
 } from "vuetify/components";
-import type { ImageFamily, ImageJob, ImageQuality, ImageResolution, ImageSize, ProviderView } from "../api/types.ts";
-import { useImageJobs } from "../composables/useImageJobs.ts";
+import type { CreateImageRequest, ImageFamily, ImageJob, ImageQuality, ImageResolution, ImageSize, ProviderView } from "../api/types.ts";
+import type { useImageJobs } from "../composables/useImageJobs.ts";
 import ComposerAction from "./ComposerAction.vue";
 import ModelPicker from "./ModelPicker.vue";
 import ToolbarMenu from "./ToolbarMenu.vue";
@@ -15,8 +15,12 @@ import { apiBase, sharedApi } from "../utils/prefs.ts";
 const props = defineProps<{
   active: boolean;
   newDraft?: number;
+  jobs: ReturnType<typeof useImageJobs>;
+  workJob?: ImageJob;
   ask: (text: string, options?: ConfirmOptions) => Promise<boolean>;
 }>();
+const emit = defineEmits<{ submit: [request: CreateImageRequest] }>();
+const tab = defineModel<"work" | "gallery">("tab", { required: true });
 
 const familyOptions = [
   { title: "GPT Image", value: "gpt-image" },
@@ -72,12 +76,9 @@ const draft = reactive({ provider: "", prompt: "", model: "", family: "gpt-image
 const providers = shallowRef<ProviderView[]>([]);
 const providerError = shallowRef("");
 const loadingProviders = shallowRef(false);
-const tab = shallowRef<"work" | "gallery">("work");
 const modelDialog = shallowRef(false);
 const manualModel = reactive({ provider: "", model: "", family: "gpt-image" as ImageFamily });
 const selectedId = shallowRef<string>();
-// undefined opens the latest result. null waits for a job submitted from the new draft.
-const workResultFloor = shallowRef<string | null>();
 const previewError = shallowRef(false);
 let providerRefresh = 0;
 
@@ -139,22 +140,13 @@ const sizeLabel = computed(() => sizes.find((option) => option.value === draft.s
 const aspectRatioLabel = computed(() => draft.aspect_ratio === "auto" ? "自动" : draft.aspect_ratio);
 const qualityLabel = computed(() => qualities.find((option) => option.value === draft.quality)?.title);
 const {
-  history, current, running, nextBefore, reading, busy, submitting, canceling, cancelRequested,
-  historyError, actionError, refresh, loadMore, submit, cancel, remove,
-} = useImageJobs(computed(() => props.active));
-const workCurrent = computed(() => {
-  const job = current.value;
-  const floor = workResultFloor.value;
-  return job && (floor === undefined || (floor && job.id >= floor)) ? job : undefined;
-});
-const selected = computed(() => {
-  const newest = history.value[0];
-  if (tab.value === "gallery") return history.value.find((job) => job.id === selectedId.value);
-  const floor = workResultFloor.value;
-  if (submitting.value || running.value || !newest || floor === null || (floor && newest.id < floor)) return undefined;
-  if (workCurrent.value && newest.id < workCurrent.value.id) return undefined;
-  return newest;
-});
+  history, running, nextBefore, reading, busy, submitting, canceling, cancelRequested,
+  historyError, actionError, refresh, loadMore, cancel, remove,
+} = props.jobs;
+const workRunning = computed(() => props.workJob?.status === "running" ? props.workJob : undefined);
+const selected = computed(() => tab.value === "gallery"
+  ? history.value.find((job) => job.id === selectedId.value)
+  : props.workJob?.status === "done" ? props.workJob : undefined);
 const previewUrl = computed(() => selected.value ? sharedApi().imageFileUrl(selected.value.id) : undefined);
 const downloadUrl = computed(() => selected.value ? sharedApi().imageFileUrl(selected.value.id, true) : undefined);
 const gallery = computed(() => history.value.map((job) => ({ job, url: sharedApi().imageFileUrl(job.id) })));
@@ -236,7 +228,6 @@ function resetDraft() {
   modelDialog.value = false;
   draft.prompt = "";
   selectedId.value = undefined;
-  workResultFloor.value = running.value?.id ?? null;
   void focusPrompt();
 }
 
@@ -255,14 +246,13 @@ function reuse(job: ImageJob) {
   void focusPrompt();
 }
 
-async function generate() {
+function generate() {
   if (!canSubmit.value) return;
   const { provider, model, prompt, family, quality, size, aspect_ratio, resolution } = draft;
-  const job = await submit({
+  emit("submit", {
     provider, model: model.trim(), prompt, family, quality,
     ...(family === "gpt-image" ? { size } : { aspect_ratio, resolution }),
   });
-  if (job) workResultFloor.value = job.id;
 }
 
 function submitFromPrompt(event: KeyboardEvent) {
@@ -305,6 +295,9 @@ watch(previewUrl, () => { previewError.value = false; });
 watch(tab, (value) => {
   if (scrollPanel.value) scrollPanel.value.scrollTop = 0;
   if (value === "gallery") refresh();
+});
+watch(() => props.workJob?.id, () => {
+  if (tab.value === "work" && scrollPanel.value) scrollPanel.value.scrollTop = 0;
 });
 onMounted(() => {
   document.addEventListener("visibilitychange", refreshProviders);
@@ -368,18 +361,18 @@ onUnmounted(() => {
           </VAlert>
           <p v-else-if="!loadingProviders && !providerOptions.length" class="image-muted">请在设置中配置支持图像生成的 OpenAI、xAI 或自定义渠道。</p>
           <p v-else-if="!loadingProviders && draft.provider && !compatibleProvider" class="image-muted">原渠道 {{ draft.provider }} 不可用，请选择其他渠道。</p>
-          <section v-if="running || submitting" class="image-panel">
+          <section v-if="workRunning || submitting" class="image-panel">
             <div class="image-status" role="status">
-              {{ cancelRequested ? '正在取消…' : running ? `正在生成 · ${running.model}` : '正在提交…' }}
+              {{ workRunning ? (cancelRequested ? '正在取消…' : `正在生成 · ${workRunning.model}`) : '正在提交…' }}
               <VProgressLinear indeterminate color="primary" aria-label="生成进度" />
             </div>
-            <p v-if="running" class="image-prompt">{{ running.prompt }}</p>
-            <VBtn v-if="running?.task_id" type="button" class="image-panel-action" variant="tonal" :loading="canceling" :disabled="busy || !!cancelRequested" @click="cancel">取消生成</VBtn>
+            <p v-if="workRunning" class="image-prompt">{{ workRunning.prompt }}</p>
+            <VBtn v-if="workRunning?.task_id" type="button" class="image-panel-action" variant="tonal" :loading="canceling" :disabled="busy || !!cancelRequested" @click="cancel">取消生成</VBtn>
           </section>
-          <section v-else-if="!selected && workCurrent" class="image-panel">
-            <VAlert v-if="workCurrent.status === 'failed'" type="error" variant="tonal">{{ workCurrent.error || '生成失败' }}</VAlert>
+          <section v-else-if="!selected && workJob" class="image-panel">
+            <VAlert v-if="workJob.status === 'failed'" type="error" variant="tonal">{{ workJob.error || '生成失败' }}</VAlert>
             <p v-else class="image-muted" role="status">生成已取消</p>
-            <VBtn type="button" variant="text" class="image-panel-action" @click="reuse(workCurrent)">复用本次设置</VBtn>
+            <VBtn type="button" variant="text" class="image-panel-action" @click="reuse(workJob)">复用本次设置</VBtn>
           </section>
           <p v-else-if="!selected && !reading && !historyError" class="image-empty">暂无生成结果</p>
         </template>

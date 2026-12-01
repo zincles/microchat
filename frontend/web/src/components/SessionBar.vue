@@ -4,11 +4,12 @@ import { ref, shallowRef, computed, nextTick, onMounted, onUnmounted, useTemplat
 import { VBtn, VBtnToggle, VList, VListItem, VMenu, VNavigationDrawer } from "vuetify/components";
 import SessionSearch from "./SessionSearch.vue";
 import SidebarToggle from "./SidebarToggle.vue";
+import SidebarBusy from "./SidebarBusy.vue";
 import { ICONS } from "../assets/icons.ts";
 import { groupSessions } from "../utils/sessionGroups.ts";
 import { sessionTitle } from "../utils/format.ts";
 import { saveTheme, themePref, THEME_IDS } from "../utils/prefs.ts";
-import type { SessionView } from "../api/types.ts";
+import type { ImageJob, SessionView } from "../api/types.ts";
 
 const emit = defineEmits<{
   select: [id: string];
@@ -18,6 +19,9 @@ const emit = defineEmits<{
   close: [id: string];
   new: [];
   "new-image": [];
+  "select-image": [id: string];
+  "load-more-images": [];
+  "refresh-images": [];
   "open-settings": [];
   "open-account": [];
   "toggle-left": [event: MouseEvent];
@@ -37,6 +41,11 @@ const props = withDefaults(defineProps<{
   refreshing?: boolean;
   brandName?: string;
   brandIcon?: "spark" | "chat" | "bot" | "messagePlus";
+  imageJobs?: readonly ImageJob[];
+  activeImageId?: string;
+  imagesReading?: boolean;
+  imagesNextPage?: boolean;
+  imagesError?: string;
 }>(), {
   collapsed: false,
   busyIds: () => [],
@@ -45,6 +54,7 @@ const props = withDefaults(defineProps<{
   refreshing: false,
   brandName: "MicroChat",
   onlineClients: null,
+  imageJobs: () => [],
 });
 const busySet = computed(() => new Set(props.busyIds ?? []));
 // 骨架行的宽度（错落一点，别像一张表格）。
@@ -73,6 +83,11 @@ const mode = defineModel<"chat" | "image" | "project">("mode", { required: true 
 const newButton = useTemplateRef<HTMLButtonElement>("newButton");
 const sessionList = useTemplateRef<HTMLDivElement>("sessionList");
 const groupedSessions = computed(() => groupSessions(sessions.value));
+const imageRows = computed(() => props.imageJobs.map((job) => ({
+  id: job.id,
+  title: job.prompt.replace(/\s+/g, " ").trim() || "绘图任务",
+  status: job.status,
+})));
 
 function selectFoundSession(id: string): void {
   mode.value = "chat";
@@ -239,7 +254,7 @@ defineExpose({ setSessions });
       <VBtn value="project" title="项目（暂未接入）" :aria-pressed="mode === 'project'">项目</VBtn>
     </VBtnToggle>
     </div>
-    <div v-if="mode === 'chat'" id="session-list" ref="sessionList" :aria-busy="loading && !sessions.length ? 'true' : 'false'" @keydown="onHistoryKey">
+    <div v-if="mode === 'chat'" id="session-list" ref="sessionList" class="sidebar-history" :aria-busy="loading && !sessions.length ? 'true' : 'false'" @keydown="onHistoryKey">
       <div v-if="loading && !sessions.length" class="session-skeleton">
         <div v-for="(w, i) in skeletonWidths" :key="i" class="skeleton-row" :style="{ '--w': w }"></div>
       </div>
@@ -263,24 +278,32 @@ defineExpose({ setSessions });
             <span class="title">{{ sessionTitle(s.title) }}</span>
           </button>
           <!-- 前台会话操作借用同一枚环，不把等待误报成模型任务。 -->
-          <svg
-            v-if="pendingActions.has(s.id) || busySet.has(s.id)"
-            class="session-busy"
-            viewBox="0 0 24 24"
-            role="status"
-            :aria-label="pendingActions.get(s.id) ?? '正在运行任务'"
-          >
-            <title>{{ pendingActions.get(s.id) ?? '正在运行任务' }}</title>
-            <circle class="session-busy-track" cx="12" cy="12" r="9"></circle>
-            <circle class="session-busy-arc" cx="12" cy="12" r="9"></circle>
-          </svg>
+          <SidebarBusy v-if="pendingActions.has(s.id) || busySet.has(s.id)" :label="pendingActions.get(s.id) ?? '正在运行任务'" />
           <button class="item-btn" type="button" title="会话选项" aria-label="会话选项" aria-haspopup="menu"
             :aria-expanded="menuOpen && menu?.id === s.id" :aria-controls="menuOpen && menu?.id === s.id ? 'session-options' : undefined"
             @click.stop="toggleMenu(s.id, $event)" @keydown.esc="onMenuEscape" v-html="ICONS.more"></button>
         </div>
       </template>
     </div>
-    <div v-else-if="mode === 'image'" class="mode-panel" aria-label="生图"></div>
+    <div v-else-if="mode === 'image'" id="image-task-list" ref="sessionList" class="sidebar-history" aria-label="生图任务"
+      :aria-busy="imagesReading && !imageRows.length ? 'true' : 'false'" @keydown="onHistoryKey">
+      <div v-if="imagesReading && !imageRows.length" class="session-skeleton">
+        <div v-for="width in skeletonWidths" :key="width" class="skeleton-row" :style="{ '--w': width }" />
+      </div>
+      <div v-else-if="!imageRows.length && !imagesError" class="empty">还没有绘图任务</div>
+      <div v-for="job in imageRows" :key="job.id" class="session-item" :class="{ sel: job.id === activeImageId }">
+        <button class="session-main" type="button" :data-image-id="job.id" :title="job.title"
+          :aria-current="job.id === activeImageId ? 'true' : undefined" @click="emit('select-image', job.id)">
+          <span class="title">{{ job.title }}</span>
+        </button>
+        <SidebarBusy v-if="job.status === 'running'" label="正在生成图片" />
+        <span v-else-if="job.status === 'failed'" class="image-task-state">失败</span>
+        <span v-else-if="job.status === 'canceled'" class="image-task-state">已取消</span>
+      </div>
+      <div v-if="imagesError" class="empty" role="status">绘图任务读取失败 <VBtn type="button" size="small" variant="text" @click="emit('refresh-images')">重试</VBtn></div>
+      <VBtn v-else-if="imagesNextPage" class="image-task-more" type="button" size="small" variant="text" :loading="imagesReading"
+        @click="emit('load-more-images')">加载更多绘图任务</VBtn>
+    </div>
     <div v-else class="mode-panel" aria-label="项目">
       <div class="empty">项目<br /><span class="sub">功能尚未接入；这里将来放项目列表</span></div>
     </div>

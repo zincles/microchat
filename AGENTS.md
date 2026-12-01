@@ -1141,7 +1141,7 @@ Flow 的 `judge` 节点吃左侧 `state` 输入，节点配置里填 `provider`/
 
 - 布局：左会话栏（**2026-11-06 起 Gemini 式**：顶部 **Brand Title「MicroChat」+ 星芒标**，
   其下「＋开启新对话」，再下面是**占满栏宽的「对话 / 生图 / 项目」三面板切换**（`VBtnToggle`）。
-  「对话」显示会话列表，「生图」打开独立工作区并提供「新绘图任务」，「项目」仍为占位。
+  「对话」显示会话列表。「生图」显示绘图任务列表，受理后按提示词显示任务，点一行打开「工作」中的对应任务或结果。「新绘图任务」先开草稿，提交后才新增列表行。「项目」仍为占位。
   **品牌右侧、收起键左侧**还有一颗三态主题键（太阳=亮色 / 月亮=暗色 / sun-moon=自动），无文字、**无背景**、按下立即切换；
   **左栏外壳 = Vuetify `VApp` + `VNavigationDrawer`**（2026-11-07）：App 根是 `<VApp>`（外层挂载点已经有 `#app`；VApp 再带 id 会产生重复 id），
   `SessionBar` 根是 `VNavigationDrawer`（`:model-value="true" permanent :scrim="false" :touchless="true"`）——

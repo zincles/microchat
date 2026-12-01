@@ -677,7 +677,7 @@ code, pre, kbd, samp { font-family: var(--app-font-mono, ui-monospace, SFMono-Re
 #state-view .v { color: var(--md-on-surface); overflow-wrap: anywhere; white-space: pre-wrap; }
 .state-table-empty { padding: 0.8em 0; color: var(--md-on-surface-variant); font-size: var(--md-type-body-medium); }
 /* 会话列表自己滚（此前没有任何滚动规则 ⇒ 会话一多直接被裁掉，移动端抽屉里更是够不着）。 */
-#session-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0.15em 0.35em 0.45em; }
+.sidebar-history { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0.15em 0.35em 0.45em; }
 .session-group-head { padding: 0.5em 0.5em 0.15em; color: var(--tg-hint); font-size: 0.68em; letter-spacing: 0.04em; line-height: 1.2; }
 .session-group-head:first-child { padding-top: 0.3em; }
 .session-item { display: flex; gap: 0.22em; align-items: center; padding: 0.32em 0.4em; border-radius: var(--r-btn); cursor: pointer; white-space: nowrap; overflow: hidden; color: var(--tg-text); font-size: 0.92em; line-height: 1.2; }
@@ -1088,8 +1088,8 @@ code, pre, kbd, samp { font-family: var(--app-font-mono, ui-monospace, SFMono-Re
 /* （2026-11-01：连接门板 / 登录那一整段样式随账号功能删了 —— `ConnectGate.vue` 早没了，
  * 这些规则只会让 `main.css` 里躺着一堆匹配不到的 id。需要时从 git 历史里捡。） */
 /* 空态（会话列）：安静居中 + 一句引导，别像报错。 */
-#session-list .empty { padding: 1.6em 0.8em; text-align: center; color: var(--tg-hint); font-size: 0.9em; line-height: 1.9; }
-#session-list .empty .sub { font-size: 0.9em; opacity: 0.8; }
+.sidebar-history .empty { padding: 1.6em 0.8em; text-align: center; color: var(--tg-hint); font-size: 0.9em; line-height: 1.9; }
+.sidebar-history .empty .sub { font-size: 0.9em; opacity: 0.8; }
 .msg .think { color: var(--md-on-surface-variant); font-size: var(--md-type-body-medium); background: var(--md-surface-container-low); border-radius: var(--md-shape-sm); padding: 0.5em 0.8em; margin: 0.1em 0 0.5em; opacity: 1; }
 .msg .think-body { white-space: pre-wrap; word-break: break-word; margin-top: 0.4em; color: var(--md-on-surface-variant); line-height: 1.5; }
 /* 等首字节：静止品牌星芒与一颗沿环旋转的微光。两阶段只换文案，不重启动画。 */
@@ -1436,7 +1436,7 @@ button.danger:hover { background: color-mix(in srgb, var(--md-error) 8%, transpa
 
 /* 历史组只在日期边界画半透明细线，同组对话不描边。 */
 #sessions-bar .mode-panel { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 1.2em 0.8em; }
-#sessions-bar #session-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+#sessions-bar .sidebar-history { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
   margin-inline: var(--chat-space); padding-bottom: var(--chat-space); scrollbar-color: var(--md-outline-variant) transparent; }
 #sessions-bar .session-group-head { padding: var(--chat-space) var(--chat-space) calc(var(--chat-space) / 2); color: var(--md-on-surface-variant);
   font-size: var(--md-type-label-medium); font-weight: 500; line-height: 1.2; }
@@ -1503,8 +1503,10 @@ button.danger:hover { background: color-mix(in srgb, var(--md-error) 8%, transpa
 }
 
 /* MD3 空态。 */
-#sessions-bar #session-list .empty { padding: 2.2em 1.1em; color: var(--md-on-surface-variant); font-size: var(--md-type-body-medium); line-height: 1.5; text-align: center; }
-#sessions-bar #session-list .empty .sub { color: var(--md-outline); font-size: var(--md-type-label-medium); }
+#sessions-bar .sidebar-history .empty { padding: 2.2em 1.1em; color: var(--md-on-surface-variant); font-size: var(--md-type-body-medium); line-height: 1.5; text-align: center; }
+#sessions-bar .sidebar-history .empty .sub { color: var(--md-outline); font-size: var(--md-type-label-medium); }
+#sessions-bar .image-task-state { flex: none; color: var(--md-on-surface-variant); font-size: var(--md-type-label-small); }
+#sessions-bar .image-task-more { width: 100%; margin-block-start: var(--chat-space); }
 
 /* 首次载入：MD3 风格骨架（surface 容器层级 + shimmer）。 */
 #sessions-bar .session-skeleton { display: flex; flex-direction: column; gap: 0.35em; padding: 0.45em 0.1em; }
@@ -2437,7 +2439,7 @@ body.theme-changing *::after {
 /* 长期滚动面板预留滚动槽：内容异步加载后即使开始溢出，也不再挤窄正文/列表。
  * 不全局套到每个 overflow:auto（代码块/临时浮层各有自己的布局）；移动端 overlay scrollbar 不占槽。 */
 #session-list, .settings-body, .ctx-pane, #payload-pane, #state-view,
-.compact-preview-pane, #advanced-compact, #repair-compact, .agent-menu, .model-list {
+.compact-preview-pane, #advanced-compact, #repair-compact, .agent-menu, .model-list, #image-task-list {
   scrollbar-gutter: stable;
 }
 

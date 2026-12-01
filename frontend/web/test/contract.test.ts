@@ -3625,7 +3625,7 @@ test("忙碌会话接到左栏：同一拍、读不到就清空、行上有环�
   assert.match(readFileSync(join(SRC, "composables", "useTasks.ts"), "utf8"), /busyIds\.value = busySessionIds\(board\)/, "App 没把 /tasks 快照算成忙碌会话");
   assert.match(readFileSync(join(SRC, "composables", "useTasks.ts"), "utf8"), /busyIds\.value = \[\]/, "任务读不到时没清空（会留下永远转的假象）");
   assert.match(app, /:busy-ids="busyIds"/, "没把忙碌会话传给左栏");
-  assert.match(bar, /class="session-busy"/, "没有行内环元素");
+  assert.match(readFileSync(join(SRC, "components", "SidebarBusy.vue"), "utf8"), /class="session-busy"/, "没有行内环元素");
   assert.match(css, /@keyframes session-busy-spin/, "环没有转起来的动画");
   assert.match(css, /prefers-reduced-motion[\s\S]{0,300}session-busy[\s\S]{0,120}animation: none/, "reduced-motion 下没关动画");
 });
@@ -3751,8 +3751,9 @@ test("会话列表：忙碌、加载与选中反馈", () => {
   assert.match(css, /\.session-item\.sel \{[^}]*background:\s*var\(--md-secondary-container\)/, "选中行不是 secondary-container");
 
   // 忙碌环：SVG + 旋转 + dash（MD3 indeterminate），reduced-motion 停转
-  assert.match(bar, /<svg[\s\S]{0,200}class="session-busy"/, "忙碌态不是 SVG 环");
-  assert.match(bar, /session-busy-arc/, "忙碌环没有 dash 弧");
+  const busy = readFileSync(join(SRC, "components", "SidebarBusy.vue"), "utf8");
+  assert.match(busy, /<svg[^>]*class="session-busy"/, "忙碌态不是 SVG 环");
+  assert.match(busy, /session-busy-arc/, "忙碌环没有 dash 弧");
   assert.match(css, /@keyframes session-busy-dash/, "忙碌环没有 dash 动画");
   assert.match(css, /prefers-reduced-motion[\s\S]{0,400}session-busy[\s\S]{0,160}animation:\s*none/, "reduced-motion 下没关忙碌环");
 

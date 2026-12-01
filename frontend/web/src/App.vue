@@ -37,6 +37,7 @@ import SessionSettings from "./components/SessionSettings.vue";
 import Overlays from "./components/Overlays.vue";
 import UpdateBar from "./components/UpdateBar.vue";
 import { useTypewriter } from "./composables/useTypewriter.ts";
+import { useImageJobs } from "./composables/useImageJobs.ts";
 import { useTasks } from "./composables/useTasks.ts";
 import { useSidePanels } from "./composables/useSidePanels.ts";
 import { useChrome } from "./composables/useChrome.ts";
@@ -57,7 +58,7 @@ import { useLiveSync } from "./composables/useLiveSync.ts";
 import type { LiveSessionEvent } from "./api/types.ts";
 import { useSessionActions } from "./composables/useSessionActions.ts";
 import type {
-  CreateSessionRequest, DeletionPlan, FlowActiveNode, FlowRunTrace, Message, SessionView, TurnStatus,
+  CreateImageRequest, CreateSessionRequest, DeletionPlan, FlowActiveNode, FlowRunTrace, Message, SessionView, TurnStatus,
 } from "./api/types.ts";
 import type { ChatSummary } from "./utils/chatrows.ts";
 import type {
@@ -167,9 +168,17 @@ const accountOpen = ref(false);
 const sidebarMode = shallowRef<"chat" | "image" | "project">("chat");
 const imageOpened = shallowRef(false);
 const imageDraft = shallowRef(0);
+const imageWorkId = shallowRef<string | null>();
+const imageTab = shallowRef<"work" | "gallery">("work");
 const mainWorkspaceVisible = computed(() => !settingsOpen.value && !accountOpen.value);
 const chatVisible = computed(() => mainWorkspaceVisible.value && sidebarMode.value !== "image");
 const imageVisible = computed(() => mainWorkspaceVisible.value && sidebarMode.value === "image");
+const imageJobs = useImageJobs(imageVisible);
+const { history: imageHistory, current: imageCurrent, reading: imagesReading, nextBefore: imagesNextBefore, historyError: imagesError } = imageJobs;
+const imageEntries = computed(() => imageCurrent.value ? [imageCurrent.value, ...imageHistory.value] : imageHistory.value);
+const imageWorkJob = computed(() => imageWorkId.value === undefined
+  ? imageEntries.value[0]
+  : imageEntries.value.find((job) => job.id === imageWorkId.value));
 watch([sidebarMode, accountOpen], () => { activeChatMenu.value = null; });
 
 function selectSidebarMode(mode: typeof sidebarMode.value): void {
@@ -184,7 +193,24 @@ function selectSidebarMode(mode: typeof sidebarMode.value): void {
 
 function newImageDraft(): void {
   selectSidebarMode("image");
+  imageWorkId.value = null;
+  imageTab.value = "work";
   imageDraft.value++;
+}
+
+function openImageJob(id: string): void {
+  selectSidebarMode("image");
+  imageWorkId.value = id;
+  imageTab.value = "work";
+}
+
+async function submitImage(request: CreateImageRequest): Promise<void> {
+  const draft = imageDraft.value;
+  const selected = imageWorkId.value;
+  const job = await imageJobs.submit(request);
+  if (job && imageTab.value === "work" && draft === imageDraft.value && selected === imageWorkId.value) {
+    imageWorkId.value = job.id;
+  }
 }
 
 function toggleLeftFromButton(event: MouseEvent): void {
@@ -1785,6 +1811,11 @@ onUnmounted(() => {
         :brand-name="brandPrefs.brand_name"
         :brand-icon="brandPrefs.brand_icon"
         :mode="sidebarMode"
+        :image-jobs="imageEntries"
+        :active-image-id="imageTab === 'work' && imageVisible ? imageWorkJob?.id : undefined"
+        :images-reading="imagesReading"
+        :images-next-page="!!imagesNextBefore"
+        :images-error="imagesError"
         @update:mode="selectSidebarMode"
         @prefetch="prefetchSession"
         @toggle-left="toggleLeftFromButton"
@@ -1795,6 +1826,9 @@ onUnmounted(() => {
         @close="askDeleteSession"
         @new="newSession"
         @new-image="newImageDraft"
+        @select-image="openImageJob"
+        @load-more-images="imageJobs.loadMore()"
+        @refresh-images="imageJobs.refresh()"
         @open-settings="() => { accountOpen = false; openSettings(); }"
         @open-account="openAccount"
         @favorite-change="changeFavorite"
@@ -1807,7 +1841,8 @@ onUnmounted(() => {
           <SidebarToggle v-if="leftHidden" id="sidebar-open" @click="toggleLeftFromButton" />
         </template>
       </AccountPane>
-      <ImageWorkspace v-if="imageOpened" v-show="imageVisible" :active="imageVisible" :new-draft="imageDraft" :ask="askConfirm">
+      <ImageWorkspace v-if="imageOpened" v-show="imageVisible" v-model:tab="imageTab" :active="imageVisible"
+        :new-draft="imageDraft" :jobs="imageJobs" :work-job="imageWorkJob" :ask="askConfirm" @submit="submitImage">
         <template #sidebar-toggle>
           <SidebarToggle v-if="imageVisible && leftHidden" id="sidebar-open" @click="toggleLeftFromButton" />
         </template>
