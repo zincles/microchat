@@ -39,6 +39,30 @@ func Build(p Provider, r Request) (*http.Request, error) {
 	return nil, err
 }
 
+// Preview 捕获请求及来源。覆盖替换输入时，原消息的来源不再适用。
+func Preview(p Provider, r Request, sources map[int]MessageAnnotation) (LastPayload, error) {
+	var annotations []MessageAnnotation
+	inputKey := "messages"
+	if p.EffectiveProtocol() == ProtocolOpenAIResponse {
+		inputKey = "input"
+	}
+	if _, replaced := r.Override[inputKey]; !replaced && len(sources) != 0 {
+		r.previewItem = func(messageIndex, itemIndex int) {
+			if source, ok := sources[messageIndex]; ok {
+				source.Index = itemIndex
+				annotations = append(annotations, source)
+			}
+		}
+	}
+	request, err := Build(p, r)
+	if err != nil {
+		return LastPayload{}, err
+	}
+	payload, err := Snapshot(request, time.Now())
+	payload.Annotations = annotations
+	return payload, err
+}
+
 func (c *Client) Chat(ctx context.Context, p Provider, r Request, localReply string, emit func(Delta)) (Result, error) {
 	if p.Stream != nil && !*p.Stream {
 		return Result{}, errors.New("providers: 渠道设置了 stream:false，一轮对话需要流式输出")

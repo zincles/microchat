@@ -16,7 +16,7 @@ import (
 
 func chatParams(p Provider, r Request) (openai.ChatCompletionNewParams, error) {
 	params := openai.ChatCompletionNewParams{Model: r.Model, Messages: make([]openai.ChatCompletionMessageParamUnion, 0, len(r.Messages))}
-	for _, m := range r.Messages {
+	for index, m := range r.Messages {
 		var msg openai.ChatCompletionMessageParamUnion
 		switch m.Role {
 		case "system":
@@ -49,6 +49,9 @@ func chatParams(p Provider, r Request) (openai.ChatCompletionNewParams, error) {
 			}
 		default:
 			return params, fmt.Errorf("providers: 未知消息角色 %q", m.Role)
+		}
+		if r.previewItem != nil {
+			r.previewItem(index, len(params.Messages))
 		}
 		params.Messages = append(params.Messages, msg)
 	}

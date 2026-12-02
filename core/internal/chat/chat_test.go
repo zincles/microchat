@@ -620,11 +620,11 @@ func TestPrepareChatReplaysReasoningOnlyWithDeclaredTools(t *testing.T) {
 	id := "assistant-history"
 	outgoing := []state.Outgoing{{Role: state.RoleAssistant, Content: "old", MessageID: &id}}
 	messages := []model.Message{{ID: id, Reasoning: "stored reasoning"}}
-	call, err := h.service.prepareChat(h.session, outgoing, messages, channels)
+	call, err := h.service.prepareChat(h.session, outgoing, messages, channels, nil)
 	if err != nil { t.Fatal(err) }
 	if len(call.request.Tools) == 0 || call.request.Messages[0].Reasoning != "stored reasoning" { t.Fatalf("enabled tools should replay reasoning: tools=%v messages=%+v", call.request.Tools, call.request.Messages) }
 	h.session.NativeToolsDisabled = []string{"x_search", "web_search", "code_execution"}
-	call, err = h.service.prepareChat(h.session, outgoing, messages, channels)
+	call, err = h.service.prepareChat(h.session, outgoing, messages, channels, nil)
 	if err != nil { t.Fatal(err) }
 	if len(call.request.Tools) != 0 || call.request.Messages[0].Reasoning != "" { t.Fatalf("disabled tools must suppress reasoning replay: tools=%v messages=%+v", call.request.Tools, call.request.Messages) }
 }
@@ -634,7 +634,7 @@ func TestWireMessagesReplaysClientToolHistory(t *testing.T) {
 	outgoing := []state.Outgoing{{Role: state.RoleAssistant, Content: "", MessageID: &id, Tools: []model.MessageTool{{
 		Source: "client", ToolName: "web_search", ItemID: "call_1", Arguments: `{"query":"x"}`, Result: "result",
 	}}}, {Role: state.RoleUser, Content: "next"}}
-	got := wireMessages(outgoing, nil)
+	got := wireMessages(outgoing, nil, nil)
 	if len(got) != 3 {
 		t.Fatalf("messages = %+v", got)
 	}
@@ -646,6 +646,57 @@ func TestWireMessagesReplaysClientToolHistory(t *testing.T) {
 	}
 	if got[2].Role != "user" {
 		t.Fatalf("后续消息 = %+v", got[2])
+	}
+}
+
+func TestPreviewAnnotationsFollowEncodedInput(t *testing.T) {
+	for _, protocol := range []providers.Protocol{providers.ProtocolChatCompletion, providers.ProtocolOpenAIResponse} {
+		t.Run(string(protocol), func(t *testing.T) {
+			channels := config.ProvidersConfig{Providers: []config.Provider{{
+				ID: "p", Vendor: "custom", BaseURL: "https://example.invalid/v1", Protocol: string(protocol),
+			}}}
+			h := newHarness(t, channels, "p", "fixture")
+			outgoing := []state.Outgoing{
+				{Type: "prompt", Role: state.RoleSystem, Content: "预设", PromptID: "preset"},
+				{Role: state.RoleAssistant, Content: "查询前的正文", Tools: []model.MessageTool{{
+					Source: "client", ToolName: "web_search", ItemID: "call_1", Result: "查询结果",
+				}}},
+				{Type: "injection", Role: state.RoleSystem, Content: "尾部注入", PromptID: "tail", Depth: new(0), Order: new(20)},
+			}
+			field, toolIndex, injectionIndex := "messages", 2, 3
+			if protocol == providers.ProtocolOpenAIResponse {
+				field, toolIndex, injectionIndex = "input", 3, 4
+			}
+			preview, err := h.service.buildWire(h.session, outgoing, nil, channels)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var body map[string]json.RawMessage
+			if err := json.Unmarshal(preview.Body, &body); err != nil {
+				t.Fatal(err)
+			}
+			var input []json.RawMessage
+			if err := json.Unmarshal(body[field], &input); err != nil {
+				t.Fatal(err)
+			}
+			if len(input) != injectionIndex+1 || !strings.Contains(string(input[toolIndex]), "查询结果") {
+				t.Fatalf("输入项顺序 = %s", body[field])
+			}
+			if a := preview.Annotations; len(a) != 2 || a[0].Index != 0 || a[0].PromptID != "preset" ||
+				a[1].Index != injectionIndex || a[1].PromptID != "tail" || a[1].Depth == nil || *a[1].Depth != 0 ||
+				a[1].Order == nil || *a[1].Order != 20 || !strings.Contains(string(input[a[1].Index]), "尾部注入") {
+				t.Fatalf("来源注释 = %+v，输入 = %s", a, body[field])
+			}
+
+			h.session.RequestOverrides = map[string]json.RawMessage{field: json.RawMessage(`[{"role":"user","content":"覆盖"}]`)}
+			preview, err = h.service.buildWire(h.session, outgoing, nil, channels)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(preview.Annotations) != 0 || !strings.Contains(string(preview.Body), "覆盖") || strings.Contains(string(preview.Body), "尾部注入") {
+				t.Fatalf("覆盖应替换输入并移除注释：%s %+v", preview.Body, preview.Annotations)
+			}
+		})
 	}
 }
 

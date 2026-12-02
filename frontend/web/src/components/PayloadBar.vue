@@ -68,7 +68,7 @@ function setPreview(on: boolean): void {
   savePayloadPreview(preview.value);
   emit("preview", preview.value);
 }
-// 分块视图（用户点名 2026-10-11）：开关记忆在 localStorage；开着就把 body.messages 一块块画。
+// 分块视图按协议将请求输入逐项显示。
 const viz = ref(payloadVizOn());
 function setViz(v: boolean): void { viz.value = !!v; savePayloadViz(viz.value); }
 const vizData = computed(() => (viz.value ? parseWireMessages(props.wire) : null));
@@ -296,11 +296,12 @@ defineExpose({ setTables, setTree, setCompactWire });
             <div v-else-if="blockOpen(m, i) && !m.toolCalls" class="pv-content pv-empty">（空）</div>
             <div v-if="blockOpen(m, i) && m.toolCalls" class="pv-extra">tool_calls：{{ m.toolCalls }}</div>
             <div v-if="blockOpen(m, i) && m.toolCallId" class="pv-extra">tool_call_id：{{ m.toolCallId }}</div>
+            <div v-if="blockOpen(m, i) && m.callId" class="pv-extra">call_id：{{ m.callId }}</div>
           </li>
         </ol>
       </div>
       <div v-else-if="preview">
-        <div v-if="viz && wire" class="workspace-intro">此请求没有可分块的 messages 数组，以下显示完整 JSON。</div>
+        <div v-if="viz && wire" class="workspace-intro">此请求没有可分块的输入，以下显示完整 JSON。</div>
         <pre id="outgoing-raw">{{ payloadText }}</pre>
       </div>
     </div>
@@ -372,18 +373,21 @@ defineExpose({ setTables, setTree, setCompactWire });
           <span v-if="compactInfo.material_chars" class="pv-chip">材料 {{ compactInfo.material_chars }} 字</span>
           <span v-if="compactStateHint" class="pv-chip">{{ compactStateHint }}</span>
         </div>
-        <ol class="pv-list">
+        <ol v-if="compactViz" class="pv-list">
           <li v-for="(m, i) in compactMessages" :key="i" class="pv-msg" :class="`role-${m.role}`">
             <button type="button" class="pv-head" :aria-expanded="cpOpen(m, i)" @click="cpToggle(m, i)">
               <span class="pv-tw" aria-hidden="true">{{ cpOpen(m, i) ? "▾" : "▸" }}</span>
               <span class="pv-role">{{ m.role }}</span>
+              <span v-if="m.name" class="pv-chip pv-item-name" :title="m.name">{{ m.name }}</span>
               <span class="pv-idx">第 {{ i + 1 }} 项</span>
               <span class="pv-chars">{{ m.chars }} 字</span>
               <span v-if="!cpOpen(m, i)" class="pv-preview">{{ previewBlock(m.content) }}</span>
             </button>
             <div v-if="cpOpen(m, i)" class="pv-content">{{ m.content }}</div>
+            <div v-if="cpOpen(m, i) && m.callId" class="pv-extra">call_id：{{ m.callId }}</div>
           </li>
         </ol>
+        <pre v-else class="pv-content">{{ JSON.stringify(compactWire, null, 2) }}</pre>
       </div>
       <p v-if="treeLoading && tree" class="workspace-action-note" role="status">正在更新压缩结构…</p>
       <RequestLoading v-else-if="treeLoading && !tree" label="正在加载压缩结构…" />

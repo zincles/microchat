@@ -1,9 +1,4 @@
-// 载荷（wire：{method,url,headers,body}）→ "分块视图"的数据（用户点名 2026-10-11：
-// 与其读裸 JSON，不如把 body.messages 一块块画出来）。
-//
-// **只认形状、不猜语义**：body 不是对象 / 没有 messages 数组 ⇒ null（调用方退回裸 JSON）。
-// 字段：role/content 是骨架；name / reasoning_content / tool_call_id / tool_calls 见着就带上
-// （工具调用那套形状见 reminder/tool-calls.md —— 一个都不许吞）。
+// 把 Chat Completions 的 messages 和 Responses 的 input 按请求顺序投影为可展开的分块。
 
 export interface WireLike {
   method?: unknown;
@@ -28,6 +23,7 @@ export interface ParsedWireMessage {
   reasoning: string;
   toolCallId: string;
   toolCalls: string;
+  callId?: string;
   annotation: ParsedAnnotation | null;
 }
 
@@ -54,15 +50,60 @@ export function previewBlock(content: unknown, n = 90): string {
   return runes.length > n ? runes.slice(0, n).join("") + "…" : flat;
 }
 
+function wireObject(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === "object" ? value as Record<string, unknown> : {};
+}
+
+function wireText(value: unknown): string {
+  return typeof value === "string" ? value : value == null ? "" : (JSON.stringify(value, null, 2) ?? "");
+}
+
+function responseText(value: unknown, types: readonly string[]): string {
+  if (Array.isArray(value)) {
+    const parts = value.map(wireObject);
+    if (parts.every(p => typeof p.type === "string" && types.includes(p.type) && typeof p.text === "string")) {
+      return parts.map(p => p.text).join("\n");
+    }
+  }
+  return wireText(value);
+}
+
+function responseItem(raw: unknown, annotation: ParsedAnnotation | null): ParsedWireMessage {
+  const item = wireObject(raw);
+  const type = typeof item.type === "string" ? item.type : "";
+  const role = typeof item.role === "string" ? item.role : type || "?";
+  let content: string;
+  if (typeof item.role === "string" && (!type || type === "message")) {
+    content = responseText(item.content, ["input_text", "output_text"]);
+  } else if (type === "function_call" && item.arguments != null) {
+    content = wireText(item.arguments);
+  } else if (type === "function_call_output" && item.output != null) {
+    content = responseText(item.output, ["input_text"]);
+  } else if (type === "reasoning") {
+    content = responseText(item.summary, ["summary_text"]) ||
+      (item.encrypted_content ? "（加密推理）" : wireText(raw));
+  } else {
+    content = wireText(raw);
+  }
+  return {
+    role, content, chars: runeLen(content), annotation,
+    name: typeof item.name === "string" ? item.name : "",
+    callId: typeof item.call_id === "string" ? item.call_id : undefined,
+    reasoning: "", toolCallId: "", toolCalls: "",
+  };
+}
+
 export function parseWireMessages(wire: WireLike | null | undefined): ParsedWire | null {
   const body = wire?.body;
   if (!body || typeof body !== "object") return null;
   const b = body as Record<string, unknown>;
-  if (!Array.isArray(b.messages)) return null;
+  const response = (Array.isArray(b.input) || typeof b.input === "string") &&
+    (!Array.isArray(b.messages) || /\/responses\/?(?:[?#].*)?$/.test(String(wire?.url ?? "")));
+  if (!response && !Array.isArray(b.messages)) return null;
   const annotations = new Map<number, ParsedAnnotation>();
   if (Array.isArray(wire?.annotations)) {
     for (const raw of wire.annotations) {
-      const item: Record<string, unknown> = raw !== null && typeof raw === "object" ? raw as Record<string, unknown> : {};
+      const item = wireObject(raw);
       const index = Number(item.index);
       if (!Number.isInteger(index) || index < 0) continue;
       const depth = Number(item.depth);
@@ -76,6 +117,15 @@ export function parseWireMessages(wire: WireLike | null | undefined): ParsedWire
       });
     }
   }
+  const messages = response
+    ? (typeof b.input === "string" ? [{ role: "user", content: b.input }] : b.input as unknown[])
+    : b.messages as unknown[];
+  const blocks = messages.map((raw, index) => response
+    ? responseItem(raw, annotations.get(index) ?? null)
+    : chatItem(raw, annotations.get(index) ?? null));
+  if (response && typeof b.instructions === "string") {
+    blocks.unshift(responseItem({ role: "instructions", content: b.instructions }, null));
+  }
   return {
     meta: {
       method: typeof wire?.method === "string" ? wire.method : "",
@@ -84,28 +134,25 @@ export function parseWireMessages(wire: WireLike | null | undefined): ParsedWire
       stream: b.stream === true,
       tools: Array.isArray(b.tools) ? b.tools.length : 0,
     },
-    messages: b.messages.map((raw, index): ParsedWireMessage => {
-      const m: Record<string, unknown> = raw !== null && typeof raw === "object" ? raw : {};
-      const rawContent = m.content;
-      const content = typeof rawContent === "string" ? rawContent : rawContent == null ? "" : (JSON.stringify(rawContent) ?? "");
-      const rawCalls = Array.isArray(m.tool_calls) ? m.tool_calls : [];
-      return {
-        role: typeof m.role === "string" ? m.role : "?",
-        name: typeof m.name === "string" ? m.name : "",
-        content,
-        chars: runeLen(content),
-        reasoning: typeof m.reasoning_content === "string" ? m.reasoning_content : "",
-        toolCallId: typeof m.tool_call_id === "string" ? m.tool_call_id : "",
-        annotation: annotations.get(index) ?? null,
-        toolCalls: rawCalls
-          .map((t) => {
-            const call: Record<string, unknown> = t !== null && typeof t === "object" ? t : {};
-            const fn = call.function;
-            const name = fn !== null && typeof fn === "object" ? (fn as Record<string, unknown>).name : undefined;
-            return typeof name === "string" ? name : "?";
-          })
-          .join("、"),
-      };
-    }),
+    messages: blocks,
+  };
+}
+
+function chatItem(raw: unknown, annotation: ParsedAnnotation | null): ParsedWireMessage {
+  const m = wireObject(raw);
+  const content = typeof m.content === "string" ? m.content : m.content == null ? "" : (JSON.stringify(m.content) ?? "");
+  const rawCalls = Array.isArray(m.tool_calls) ? m.tool_calls : [];
+  return {
+    role: typeof m.role === "string" ? m.role : "?",
+    name: typeof m.name === "string" ? m.name : "",
+    content,
+    chars: runeLen(content),
+    reasoning: typeof m.reasoning_content === "string" ? m.reasoning_content : "",
+    toolCallId: typeof m.tool_call_id === "string" ? m.tool_call_id : "",
+    annotation,
+    toolCalls: rawCalls.map((t) => {
+      const name = wireObject(wireObject(t).function).name;
+      return typeof name === "string" ? name : "?";
+    }).join("、"),
   };
 }

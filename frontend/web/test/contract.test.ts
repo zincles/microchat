@@ -717,7 +717,7 @@ test("提示词段接口形状：路径 / 方法 / 副本 id", async () => {
   assert.deepEqual(JSON.parse(seen[1].opts.body), { id: "from-st-copy" });
 });
 
-test("载荷分块：parseWireMessages 只认形状（messages 数组），边角字段一个不吞", () => {
+test("载荷分块：Chat Completions 保留消息、思考、工具与来源", () => {
   const wire = {
     method: "POST",
     url: "https://x/v1/chat/completions",
@@ -763,6 +763,46 @@ test("载荷分块：parseWireMessages 只认形状（messages 数组），边�
   // content 不是字符串（多模态数组）⇒ JSON 化，不吞
   const mm = parseWireMessages({ body: { messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }] } });
   assert.match(mm.messages[0].content, /"text"/);
+});
+
+test("载荷分块：Responses 按输入顺序展示文本、推理、工具和来源", () => {
+  const wire = {
+    url: "https://x/v1/responses",
+    body: {
+      instructions: "使用简体中文",
+      input: [
+        { role: "user", content: [{ type: "input_text", text: "查资料" }, { type: "input_text", text: "附链接" }] },
+        { type: "reasoning", summary: [{ type: "summary_text", text: "需要查询" }], encrypted_content: "opaque" },
+        { type: "reasoning", summary: [], encrypted_content: "secret-wire-data" },
+        { type: "function_call", name: "web_search", call_id: "call_1", arguments: '{"query":"资料"}' },
+        { type: "function_call_output", call_id: "call_1", output: "找到资料" },
+        { type: "message", role: "system", content: "绝对注入" },
+        { type: "web_search_call", action: { query: "资料" } },
+        { role: "assistant", content: [{ type: "output_text", text: "查询完成" }] },
+        { role: "user", content: [{ type: "input_image", image_url: "https://example.org/photo.png" }] },
+      ],
+    },
+    annotations: [{ index: 5, type: "injection", prompt_id: "style", depth: 0 }],
+  };
+  const items = parseWireMessages(wire)!.messages;
+  assert.deepEqual(items.map(item => item.role), [
+    "instructions", "user", "reasoning", "reasoning", "function_call", "function_call_output", "system", "web_search_call", "assistant", "user",
+  ]);
+  assert.deepEqual(items.slice(0, 7).map(item => item.content), [
+    "使用简体中文", "查资料\n附链接", "需要查询", "（加密推理）", '{"query":"资料"}', "找到资料", "绝对注入",
+  ]);
+  assert.equal(items[4].name, "web_search");
+  assert.equal(items[4].callId, items[5].callId);
+  assert.equal(items[5].annotation, null);
+  assert.equal(items[6].annotation?.promptId, "style");
+  assert.equal(items[6].annotation?.depth, 0);
+  assert.deepEqual(JSON.parse(items[7].content), wire.body.input[6]);
+  assert.equal(items[8].content, "查询完成");
+  assert.deepEqual(JSON.parse(items[9].content), wire.body.input[8].content);
+
+  const plain = parseWireMessages({ body: { input: "直接输入" } });
+  assert.deepEqual(plain?.messages.map(({ role, content }) => [role, content]), [["user", "直接输入"]]);
+  assert.equal(parseWireMessages({ body: { input: 42 } }), null);
 });
 
 test("uuidv7：与后端同形（version 7 / variant / 毫秒序）", () => {

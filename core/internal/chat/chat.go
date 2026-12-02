@@ -212,7 +212,7 @@ func (s *Service) launch(session model.Session, replyID string, token uint64, pr
 		s.Turns.Stop(session.ID)
 		return Accepted{}, err
 	}
-	call, err := s.prepareChat(session, outgoing, messages, providersConfig)
+	call, err := s.prepareChat(session, outgoing, messages, providersConfig, nil)
 	if err != nil {
 		s.Turns.StopToken(session.ID, token)
 		return Accepted{}, err
@@ -271,7 +271,7 @@ func (s *Service) run(session model.Session, replyID string, token uint64, call 
 		// 与重载存档共用调用/结果的展开，保留本轮内存中的推理续传项。
 		continuation, _ := state.OutgoingMessage(message)
 		continuation.Exchange = result.Exchange
-		next := wireMessages(s.renderMacros(session, []state.Outgoing{continuation}), map[string]string{message.ID: result.Reasoning})
+		next := wireMessages(s.renderMacros(session, []state.Outgoing{continuation}), map[string]string{message.ID: result.Reasoning}, nil)
 		request.Messages = append(request.Messages, next...)
 		guard.Succeed()
 	}
@@ -498,7 +498,7 @@ func (s *Service) RerollMessages(session model.Session) ([]providers.ChatMessage
 	if err != nil {
 		return nil, err
 	}
-	return wireMessages(outgoing, s.reasoningTable(kept, tools.replayReasoning)), nil
+	return wireMessages(outgoing, s.reasoningTable(kept, tools.replayReasoning), nil), nil
 }
 
 // MacroValues：当前会话可用的**只读替换宏**的值（user_name / char_name / model …）。
@@ -586,7 +586,7 @@ type preparedChat struct {
 }
 
 // 预演和生成共用模型路由、工具清单和出站装配。
-func (s *Service) prepareChat(session model.Session, outgoing []state.Outgoing, messages []model.Message, channels config.ProvidersConfig) (preparedChat, error) {
+func (s *Service) prepareChat(session model.Session, outgoing []state.Outgoing, messages []model.Message, channels config.ProvidersConfig, sources map[int]providers.MessageAnnotation) (preparedChat, error) {
 	chosen := providers.SelectBackend(session.Provider, session.Model, channels)
 	wire := providers.ForModel(chosen.Provider, session.Model, s.Store.ModelRoute)
 	tools, err := s.toolsFor(session, chosen, wire.EffectiveProtocol(), channels)
@@ -594,51 +594,22 @@ func (s *Service) prepareChat(session model.Session, outgoing []state.Outgoing, 
 		return preparedChat{}, err
 	}
 	replayReasoning := tools.replayReasoning
-	req := providers.Request{Model: session.Model, SessionID: session.ID, Messages: wireMessages(outgoing, s.reasoningTable(messages, replayReasoning)),
+	req := providers.Request{Model: session.Model, SessionID: session.ID, Messages: wireMessages(outgoing, s.reasoningTable(messages, replayReasoning), sources),
 		ThinkingLevel: session.ThinkingLevel, Tools: tools.declared, Override: session.RequestOverrides, Stream: true}
 	return preparedChat{backend: chosen, wire: wire, request: req, tools: tools}, nil
 }
 
 func (s *Service) buildWire(session model.Session, outgoing []state.Outgoing, messages []model.Message, configs config.ProvidersConfig) (providers.LastPayload, error) {
-	call, err := s.prepareChat(session, outgoing, messages, configs)
+	sources := make(map[int]providers.MessageAnnotation)
+	call, err := s.prepareChat(session, outgoing, messages, configs, sources)
 	if err != nil {
 		return providers.LastPayload{}, err
 	}
-	request, err := providers.Build(call.wire, call.request)
-	if err != nil {
-		return providers.LastPayload{}, err
-	}
-	payload, err := providers.Snapshot(request, time.Now())
-	if err != nil {
-		return providers.LastPayload{}, err
-	}
-	payload.Annotations = messageAnnotations(outgoing)
-	return payload, nil
-}
-
-// messageAnnotations：把 relative prompt / absolute injection 标在 body.messages 的对应下标上。
-func messageAnnotations(outgoing []state.Outgoing) []providers.MessageAnnotation {
-	out := make([]providers.MessageAnnotation, 0)
-	for index, item := range outgoing {
-		if item.Type != "prompt" && item.Type != "injection" {
-			continue
-		}
-		annotation := providers.MessageAnnotation{Index: index, Type: item.Type, PromptID: item.PromptID}
-		if item.Depth != nil {
-			depth := *item.Depth
-			annotation.Depth = &depth
-		}
-		if item.Order != nil {
-			order := *item.Order
-			annotation.Order = &order
-		}
-		out = append(out, annotation)
-	}
-	return out
+	return providers.Preview(call.wire, call.request, sources)
 }
 
 // wireMessages：出站消息 → 上游形状（正文照抄，只把思考贴回 assistant 那几条）。
-func wireMessages(outgoing []state.Outgoing, reasoningByID map[string]string) []providers.ChatMessage {
+func wireMessages(outgoing []state.Outgoing, reasoningByID map[string]string, sources map[int]providers.MessageAnnotation) []providers.ChatMessage {
 	messages := make([]providers.ChatMessage, 0, len(outgoing))
 	for _, item := range outgoing {
 		message := providers.ChatMessage{Role: string(item.Role), Content: item.Content}
@@ -661,6 +632,11 @@ func wireMessages(outgoing []state.Outgoing, reasoningByID map[string]string) []
 		if len(message.ToolCalls) == 0 && message.Reasoning == "" {
 			// 单独的历史推理遵守 replay_reasoning；本地工具结果需带原生续传项。
 			message.Exchange = message.Exchange.ForStorage(false)
+		}
+		if sources != nil && (item.Type == "prompt" || item.Type == "injection") {
+			sources[len(messages)] = providers.MessageAnnotation{
+				Type: item.Type, PromptID: item.PromptID, Depth: item.Depth, Order: item.Order,
+			}
 		}
 		messages = append(messages, message)
 		messages = append(messages, outputs...)

@@ -74,7 +74,7 @@ func (s *Service) ContextUsage(session model.Session) (ContextUsage, error) {
 	if err != nil {
 		return ContextUsage{}, err
 	}
-	call, err := s.prepareChat(session, outgoing, messages, channels)
+	call, err := s.prepareChat(session, outgoing, messages, channels, nil)
 	if err != nil {
 		return ContextUsage{}, err
 	}

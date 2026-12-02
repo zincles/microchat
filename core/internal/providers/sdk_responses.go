@@ -22,7 +22,8 @@ func responseParams(p Provider, r Request) (responses.ResponseNewParams, error) 
 	params := responses.ResponseNewParams{Model: r.Model}
 	input := make(responses.ResponseInputParam, 0, len(r.Messages))
 	endpointHash := responseEndpointHash(p)
-	for _, m := range r.Messages {
+	for index, m := range r.Messages {
+		start := len(input)
 		switch m.Role {
 		case "assistant":
 			input = append(input, responseAssistant(p, r.Model, endpointHash, m)...)
@@ -37,6 +38,9 @@ func responseParams(p Provider, r Request) (responses.ResponseNewParams, error) 
 			input = append(input, responses.ResponseInputItemParamOfMessage(m.Content, responses.EasyInputMessageRole(m.Role)))
 		default:
 			return params, fmt.Errorf("providers: 未知消息角色 %q", m.Role)
+		}
+		if r.previewItem != nil && len(input) > start {
+			r.previewItem(index, start)
 		}
 	}
 	params.Input.OfInputItemList = input

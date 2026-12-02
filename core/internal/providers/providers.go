@@ -176,6 +176,8 @@ type Request struct {
 	// Override：请求体顶层**最后**写入的覆盖（原样 JSON 值；允许覆盖任何 key）。
 	Override map[string]json.RawMessage
 	Stream   bool
+	// 预演可记录消息索引与编码后首个请求项的对应关系。
+	previewItem func(messageIndex, itemIndex int)
 }
 
 // presets：vendor 的内建定义。**只放端点和兼容开关，不搬模型目录**（模型是发现来的）。
@@ -748,12 +750,12 @@ type LastPayload struct {
 	Headers map[string]string `json:"headers"`
 	Body    json.RawMessage   `json:"body"`
 	At      int64             `json:"at"`
-	// Annotations：body.messages 里哪些不是历史消息（prompt / injection），以及注入的 depth/order。
+	// Annotations 标记 messages 或 input 中的预设提示词与注入项。
 	// 只在 chat 的预演快照上填；record 的“真发”快照没有这层语义，省略。
 	Annotations []MessageAnnotation `json:"annotations,omitempty"`
 }
 
-// MessageAnnotation：与 body.messages **同下标**的一条来源注释。
+// MessageAnnotation 的 Index 是最终请求体中 messages 或 input 数组的下标。
 type MessageAnnotation struct {
 	Index    int    `json:"index"`
 	Type     string `json:"type"` // prompt / injection

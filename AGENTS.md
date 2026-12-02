@@ -814,7 +814,7 @@ Mermaid chunk 在首次渲染时向已通过 Cookie 校验的网页入口请求�
 
 普通 Agent 的真发和预演都由 `chat.Service.Outgoing` 读取历史，交给 `state.BuildOutgoingWithPromptEntries` 装配，再由 `prepareChat` 选择实际协议和工具。重摇使用同一装配逻辑并摘掉尾条回复。`-debug outgoing` 输出带来源的逻辑项；`POST .../outgoing` 返回 SDK 最终构造的请求快照。标题和压缩也会更新 `/debug/last-payload`。
 
-草稿预演会模拟 Agent 的首段对话。待发文本含 `<state>` 时，预演与实际受理的清理时机仍有差异。`LastPayload.annotations` 目前按逻辑项标注 `prompt_id/depth/order`，一条消息展开成多个工具项后需要校准下标。两项均见 [TODO.md](TODO.md)。
+草稿预演会模拟 Agent 的首段对话。待发文本含 `<state>` 时，预演与实际受理的清理时机仍有差异，见 [TODO.md](TODO.md)。请求预览与压缩预览按 Chat Completions 的 `messages` 或 Responses 的 `input` 分块。`LastPayload.annotations` 按最终输入数组下标标记预设与注入的来源；请求体覆盖替换输入时省略原注释。
 
 ### statelang（给外部工具）
 
