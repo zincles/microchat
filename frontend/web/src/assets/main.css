@@ -1139,15 +1139,10 @@ code, pre, kbd, samp { font-family: var(--app-font-mono, ui-monospace, SFMono-Re
   .v-progress-circular--indeterminate .v-progress-circular__overlay { animation: none; }
 }
 
-/* 滚动藏栏与返回最新同速，只用 transform。 */
+/* 触屏滚动逐帧更新位移：不做 CSS 插值追赶，控件与手指的方向和速度保持一致。 */
 #chat-controls { transform: translateY(calc(-1 * var(--chrome-top, 0px))); }
-/* 左栏关闭时，打开入口不随聊天控件藏进屏外。 */
-#chat-controls > #sidebar-open { transform: translateY(var(--chrome-top, 0px)); }
 #composer { transform: translateX(-50%) translateY(var(--chrome-bottom, 0px)); }
-#chat-controls, #chat-controls > #sidebar-open, #composer, .latest-jump { transition: transform var(--md-dur-100) var(--md-ease-standard); }
-@media (prefers-reduced-motion: reduce) {
-  #chat-controls, #chat-controls > #sidebar-open, #composer, .latest-jump { transition: none; }
-}
+#chat-controls, #composer, .latest-jump { transition: none; }
 /* （2026-11-01：连接门板 / 登录那一整段样式随账号功能删了 —— `ConnectGate.vue` 早没了，
  * 这些规则只会让 `main.css` 里躺着一堆匹配不到的 id。需要时从 git 历史里捡。） */
 /* 空态（会话列）：安静居中 + 一句引导，别像报错。 */

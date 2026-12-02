@@ -13,9 +13,14 @@ export function useChrome() {
   const coarsePointer = window.matchMedia?.("(pointer: coarse)") ?? null;
 
   function applyChrome(): void {
-    const root = document.documentElement.style;
-    root.setProperty("--chrome-top", `${Math.round(chrome.top)}px`);
-    root.setProperty("--chrome-bottom", `${Math.round(chrome.bottom)}px`);
+    const top = `${Math.round(chrome.top)}px`;
+    const bottom = `${Math.round(chrome.bottom)}px`;
+    document.getElementById("chat-controls")?.style.setProperty("--chrome-top", top);
+    const messages = document.getElementById("messages-vue");
+    messages?.style.setProperty("--chrome-top", top);
+    messages?.style.setProperty("--chrome-bottom", bottom);
+    document.getElementById("composer")?.style.setProperty("--chrome-bottom", bottom);
+    document.querySelector<HTMLElement>(".latest-jump")?.style.setProperty("--chrome-bottom", bottom);
   }
 
   function resetChrome(el?: HTMLElement | null): void {

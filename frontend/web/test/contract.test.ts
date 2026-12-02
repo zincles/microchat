@@ -1783,6 +1783,14 @@ test("滚动隐藏：反向不足 slop 当抖动；上滑到顶全放回顶栏",
   assert.equal(atTop.top, 0);
   assert.equal(atTop.bottom, 0);
 });
+test("滚动隐藏：直接跟随滚动帧且局部更新控件", () => {
+  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8");
+  const chrome = readFileSync(join(SRC, "composables", "useChrome.ts"), "utf8");
+  assert.match(css, /#chat-controls, #composer, \.latest-jump \{ transition: none; \}/, "滚动位移又被 CSS transition 延迟");
+  assert.ok(!/#chat-controls > #sidebar-open\s*\{[^}]*translateY\(var\(--chrome-top/.test(css), "侧栏按钮仍在反向补偿，滚动时不会跟模型选择器一起移动");
+  assert.match(chrome, /getElementById\("chat-controls"\)\?\.style\.setProperty\("--chrome-top"/, "顶栏位移变量没有局部更新");
+  assert.ok(!/document\.documentElement\.style/.test(chrome), "滚动变量仍写到根节点，导致整页样式失效");
+});
 
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
