@@ -1765,11 +1765,6 @@ onMounted(() => {
   void refreshFlowCalls();
   // 键盘缩小视觉视口时，消息窗口只在本来贴尾的情况下继续跟随。
   uninstallViewportFit = installViewportFit();
-  // 滑动面板：跟手拖拽。touchmove 必须非 passive（接管后要 preventDefault 压住页面滚）。
-
-  // 跨断点（桌面 ⇄ 抽屉）时把状态重算一遍：变成抽屉就一律先关掉，不然会"啪"地盖上来。
-  // 只剩左栏这一个断点（右栏 2026-10-29 搬进上下文工作区）。
-
   installOverlayLayout();
   boot().catch((err) => {
     connText = "未连接";

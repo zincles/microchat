@@ -23,6 +23,7 @@ interface SidePanelOptions {
 }
 
 interface PanelDrag {
+  listeners: AbortController;
   x0: number;
   y0: number;
   axis: Axis | null;
@@ -52,6 +53,7 @@ export function useSidePanels({ isOverlayOpen, onWorkspaceContext }: SidePanelOp
   }
 
   function applySideStates(): void {
+    settleDrag(false);
     applySideToggle("sessions-bar", narrowLeft() ? true : barLeftHidden());
   }
 
@@ -111,16 +113,21 @@ export function useSidePanels({ isOverlayOpen, onWorkspaceContext }: SidePanelOp
   }
 
   function onTouchStart(e: TouchEvent): void {
-    // 上一手势若没走 settle（异常路径）也要把看守摘掉，别让观察器挂着不放。
-    panelDrag?.watch?.disconnect();
-    panelDrag = null;
-    if (e.touches.length !== 1 || swipeBlocked(e.target)) return;
+    settleDrag(false);
+    const target = e.target;
+    if (!narrowLeft() || e.touches.length !== 1 || !target || swipeBlocked(target)) return;
     const t = e.touches[0];
+    const listeners = new AbortController();
     panelDrag = {
+      listeners,
       x0: t.clientX, y0: t.clientY, axis: null, pick: null,
       el: null, scrim: null, w: 0, p: 0, lastT: Date.now(), v: 0,
       tf: "", watch: null,
     };
+    // 流式 Markdown 可能替换触点下的节点。后续事件仍发给原触点，但从脱离页面的节点无法冒泡到 document。
+    target.addEventListener("touchmove", onTouchMove as EventListener, { passive: false, signal: listeners.signal });
+    target.addEventListener("touchend", onTouchEnd, { passive: true, signal: listeners.signal });
+    target.addEventListener("touchcancel", onTouchCancel, { passive: true, signal: listeners.signal });
   }
 
   function onTouchMove(e: TouchEvent): void {
@@ -132,7 +139,7 @@ export function useSidePanels({ isOverlayOpen, onWorkspaceContext }: SidePanelOp
     if (!d.axis) {
       const axis = classifyAxis(dx, dy);
       if (!axis) return;
-      if (axis === "v") { panelDrag = null; return; } // 归浏览器滚列表
+      if (axis === "v") { settleDrag(false); return; } // 归浏览器滚列表
       const left = document.getElementById("sessions-bar");
       const pick = pickDrag({
         dx,
@@ -142,7 +149,7 @@ export function useSidePanels({ isOverlayOpen, onWorkspaceContext }: SidePanelOp
         leftOpen: !!left && !left.classList.contains("collapsed"),
         rightOpen: false,
       });
-      if (!pick) { panelDrag = null; return; }
+      if (!pick) { settleDrag(false); return; }
       d.axis = axis; // ⚠ 必须记住：不然每次 touchmove 都重进这里
       d.pick = pick;
       d.p = pick.base; // 起点开度（开=0 / 关=1）；别动 d.lastT（第一枚 move 的 dt≈0）
@@ -155,6 +162,7 @@ export function useSidePanels({ isOverlayOpen, onWorkspaceContext }: SidePanelOp
       applySideToggle("sessions-bar", false); // 拖起来先亮出来，位置全由内联管（下面马上写）
     }
     e.preventDefault(); // 这手势归我们了：别让页面跟着滚
+    e.stopPropagation();
     if (!d.pick) return;
     const p = dragProgress(d.pick.base, dx, d.w, d.pick.bar);
     const now = Date.now();
@@ -168,6 +176,7 @@ export function useSidePanels({ isOverlayOpen, onWorkspaceContext }: SidePanelOp
   function settleDrag(useVelocity: boolean): void {
     const d = panelDrag;
     panelDrag = null;
+    d?.listeners.abort();
     if (!d || !d.axis || !d.pick || !d.el) return;
     // 先摘看守再清内联：否则"清空 transform"那一下会被观察器当成覆写、又写回去。
     d.watch?.disconnect();
@@ -181,24 +190,22 @@ export function useSidePanels({ isOverlayOpen, onWorkspaceContext }: SidePanelOp
     applySideToggle("sessions-bar", !open);
   }
 
-  function onTouchEnd(): void { settleDrag(true); }
+  function onTouchEnd(e: Event): void {
+    // 已拖动抽屉的手势不能再让同一个 touchend 触发 Vuetify 滑页。
+    if (panelDrag?.pick) e.stopPropagation();
+    settleDrag(true);
+  }
   function onTouchCancel(): void { settleDrag(false); }
 
   function install(): void {
     applySideStates();
-    document.addEventListener("touchstart", onTouchStart, { passive: true });
-    document.addEventListener("touchmove", onTouchMove, { passive: false });
-    document.addEventListener("touchend", onTouchEnd, { passive: true });
-    document.addEventListener("touchcancel", onTouchCancel, { passive: true });
+    // Vuetify 的滑页在冒泡阶段截住 touchstart，抽屉必须先登记起始触点。
+    document.addEventListener("touchstart", onTouchStart, { capture: true, passive: true });
     mqlLeft?.addEventListener?.("change", applySideStates);
   }
   function uninstall(): void {
-    panelDrag?.watch?.disconnect();
-    panelDrag = null;
-    document.removeEventListener("touchstart", onTouchStart);
-    document.removeEventListener("touchmove", onTouchMove);
-    document.removeEventListener("touchend", onTouchEnd);
-    document.removeEventListener("touchcancel", onTouchCancel);
+    settleDrag(false);
+    document.removeEventListener("touchstart", onTouchStart, true);
     mqlLeft?.removeEventListener?.("change", applySideStates);
   }
 
