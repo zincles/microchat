@@ -931,6 +931,28 @@ code, pre, kbd, samp { font-family: var(--app-font-mono, ui-monospace, SFMono-Re
 .msg .text code { background: var(--md-surface-container-high); border-radius: var(--md-shape-xs); padding: 0.1em 0.35em; font-size: 0.88em; }
 .msg .text pre { background: var(--md-surface-container-low); border: 1px solid var(--md-outline-variant); border-radius: var(--md-shape-sm); padding: 0.6em 0.8em; margin: 0.6em 0; overflow-x: auto; }
 .msg .text pre code { background: none; padding: 0; }
+.msg .text .code-block {
+  min-inline-size: 0;
+  margin: 0.6em 0;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--md-shape-sm);
+  background: var(--md-surface-container-low);
+  color: var(--md-on-surface);
+}
+.msg .text .code-block pre { margin: 0; border: 0; background: transparent; }
+.code-block-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--chat-space);
+  padding-inline: var(--chat-space); border-bottom: 1px solid var(--md-outline-variant);
+  color: var(--md-on-surface-variant); font-size: var(--md-type-label-medium); }
+.code-block-bar > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: none; }
+.code-block-bar .code-copy { display: grid; place-items: center; flex: none; inline-size: var(--chat-control);
+  block-size: var(--chat-control); padding: 0; }
+.code-copy svg { display: block; }
+.code-copy:focus-visible { outline: 2px solid var(--md-primary); outline-offset: -2px; }
+.code-block .token:is(.comment, .prolog, .doctype) { color: var(--md-on-surface-variant); }
+.code-block .token:is(.keyword, .tag, .selector, .function) { color: var(--md-primary); }
+.code-block .token:is(.string, .char, .attr-value, .regex) { color: color-mix(in srgb, var(--tg-ok) 65%, var(--md-on-surface)); }
+.code-block .token:is(.constant, .boolean, .number, .symbol) { color: var(--md-favorite); }
+.code-block .token:is(.attr-name, .builtin, .class-name, .property) { color: var(--md-error); }
 .msg .text img[aria-busy="true"] {
   inline-size: min(14em, 100%); min-block-size: 5em;
   border-radius: var(--md-shape-sm); background: var(--md-surface-container-high);

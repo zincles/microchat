@@ -113,6 +113,18 @@ async function copyReply(): Promise<void> {
     toast?.("复制失败，请手动选取正文", "error");
   }
 }
+async function copyCode(event: MouseEvent): Promise<void> {
+  if (!(event.target instanceof Element)) return;
+  const button = event.target.closest("button.code-copy");
+  const code = button?.closest(".code-block")?.querySelector("pre > code");
+  if (!code) return;
+  try {
+    await writeClipboard(code.textContent ?? "");
+    toast?.("代码已复制", "ok");
+  } catch {
+    toast?.("复制失败，请手动选取代码", "error");
+  }
+}
 
 const replyActions = computed(() => {
   const extra: OverflowAction[] = [];
@@ -136,9 +148,10 @@ const replyActions = computed(() => {
 const inlineTools = computed(() => props.candidate ? [] : props.tools.filter(showToolDetails.value ? hasToolPosition : inlineHostedTool));
 const legacyTools = computed(() => showToolDetails.value ? props.tools.filter((tool) => !hasToolPosition(tool)) : []);
 const parts = computed(() => splitState(props.content, inlineTools.value.some((tool) => tool.body_offset !== undefined)));
-const bodyHtml = computed(() => renderMarkdown(parts.value.cleaned, { macros: props.macros }));
+const markdownOptions = computed(() => ({ macros: props.macros, highlightCode: !props.streaming }));
+const bodyHtml = computed(() => renderMarkdown(parts.value.cleaned, markdownOptions.value));
 const toolTimeline = computed(() => buildToolTimeline(parts.value.cleaned, inlineTools.value, parts.value.projection, props.streaming).map((part) => (
-  part.kind === "text" ? { ...part, html: renderMarkdown(part.text, { macros: props.macros }) } : part
+  part.kind === "text" ? { ...part, html: renderMarkdown(part.text, markdownOptions.value) } : part
 )));
 const reasoningHtml = computed(() => renderMacroHtml(props.reasoning, props.macros));
 // 公式确实比列宽时给右缘一道提示；字体加载/排版完成前不开放横滚，避免短暂白条。
@@ -189,7 +202,8 @@ function placeStreamCursor(): void {
   if (!props.streaming || !textEl.value || !box) { clearStreamCursor(); return; }
   const walker = document.createTreeWalker(textEl.value, NodeFilter.SHOW_TEXT, {
     acceptNode(node: Node): number {
-      return node.nodeValue?.trim() && !node.parentElement?.closest(".tool-card") ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+      return node.nodeValue?.trim() && !node.parentElement?.closest(".tool-card, .code-block-bar")
+        ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
     },
   });
   let last: Node | null = null;
@@ -283,7 +297,7 @@ watch(() => props.streaming, (s) => nextTick(() => {
           </a>
         </details>
       </template>
-      <div v-if="toolTimeline.length" ref="textEl" class="text text-timeline">
+      <div v-if="toolTimeline.length" ref="textEl" class="text text-timeline" @click="copyCode">
         <template v-for="(part, i) in toolTimeline" :key="part.kind === 'tool' ? `tool-${part.tool.source}-${part.tool.item_id || part.tool.id || i}` : `text-${i}`">
           <template v-if="part.kind === 'text'">
             <div v-if="part.html" class="text-segment" v-html="part.html"></div>
@@ -291,7 +305,7 @@ watch(() => props.streaming, (s) => nextTick(() => {
           <MessageToolCard v-else :tool="part.tool" :live="streaming" inline />
         </template>
       </div>
-      <div v-else ref="textEl" class="text" v-html="bodyHtml"></div>
+      <div v-else ref="textEl" class="text" @click="copyCode" v-html="bodyHtml"></div>
       <div v-if="!progressShown && streaming && !content && !reasoning && !toolHint && !tools.length" class="typing" role="status">
         <span class="typing-orbit" aria-hidden="true" v-html="ICONS.spark"></span>
         <span>{{ typingHint }}</span>

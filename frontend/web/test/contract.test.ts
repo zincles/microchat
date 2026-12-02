@@ -294,6 +294,32 @@ test("Markdown 渲染：加粗/斜体/下划线/行内码/删除线/引述；代
   assert.match(renderMarkdown("> OOC：题外话"), /<blockquote>/);
 });
 
+test("Markdown 代码块高亮 Godot 与 GLSL，并为任意语言保留可复制的源文本", () => {
+  const cases = [
+    ["glsl", "vec4 shade() { return vec4(1.0); }", /class="token keyword">vec4/],
+    ["gdshader", "shader_type canvas_item;\nvoid fragment() { COLOR = vec4(UV, 0.0, 1.0); }", /class="token godot-keyword keyword">shader_type/],
+    ["gdscript", "@export var count := 1\nfunc run():\n\tawait ready", /class="token annotation keyword">@export/],
+    ["ts", "const x: number = 1;", /class="token keyword">const/],
+  ] as const;
+  for (const [language, source, token] of cases) {
+    const html = renderMarkdown(`\`\`\`${language}\n${source}\n\`\`\``);
+    assert.match(html, token);
+    assert.match(html, /<button type="button" class="icon-btn code-copy" aria-label="复制代码"/);
+    assert.equal(html.match(/<code\b[^>]*>(.*?)<\/code>/s)?.[1].replace(/<[^>]+>/g, ""), source);
+  }
+  const source = 'if (a < b && c) { echo("&lt; <script>"); }';
+  const unknown = renderMarkdown(`\`\`\`unknown-lang\n${source}\n\`\`\``);
+  assert.match(unknown, /aria-label="复制代码"/);
+  assert.match(unknown, /a &lt; b &amp;&amp; c/);
+  assert.match(unknown, /&amp;lt; &lt;script>/);
+  assert.doesNotMatch(unknown, /class="token|<script>/);
+  const streaming = renderMarkdown("```javascript\nconst x = 1;\n```", { highlightCode: false });
+  assert.match(streaming, /<code class="language-javascript">const x = 1;<\/code>/);
+  const disabled = renderMarkdown("```gdscript\nvar x = 1\n```", { typeOn: id => id !== "code_block" });
+  assert.match(disabled, /```gdscript/);
+  assert.doesNotMatch(disabled, /code-copy/);
+});
+
 test("Mermaid：围栏输出延迟渲染占位；关掉 mermaid/代码块能退化", () => {
   const html = renderMarkdown("```mermaid\ngraph TD\nA-->B\n```");
   assert.match(html, /class="mermaid-figure"/, "Mermaid 围栏没有输出图占位");

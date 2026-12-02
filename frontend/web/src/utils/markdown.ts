@@ -8,15 +8,15 @@
 //   - **关掉的含义 = 原样显示**（把 `**粗**` 照字面画出来，而不是悄悄变成"粗"、更不是吃掉标记）；
 //   - 没有开关的东西（段落、纯文本）不受影响。
 //
-// 实现要点：用 `new Marked()` **每次渲染建一个实例**，只给"关掉的那几类"挂渲染器覆盖
-// （覆盖体 = 把 `token.raw` 转义后原样吐出）；**开着的类型一个都不覆盖** ⇒ 走 marked 自己的
-// 默认渲染。这样我们既不重写一遍渲染器（那必然与上游行为分岔），也不必手搓解析。
+// 每次渲染建一个 Marked 实例。禁用的类型原样显示，启用的块级代码带语言高亮和复制入口。
 //
 // XSS：转义**先行**（`&` 与 `<`），所以裸 HTML 永远进不来（`<div>` 之类根本到不了 marked）；
 // KaTeX 只吃占位里的原文（trust 关，不产 script）。
 import { Marked } from "marked";
 import type { RendererObject, TokenizerAndRendererExtension, Tokens } from "marked";
 import katex from "katex";
+import { ICONS } from "../assets/icons.ts";
+import { highlightCode } from "./codeHighlight.ts";
 import { markdownPrefs, markdownTypeOn, markdownTypes } from "./prefs.ts";
 import { restoreMacros, stashMacros, type MacroMap } from "./macros.ts";
 
@@ -39,9 +39,14 @@ function literalInline(raw: unknown): string {
   return esc(String(raw));
 }
 
-// fencedCode：普通围栏代码块（Mermaid 关掉 / 代码块关掉时的兜底）。
-function fencedCode(code: string, lang = "mermaid"): string {
-  return `<pre><code class="language-${esc(lang)}">${esc(code)}</code></pre>`;
+function fencedCode(code: string, hint: string, highlight: boolean): string {
+  const language = /^[\w+#.-]+/.exec(hint.trim().toLowerCase())?.[0] ?? "";
+  const colored = highlight && language ? highlightCode(code, language) : undefined;
+  const className = language ? ` class="language-${language}"` : "";
+  return `<div class="code-block"><div class="code-block-bar">`
+    + `<span>${language || "纯文本"}</span>`
+    + `<button type="button" class="icon-btn code-copy" aria-label="复制代码" title="复制代码"><span aria-hidden="true">${ICONS.copy}</span></button>`
+    + `</div><pre><code${className}>${colored ?? esc(code)}</code></pre></div>\n`;
 }
 
 // mermaidFigure：Mermaid 的**延迟渲染占位**。正文先输出源码（没有 JS / 正在流式时也能读），
@@ -130,7 +135,7 @@ const INLINE_TYPES: Record<string, string> = {
 };
 
 // buildMarked：按当前开关造一个实例。
-function buildMarked(): Marked {
+function buildMarked(highlight: boolean): Marked {
   const instance = new Marked({
     // `breaks`：单个换行要不要断行。默认开（保持 2026-11-01 之前的观感）。
     breaks: on("breaks"),
@@ -145,6 +150,14 @@ function buildMarked(): Marked {
   for (const [id, name] of Object.entries(BLOCK_TYPES)) {
     if (on(id)) continue;
     renderer[name] = (token) => literalBlock(token.raw ?? "");
+  }
+  if (on("code_block")) {
+    renderer.code = (token) => {
+      const { text, lang } = token as unknown as Tokens.Code;
+      // 输入给 Marked 前只转义了 & 和 <。还原一层，语法高亮才能读到实际运算符和标签。
+      const code = text.replace(/&(?:amp|lt);/g, entity => entity === "&amp;" ? "&" : "<");
+      return fencedCode(code, lang ?? "", highlight);
+    };
   }
 
   // 行内：关掉 ⇒ 那几个标记照字面显示。
@@ -178,6 +191,7 @@ function buildMarked(): Marked {
 export interface RenderOptions {
   typeOn?: TypeOn;
   enabled?: boolean;
+  highlightCode?: boolean;
   // 只读替换宏；不给就不替换（编辑器/内部调试）。
   macros?: MacroMap | null;
 }
@@ -258,7 +272,8 @@ export function renderMarkdown(text?: string | null, options: RenderOptions = {}
   // 数学抽完再把代码原文放回去，交给 marked 按正常代码块/行内代码解析。
   tmp = tmp.replace(/\u0000CODE(\d+)\u0000/g, (_m: string, index: string) => codeStash[Number(index)] ?? "");
 
-  let html = buildMarked().parse(esc(tmp), { async: false });
+  const highlight = options.highlightCode !== false;
+  let html = buildMarked(highlight).parse(esc(tmp), { async: false });
 
   // KaTeX：`katex` 那一类关掉 ⇒ 原文照字面（连同 `$` 一起显示）。
   const mathOn = on("katex");
@@ -288,7 +303,7 @@ export function renderMarkdown(text?: string | null, options: RenderOptions = {}
     const { code, fence } = mermaidStash[i];
     let rendered: string;
     if (!codeBlockOn) rendered = literalBlock(`${fence}mermaid\n${code}\n${fence}`);
-    else if (!mermaidOn) rendered = fencedCode(code);
+    else if (!mermaidOn) rendered = fencedCode(code, "mermaid", highlight);
     else rendered = mermaidFigure(code);
     const needle = `\u0000MERMAID${i}\u0000`;
     const wrapped = `<p>${needle}</p>`;
