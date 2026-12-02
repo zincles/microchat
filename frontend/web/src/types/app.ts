@@ -6,7 +6,6 @@ import type { ChatMessage } from "../utils/chatrows.ts";
 
 /** 消息列的一行：接口 Message + 纯展示字段。 */
 export type AppRow = ChatMessage & {
-  phase?: "sending" | "waiting" | "";
   step?: number;
   durationMs?: number | null;
 };

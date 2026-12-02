@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { effectScope, nextTick, shallowRef, watch } from "vue";
 import { useSessionWindow, type SessionWindowDeps } from "../src/composables/useSessionWindow.ts";
-import type { Message } from "../src/api/types.ts";
+import type { Message, Summary } from "../src/api/types.ts";
+import { buildChatRows } from "../src/utils/chatrows.ts";
 import { applyReadingPosition, captureReadingPosition } from "../src/utils/readingPosition.ts";
 import { recallWindow } from "../src/utils/windowcache.ts";
 
@@ -45,7 +46,7 @@ test("阅读锚保留首个可见行及行内偏移；锚消失时钳住像素�
   assert.equal(p.scrollTop, 460);
 });
 
-function fixture(t: TestContext, options: { beforeLast?: () => Promise<void>; onWindowLoaded?: () => void } = {}) {
+function fixture(t: TestContext, options: { beforeLast?: () => Promise<void>; onWindowLoaded?: () => void; canReconcile?: () => boolean } = {}) {
   const pane = new Pane();
   const element = shallowRef<HTMLElement | null>(null);
   const scope = effectScope();
@@ -54,6 +55,7 @@ function fixture(t: TestContext, options: { beforeLast?: () => Promise<void>; on
   const messages: Message[] = Array.from({ length: 12 }, (_, n) => ({
     idx: n + 1, id: `m${n + 1}`, role: "user", content: "正文", session_id: "A", created_at: 0, updated_at: 0,
   }));
+  const summaries: Summary[] = [];
   const ranges: Array<[number, number]> = [];
   const revisions: { summaries?: string | null; recent?: string | null; ranges?: string | null } = {
     summaries: "r1", recent: "r1", ranges: "r1",
@@ -62,11 +64,12 @@ function fixture(t: TestContext, options: { beforeLast?: () => Promise<void>; on
     if (key in revisions) callback?.(revisions[key] ?? null);
   };
   const api: SessionWindowDeps["api"] = {
-    async listSummaries(_id, captureRevision) { capture("summaries", captureRevision); return []; },
+    async listSummaries(_id, captureRevision) { capture("summaries", captureRevision); return summaries.slice(); },
     async listMessagesLast(_id, limit, captureRevision) {
-      await options.beforeLast?.();
+      const snapshot = messages.slice(-limit);
       capture("recent", captureRevision);
-      return messages.slice(-limit);
+      await options.beforeLast?.();
+      return snapshot;
     },
     async messageRanges(_id, wanted, captureRevision) {
       capture("ranges", captureRevision);
@@ -79,10 +82,11 @@ function fixture(t: TestContext, options: { beforeLast?: () => Promise<void>; on
     api, getSessionID: () => session.id, getEpoch: () => session.epoch, getLocalRev: () => 0, isDraft: () => false,
     toast: assert.fail, pane: element,
     onWindowLoaded: options.onWindowLoaded,
+    canReconcile: options.canReconcile,
   }))!;
   view.loadingSession.value = false;
   element.value = pane.element;
-  return { view, pane, ranges, revisions, session, messages };
+  return { view, pane, ranges, revisions, session, messages, summaries };
 }
 
 test("加载更早历史后缓存保留整页，缓存失效仍从书签页拉起；隐藏或骨架不覆盖真书签", async (t) => {
@@ -288,4 +292,67 @@ test("混合、缺失或分页不匹配的修订不会标记窗口", async (t) =
   await paged.view.loadMore();
   assert.equal(paged.view.hasHistoryRevision("r1"), false);
   assert.equal(recallWindow(paged.view.windowCache, "A")?.historyRevision, undefined);
+});
+
+test("删除后立刻发送：迟到的历史请求不能恢复旧正文或摘要，也不能盖掉新消息", async (t) => {
+  const gate = Promise.withResolvers<void>();
+  let pending = false;
+  let delay = false;
+  const { view, messages, summaries } = fixture(t, {
+    beforeLast: async () => { if (delay) await gate.promise; },
+    canReconcile: () => !pending,
+  });
+  summaries.push({
+    id: "old-summary", session_id: "A", begin_idx: 10, end_idx: 11, text: "已删除的摘要",
+    type: "message", blocks: 1, tokens: 4, source_ids: [], provider: "", model: "",
+    prompt_version: 0, dirty: false, created_at: 0,
+  });
+  view.windowLimit.value = 4;
+  const visible = () => buildChatRows({
+    segments: view.vueSegments.value, windowFrom: view.windowFrom.value, messages: view.vueMessages.value,
+  }).map(row => row.key);
+  await view.loadWindow({ reset: true, scroll: false });
+  assert.deepEqual(visible(), ["m8", "m9", "sum-old-summary", "m12"]);
+
+  delay = true;
+  const stale = view.reloadWindow({ scroll: false });
+  const deletedIds = messages.splice(9).map(m => m.id);
+  summaries.length = 0;
+  view.applyMessageDeletion("A", {
+    deleted_message_ids: deletedIds, deleted_summary_ids: ["old-summary"], last_deleted_message_id: "m12",
+    unlinked_message_ids: [], unlinked_summary_ids: [],
+  });
+  assert.deepEqual(visible(), ["m8", "m9"]);
+  pending = true;
+  view.vueMessages.value.push({ id: "new-user", role: "user", content: "新消息" });
+  gate.resolve();
+  await stale;
+  assert.deepEqual(visible(), ["m8", "m9", "new-user"]);
+  assert.equal(recallWindow(view.windowCache, "A"), null);
+
+  pending = false;
+  messages.push({ ...messages[8], id: "m13", idx: 10, content: "新消息" });
+  assert.equal(await view.reloadWindow({ scroll: false }), true);
+  assert.deepEqual(visible(), ["m8", "m9", "m13"]);
+});
+
+test("删除后切回会话：已发出的预取不能复用或恢复已删除的后缀", async (t) => {
+  const gate = Promise.withResolvers<void>();
+  let delay = true;
+  const { view, session, messages } = fixture(t, { beforeLast: async () => { if (delay) await gate.promise; } });
+  session.id = "B";
+  view.prefetchSession("A");
+  delay = false;
+  const deletedIds = messages.splice(10).map(m => m.id);
+  view.applyMessageDeletion("A", {
+    deleted_message_ids: deletedIds, deleted_summary_ids: [], last_deleted_message_id: "m12",
+    unlinked_message_ids: [], unlinked_summary_ids: [],
+  });
+  session.id = "A";
+  session.epoch++;
+  const fresh = view.loadWindow({ reset: true, scroll: false });
+  gate.resolve();
+  await fresh;
+  assert.deepEqual(view.vueMessages.value.map(row => row.messageId), ["m6", "m7", "m8", "m9", "m10"]);
+  assert.deepEqual(recallWindow(view.windowCache, "A")?.rows.map(row => row.messageId), ["m6", "m7", "m8", "m9", "m10"]);
 });

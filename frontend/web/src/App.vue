@@ -431,7 +431,7 @@ const messagesPane = useTemplateRef<HTMLElement>("messages-pane");
 const {
   vueMessages, vueSegments, loadingSession, loadingMore, windowLimit, windowFrom, summaryMsgs, summaryErrors, openSummaries, windowCache,
   toRow, loadWindow, reloadWindow, reloadWindowKeepingScroll, loadMore, prefetchSession,
-  restoreCachedWindow, hasHistoryRevision, onSummaryToggle, resetWindowRequests,
+  restoreCachedWindow, hasHistoryRevision, onSummaryToggle, resetWindowRequests, applyMessageDeletion,
   rememberReadingPosition, restoreReadingPosition, forgetReadingPosition,
   awayFromLatest, hasNewReply, onReadingScroll, jumpToLatest, resetReadingTail, noteNewReply,
 } = useSessionWindow({
@@ -858,8 +858,8 @@ function onBubbleEdit(mid: string | null | undefined): void {
 // 执行时 409（conflict：末尾变了，别人删过/改过）⇒ **重新预览再确认**（最多三轮），
 // 不是干弹一个错（AGENTS 的口径：核对字段不符 ⇒ 409 ⇒ 重新预览）。
 const messageDeletionRequests = reactive(new Map<string, "request" | "confirm">());
-async function deleteMessagesFlow(sid: string, mid: string, confirmTextFor: ConfirmText): Promise<boolean> {
-  if (messageDeletionRequests.has(mid)) return false;
+async function deleteMessagesFlow(sid: string, mid: string, confirmTextFor: ConfirmText): Promise<void> {
+  if (messageDeletionRequests.has(mid)) return;
   try {
     for (let i = 0; i < 3; i++) {
       messageDeletionRequests.set(mid, "request");
@@ -867,21 +867,34 @@ async function deleteMessagesFlow(sid: string, mid: string, confirmTextFor: Conf
         toast(`删除预览失败：${errText(err)}`, "error");
         return null;
       });
-      if (!plan || sid !== sessionID) return false;
+      if (!plan || sid !== sessionID) return;
       messageDeletionRequests.set(mid, "confirm");
-      if (!(await askConfirm(confirmTextFor(plan), { destructive: true, action: "删除消息" })) || sid !== sessionID) return false;
+      if (!(await askConfirm(confirmTextFor(plan), { destructive: true, action: "删除消息" })) || sid !== sessionID) return;
       messageDeletionRequests.set(mid, "request");
+      let deleted: DeletionPlan;
       try {
-        await api.deleteMessages(sid, mid, plan.last_deleted_message_id);
-        localRev++; // 删完消息列已经变了（等这一发重新拉窗口）
+        deleted = await api.deleteMessages(sid, mid, plan.last_deleted_message_id);
       } catch (err) {
         if (errCode(err) === "conflict" && i < 2) { toast("末尾变了：重新预览一眼再删", "error"); continue; }
         toast(`删除失败：${errText(err)}`, "error");
-        return false;
+        return;
       }
-      return true;
+      if (sid === sessionID) localRev++;
+      applyMessageDeletion(sid, deleted);
+      if (sid !== sessionID) return;
+      const my = epoch;
+      if (!vueMessages.value.some(row => row.stream)) {
+        try { await reloadWindowKeepingScroll({ onlyIfUnchanged: true }); }
+        catch (err) {
+          if (my === epoch) toast(`消息已删除，但刷新历史失败：${errText(err)}`, "error");
+        }
+      }
+      if (my === epoch) {
+        refreshStateView(sid);
+        refreshRerolls();
+      }
+      return;
     }
-    return false;
   } finally {
     messageDeletionRequests.delete(mid);
   }
@@ -890,17 +903,12 @@ async function onBubbleDelete(mid: string | null | undefined, isLast: boolean): 
   if (!mid) return;
   const sid = sessionID;
   if (!sid) return;
-  const my = epoch;
-  const ok = await deleteMessagesFlow(sid, mid, (plan) => {
+  await deleteMessagesFlow(sid, mid, (plan) => {
     const suffix = isLast
       ? "确认删除这条？"
       : `这不是最后一条：删它会连同之后 ${plan.deleted_message_ids.length - 1} 条一起删，确认？`;
     return `${deletionPlanSummary(plan)}，${suffix}`;
   });
-  if (!ok || my !== epoch) return;
-  await reloadWindow();
-  refreshStateView(sid);
-  refreshRerolls();
 }
 // —— 重摇（尾条气泡的 ⟳ / ◀ ▶ 与 /reroll 命令共用）——
 // 重摇就地换正文、UUID 不变；「续写」和 /resend 才会按现有历史追加一轮。
@@ -1470,8 +1478,6 @@ const { runCommand } = useCommands({
   stopCurrent,
   resend,
   reloadWindow,
-  refreshStateView,
-  refreshRerolls,
   openMessageEditor,
   openSummaryEdit,
   deleteMessagesFlow,

@@ -1670,6 +1670,9 @@ test("气泡正文：合成流 > 正在摇的那条（空白起步）> 库内字
   const streamRow = { stream: true, content: "", reasoning: "" };
   assert.equal(bubbleText(streamRow, { streamText: "正在吐" }), "正在吐"); // 一轮的合成流优先
   assert.equal(bubbleText(streamRow, { streamText: null }), "");
+  const sending = { ...streamRow, phase: "sending" };
+  assert.equal(bubbleText(sending, { streamText: "上一轮已删除的正文" }), "");
+  assert.equal(bubbleText(sending, { field: "reasoning", streamText: "上一轮已删除的思考" }), "");
 });
 
 // 滚动隐藏上下栏（2026-10-17 用户定，触屏默认开）：进度与位移**成正比**、一次只藏一边、

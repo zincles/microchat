@@ -5,7 +5,7 @@
 // 摘要卡展开是另一条按需路径。口径与纯算法在 utils/chatrows.ts。
 import { nextTick, reactive, ref, shallowRef, watch } from "vue";
 import type { Ref } from "vue";
-import type { Message, Summary } from "../api/types.ts";
+import type { DeletionPlan, Message, Summary } from "../api/types.ts";
 import { atReadingTail, applyReadingPosition, captureReadingPosition, readingPaneVisible } from "../utils/readingPosition.ts";
 import type { ReadingPosition } from "../utils/readingPosition.ts";
 import {
@@ -51,6 +51,7 @@ export interface SessionWindow {
   loadWindow: (opts?: { reset?: boolean; resume?: boolean; scroll?: boolean; onlyIfUnchanged?: boolean }) => Promise<boolean>;
   restoreCachedWindow: (id: string) => boolean;
   hasHistoryRevision: (revision?: string) => boolean;
+  applyMessageDeletion: (id: string, plan: DeletionPlan) => void;
   reloadWindow: (opts?: { scroll?: boolean; onlyIfUnchanged?: boolean }) => Promise<boolean>;
   reloadWindowKeepingScroll: (opts?: { onlyIfUnchanged?: boolean }) => Promise<boolean>;
   rememberReadingPosition: () => void;
@@ -119,7 +120,7 @@ export function useSessionWindow({
   const openSummaries = new Set<string>();
   const windowCache = new Map<string, WindowSnapshot<AppRow, ChatSegment>>();
   const tailInflight = new Map<string, Promise<WindowSnapshot<AppRow, ChatSegment>>>();
-  const prefetching = new Set<string>();
+  const prefetching = new Map<string, symbol>();
   const prefetchedAt = new Map<string, number>();
   let prefetchActive = 0;
   // 文本窗口按 LRU 淘汰；轻量书签另存，旧窗口没命中时仍能从读过的那一页取数。
@@ -133,6 +134,7 @@ export function useSessionWindow({
   let loadedRevision: string | undefined;
   let loadedRevisionSession: string | null = null;
   let loadedRevisionEpoch: number | null = null;
+  let lastDeletion: { localRev: number } | undefined;
 
   function markLoadedRevision(revision: string | undefined): void {
     loadedRevision = revision;
@@ -146,6 +148,32 @@ export function useSessionWindow({
     loadingMore.value = false;
     summaryErrors.clear();
     summaryRequests.clear();
+  }
+
+  function applyMessageDeletion(id: string, plan: DeletionPlan): void {
+    windowCache.delete(id);
+    prefetching.delete(id);
+    prefetchedAt.delete(id);
+    for (const key of tailInflight.keys()) {
+      if (key.startsWith(`${id}:`)) tailInflight.delete(key);
+    }
+    if (id !== getSessionID()) return;
+
+    lastDeletion = { localRev: getLocalRev() };
+    markLoadedRevision(undefined);
+    const cut = vueMessages.value.find(row => row.messageId === plan.deleted_message_ids[0])?.idx;
+    const messages = new Set(plan.deleted_message_ids);
+    const summaries = new Set(plan.deleted_summary_ids);
+    vueMessages.value = vueMessages.value.filter(row => !row.messageId || !messages.has(row.messageId));
+    vueSegments.value = vueSegments.value.filter(seg => seg.kind === "summary"
+      ? !summaries.has(seg.id)
+      : cut == null || seg.idx < cut);
+    for (const summary of summaries) {
+      summaryMsgs.delete(summary);
+      summaryErrors.delete(summary);
+      summaryRequests.delete(summary);
+      openSummaries.delete(summary);
+    }
   }
 
   function syncTail(el: HTMLElement): void {
@@ -292,7 +320,9 @@ export function useSessionWindow({
     const key = `${id}:${limit}`;
     const hit = tailInflight.get(key);
     if (hit) return hit;
-    const p = fetchWindowNow(id, { from, limit }).finally(() => tailInflight.delete(key));
+    const p = fetchWindowNow(id, { from, limit }).finally(() => {
+      if (tailInflight.get(key) === p) tailInflight.delete(key);
+    });
     tailInflight.set(key, p);
     return p;
   }
@@ -344,6 +374,7 @@ export function useSessionWindow({
     const sid = getSessionID();
     const my = getEpoch();
     const rev = onlyIfUnchanged ? getLocalRev() : -1;
+    const deletion = lastDeletion;
     if (!sid) return false;
     const previousFrom = windowFrom.value;
     const snap = await fetchWindow(sid, {
@@ -351,6 +382,11 @@ export function useSessionWindow({
       limit: windowLimit.value,
     });
     if (my !== getEpoch() || sid !== getSessionID()) return false;
+    if (deletion !== lastDeletion) {
+      // 必须刷新的调用重新取数；若已发起新轮，就由新轮收尾对齐历史。
+      if (onlyIfUnchanged || lastDeletion?.localRev !== getLocalRev() || !(canReconcile?.() ?? true)) return false;
+      return loadWindow({ reset, resume, scroll });
+    }
     if (previousFrom !== windowFrom.value) {
       // 后台刷新可以让位；生成收尾必须按已经扩大了的窗口重新取，不能留下合成消息。
       return !onlyIfUnchanged && scroll === "keep" && loadWindow({ scroll });
@@ -396,13 +432,15 @@ export function useSessionWindow({
     // 老窗口已被淘汰：尾页预取既缺锚也可能压掉翻过的页；只有真切回来才拉这一大片历史。
     if (resumeFrom(id) !== null) return;
     prefetchActive++;
-    prefetching.add(id);
+    const request = Symbol();
+    prefetching.set(id, request);
     fetchWindow(id).then((snap) => {
+      if (prefetching.get(id) !== request) return;
       if (!windowCache.has(id)) rememberWindow(windowCache, id, snap);
       prefetchedAt.set(id, Date.now());
     }).catch(() => {}).finally(() => {
       prefetchActive--;
-      prefetching.delete(id);
+      if (prefetching.get(id) === request) prefetching.delete(id);
     });
   }
 
@@ -463,7 +501,7 @@ export function useSessionWindow({
   return {
     vueMessages, vueSegments, loadingSession, loadingMore, windowLimit, windowFrom, summaryMsgs, summaryErrors, openSummaries, windowCache,
     toRow, fetchWindow, loadWindow, reloadWindow, reloadWindowKeepingScroll, loadMore, resetWindowRequests, prefetchSession,
-    restoreCachedWindow, hasHistoryRevision,
+    restoreCachedWindow, hasHistoryRevision, applyMessageDeletion,
     rememberReadingPosition, restoreReadingPosition, forgetReadingPosition,
     awayFromLatest, hasNewReply, onReadingScroll, jumpToLatest, resetReadingTail, noteNewReply,
     refreshSummaryMsgs, onSummaryToggle,

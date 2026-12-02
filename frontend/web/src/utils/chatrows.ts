@@ -42,6 +42,7 @@ export interface ChatMessage {
   reasoningMs?: number | null;
   usage?: Record<string, unknown> | null;
   stream?: boolean;
+  phase?: "sending" | "waiting" | "";
   noIdx?: boolean;
   tool?: { kind: string; state: string } | null;
   sources?: { type?: string; url: string; title?: string }[];
@@ -389,7 +390,7 @@ export function bubbleText(
     previewText?: string | null;
   } = {},
 ): string {
-  if (msg?.stream) return streamText ?? "";
+  if (msg?.stream) return msg.phase === "sending" ? "" : streamText ?? "";
   if (live) return previewText ?? "";
   return msg?.[field] ?? "";
 }

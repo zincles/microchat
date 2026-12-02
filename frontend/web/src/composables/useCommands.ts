@@ -5,7 +5,7 @@
 import type { Ref } from "vue";
 import { COMMAND_META } from "../utils/commands.ts";
 import { deletionPlanSummary } from "../utils/format.ts";
-import type { Agent, ProviderView, SessionView, Summary } from "../api/types.ts";
+import type { Agent, DeletionPlan, ProviderView, SessionView, Summary } from "../api/types.ts";
 import type { AppRow, ConfirmOptions, EditableSummary, PickerItem } from "../types/app.ts";
 import type { ChatSummary } from "../utils/chatrows.ts";
 
@@ -41,16 +41,14 @@ export interface CommandsDeps {
   stopCurrent: () => Promise<void>;
   resend: () => Promise<void>;
   reloadWindow: () => Promise<boolean>;
-  refreshStateView: (id?: string | null) => void;
-  refreshRerolls: () => Promise<unknown>;
   openMessageEditor: (message: AppRow, startWithReasoning?: boolean) => void;
   openSummaryEdit: (sum: EditableSummary | ChatSummary | null) => void;
-  deleteMessagesFlow: (sid: string, mid: string, confirmTextFor: (plan: import("../api/types.ts").DeletionPlan) => string) => Promise<boolean>;
+  deleteMessagesFlow: (sid: string, mid: string, confirmTextFor: (plan: DeletionPlan) => string) => Promise<void>;
 }
 
 export function useCommands({
   api, toast, overlaysRef, getSessionID, getEpoch, isDraft, isFlow, vueMessages, startDraft, enterSession,
-  fillModelSelect, compactNow, rerollNow, stopCurrent, resend, reloadWindow, refreshStateView, refreshRerolls,
+  fillModelSelect, compactNow, rerollNow, stopCurrent, resend, reloadWindow,
   openMessageEditor, openSummaryEdit, deleteMessagesFlow,
 }: CommandsDeps) {
   const runners: Record<string, (args: string[]) => Promise<unknown>> = {
@@ -111,12 +109,8 @@ export function useCommands({
         })),
         async (it: PickerItem) => {
           const target = it.value as AppRow;
-          const ok = await deleteMessagesFlow(sid, String(target.id),
+          await deleteMessagesFlow(sid, String(target.id),
             (plan) => `${deletionPlanSummary(plan)}，确认删 #${target.idx} 及之后？`);
-          if (!ok || sid !== getSessionID()) return;
-          await reloadWindow();
-          refreshStateView(sid);
-          refreshRerolls();
         },
       );
     },
