@@ -6,6 +6,7 @@ export function useOverlayLayout() {
   let controls: HTMLElement | null = null;
   let form: HTMLElement | null = null;
   let overlays: HTMLElement | null = null;
+  let content: HTMLElement | null = null;
 
   function liftOverlays(): void {
     if (!app || !chat || !controls || !form || !overlays) return;
@@ -27,7 +28,7 @@ export function useOverlayLayout() {
 
   function onMoveEnd(event: TransitionEvent): void {
     // 滚动藏栏和工作区切换会平移输入卡，不改变它的尺寸。
-    if (event.target === form || event.target === controls || (event.target instanceof HTMLElement && event.target.classList.contains("v-window-item"))) liftOverlays();
+    if (event.target === content || event.target === form || event.target === controls || (event.target instanceof HTMLElement && event.target.classList.contains("v-window-item"))) liftOverlays();
   }
 
   function install(): void {
@@ -36,8 +37,10 @@ export function useOverlayLayout() {
     controls = document.getElementById("chat-controls");
     form = document.getElementById("composer");
     overlays = document.getElementById("overlays-vue");
+    content = document.getElementById("content");
     liftOverlays();
     chat?.addEventListener("transitionend", onMoveEnd);
+    content?.addEventListener("transitionend", onMoveEnd);
     if (typeof ResizeObserver !== "undefined") {
       observer = new ResizeObserver(liftOverlays);
       // 空草稿切换会改变消息区高度；视口或侧栏变化则会改变工作区。
@@ -50,6 +53,7 @@ export function useOverlayLayout() {
   function uninstall(): void {
     observer?.disconnect();
     chat?.removeEventListener("transitionend", onMoveEnd);
+    content?.removeEventListener("transitionend", onMoveEnd);
   }
 
   return { liftOverlays, install, uninstall };

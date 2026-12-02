@@ -606,25 +606,28 @@ code, pre, kbd, samp { font-family: var(--app-font-mono, ui-monospace, SFMono-Re
   .session-reveal-enter-active { transition: none; }
   .session-reveal-enter-from { opacity: 1; }
 }
-/* 抽屉遮罩（只在窄屏显示；点一下 = 收起左栏）：与栏的状态由 CSS 兄弟选择器联动，不用 JS 状态。 */
+/* 左栏展开时，透明触摸区仅负责点击收起；聊天整体移到抽屉右侧，不压暗也不遮挡。 */
 /* 2026-10-29：右栏搬进上下文工作区 ⇒ `#scrim-right` 与 ≤1100 那段右抽屉规则一起删了
  * （右抽屉不存在，断点也只剩 700 这一个）。 */
 #scrim-left { display: none; }
 /* 手机（≤700）：左会话栏改"抽屉"（不再是顶部 30vh 死条）—— [◧] 调出/收起，选中会话自动收。 */
 /* 断点 700 与 App.vue 的 BP 常量同源，改一处要改两处。 */
 @media (max-width: 700px) {
-  #sessions-bar { position: fixed; inset: 0 auto 0 0; z-index: 16; width: min(86vw, 340px); max-height: none; border-right: 1px solid var(--line); transform: none; opacity: 1; visibility: visible; transition: transform var(--md-dur-250) var(--md-ease-standard), visibility 0s linear var(--md-dur-250); box-shadow: var(--md-elev-3); }
-  #sessions-bar.v-navigation-drawer { position: fixed !important; inset: 0 auto 0 0 !important; width: min(86vw, 340px) !important; height: 100% !important; max-height: none; }
+  #columns { --left-drawer-width: min(86vw, 340px); }
+  #sessions-bar { position: fixed; inset: 0 auto 0 0; z-index: 16; width: var(--left-drawer-width); max-height: none; border-right: 1px solid var(--line); transform: none; opacity: 1; visibility: visible; transition: transform var(--md-dur-250) var(--md-ease-standard), visibility 0s linear var(--md-dur-250); box-shadow: var(--md-elev-3); }
+  #sessions-bar.v-navigation-drawer { position: fixed !important; inset: 0 auto 0 0 !important; width: var(--left-drawer-width) !important; height: 100% !important; max-height: none; }
   #sessions-bar.collapsed { transform: translateX(-102%) !important; max-width: none; opacity: 1; visibility: hidden; }
-  #scrim-left { display: block; position: fixed; inset: 0; z-index: 15; background: rgb(0 0 0 / 45%); opacity: 0; pointer-events: none; transition: opacity var(--md-dur-200) var(--md-ease-standard); }
-  #sessions-bar:not(.collapsed) ~ #scrim-left { opacity: 1; pointer-events: auto; }
+  #content { transition: transform var(--md-dur-250) var(--md-ease-standard); }
+  #sessions-bar:not(.collapsed) ~ #content { transform: translateX(var(--left-drawer-width)); }
+  #scrim-left { display: block; position: fixed; inset: 0; z-index: 15; background: transparent; opacity: 0; pointer-events: none; transition: left var(--md-dur-250) var(--md-ease-standard), opacity var(--md-dur-200) var(--md-ease-standard); }
+  #sessions-bar:not(.collapsed) ~ #scrim-left { left: var(--left-drawer-width); opacity: 1; pointer-events: none; }
   #chat-col { --chat-inset: calc(2 * var(--chat-space)); }
   .workspace-controls { padding-inline: var(--chat-space); gap: calc(var(--chat-space) / 2); }
   /* Vuetify VTab 默认 min-width 90 ⇒ 四个 tab 在 390px 下会溢出、show-arrows 吃掉 104px。
    * 窄屏压到内容宽度；再窄也还是 Vuetify 的 slide group 横滚。 */
   #app .settings-tabs .v-tab, #app .agent-tabs .v-tab { min-width: 0; padding-inline: 0.6em; }
 }
-@media (prefers-reduced-motion: reduce) { #sessions-bar, #scrim-left { transition: none; } }
+@media (prefers-reduced-motion: reduce) { #sessions-bar, #content, #scrim-left { transition: none; } }
 .bar-head { display: flex; justify-content: space-between; align-items: center; padding: 0.7em 0.8em 0.3em; color: var(--tg-hint); font-size: 0.85em; }
 .bar-head .icon-btn { font-size: 1em; padding: 0.2em 0.35em; }
 /* 右栏双 tab（载荷/状态）：标题行变 tab 条，选中亮。 */

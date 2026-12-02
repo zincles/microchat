@@ -117,6 +117,7 @@ const {
 
 const {
   leftHidden,
+  leftDrawerMode,
   workspace,
   selectWorkspace,
   toggleLeft,
@@ -1844,14 +1845,14 @@ onUnmounted(() => {
       <div id="content">
       <AccountPane v-if="accountOpen" @back="leaveAccount">
         <template #sidebar-toggle>
-          <SidebarToggle v-if="leftHidden" id="sidebar-open" @click="toggleLeftFromButton" />
+          <SidebarToggle v-if="leftHidden || leftDrawerMode" id="sidebar-open" @click="toggleLeftFromButton" />
         </template>
       </AccountPane>
       <ImageWorkspace v-if="imageOpened" v-show="imageVisible" v-model:tab="imageTab" :active="imageVisible"
         :new-draft="imageDraft" :jobs="imageJobs" :work-job="imageWorkJob" :work-group="imageGroupId"
         :ask="askConfirm" @submit="submitImage" @open-work="openImageJob">
         <template #sidebar-toggle>
-          <SidebarToggle v-if="imageVisible && leftHidden" id="sidebar-open" @click="toggleLeftFromButton" />
+          <SidebarToggle v-if="imageVisible && (leftHidden || leftDrawerMode)" id="sidebar-open" @click="toggleLeftFromButton" />
         </template>
       </ImageWorkspace>
       <section id="chat-col" v-show="chatVisible">
@@ -1867,7 +1868,7 @@ onUnmounted(() => {
       @save-model-default="saveCurrentModelDefault"
     >
       <template #sidebar-toggle>
-        <SidebarToggle v-if="chatVisible && leftHidden" id="sidebar-open" @click="toggleLeftFromButton" />
+        <SidebarToggle v-if="chatVisible && (leftHidden || leftDrawerMode)" id="sidebar-open" @click="toggleLeftFromButton" />
       </template>
     </ChatControls>
         <!-- 聊天 / 上下文：VTabsWindow 真正负责左右滑动；顶栏的 VTabs 只管 tab 条。 -->

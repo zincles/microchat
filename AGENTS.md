@@ -1148,13 +1148,13 @@ Flow 的 `judge` 节点吃左侧 `state` 输入，节点配置里填 `provider`/
   **左栏外壳 = Vuetify `VApp` + `VNavigationDrawer`**（2026-11-07）：App 根是 `<VApp>`（外层挂载点已经有 `#app`；VApp 再带 id 会产生重复 id），
   `SessionBar` 根是 `VNavigationDrawer`（`:model-value="true" permanent :scrim="false" :touchless="true"`）——
   VApp 只作 layout provider，不引入 VMain。桌面用 CSS 把抽屉改成 `position: relative !important` 的 280px 布局列，
-  内容接 `.v-navigation-drawer__content` 的旧 flex 布局；移动端仍用现有 fixed 抽屉 + `#scrim-left` + 手势，
+  内容接 `.v-navigation-drawer__content` 的旧 flex 布局；移动端仍用 fixed 抽屉，开启时聊天列同步向右推，抽屉外仅留透明点按区用于收起，不遮暗聊天；窄屏手势边缘滑动也会联动推移。
   `.collapsed` 必须 `transform: translateX(-102%) !important`（否则被 VNavigationDrawer 的 inline transform 压住）。
   ⚠ **collapsed 必须是响应式类绑定**（App `:collapsed="leftHidden"` → SessionBar → VNavigationDrawer `:class`），
   不能只靠 `classList.toggle`：VNavigationDrawer 自己重渲染时会把手写 class 抹掉，表现是"点侧栏开关→关掉→立刻弹回"（2026-11-07 用户报）。
   ⚠ 直接在没有 VApp 的旧 `<aside>` 位置塞 VNavigationDrawer 会整栏不渲染（2026-11-06 实测）——必须保留 VApp 祖先。
   会话按**今天 / 昨天 / 一周内 / 一月内 / 更久**分组，高亮当前；每行一个「会话选项」菜单。`#content` 内聊天和设置互斥显示。
-  **聊天没有通栏顶栏。** 左上是模型按钮，右上是工作区切换；中间无背景且不挡点击。左栏打开时只在栏内收起，关闭时在聊天、上下文／工作流、设置、关于与账户页显示打开按钮；窄屏也可点遮罩收起。上下文环在输入卡内、发送键左侧。
+  **聊天没有通栏顶栏。** 左上是模型按钮，右上是工作区切换；中间无背景且不挡点击。桌面按左栏开合状态互斥显示打开键；窄屏的主聊天打开键常驻且可点击，左栏开合与手势拖动都将聊天列同步向右推，聊天露出部分保持交互，按钮或向左滑动可收起。上下文环在输入卡内、发送键左侧。
   聊天区的滚动口占满工作区；约束阅读宽度的是 `.messages-inner`，输入卡共用列宽。下方由 `--composer-h` 保留输入卡的实测高度，上方由 `--chat-controls-h` 给悬浮控件让位。
 - **生图**：左上复用对话的模型选择器，右上切换「工作 / 图库」。「工作」的画布固定在可视区，主图按剩余空间完整缩放。备选托盘有独立底色和滚动区域，窄屏在主图下横向滚动。缩略图选项在悬停、键盘聚焦或触屏时可见，可删除指定版本。当前任务中再次提交或点「重新生成」会追加版本，成功图片仍全部进入全局图库。旧图各自作为独立绘图任务，删除最早一张也不影响其余版本的归属。
 - 接线全在 `src/App.vue`（SFC 直接挂模板）；`src/api/client.ts` 只调 `/api/v1`；`src/utils/` 放纯函数（contract 测试钉住请求形状）。

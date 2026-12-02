@@ -4152,7 +4152,7 @@ test("Markdown：中文标点前的 ** 粗体也能解析", () => {
 });
 
 // 2026-11-07 用户定：左栏用 Vuetify 原生 VNavigationDrawer；VApp 只作 layout provider。
-test("左栏：VApp + VNavigationDrawer（桌面是布局列，移动端是抽屉）", () => {
+test("左栏：VApp + VNavigationDrawer（桌面是布局列，手机打开时推开聊天）", () => {
   const app = readFileSync(join(SRC, "App.vue"), "utf8");
   const bar = readFileSync(join(SRC, "components", "SessionBar.vue"), "utf8");
   const css = readFileSync(join(SRC, "assets", "main.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
@@ -4165,6 +4165,11 @@ test("左栏：VApp + VNavigationDrawer（桌面是布局列，移动端是抽�
   assert.match(css, /#sessions-bar\.v-navigation-drawer \{[^}]*position:\s*relative !important/, "桌面抽屉没变成布局列");
   assert.match(css, /#sessions-bar > \.v-navigation-drawer__content \{[^}]*display:\s*flex[^}]*flex-direction:\s*column/, "抽屉内容没接上旧 flex 布局");
   assert.match(css, /#sessions-bar\.collapsed \{[^}]*translateX\(-102%\) !important/, "移动端收起没有滑出（被 inline transform 压住）");
+  assert.match(css, /#sessions-bar:not\(\.collapsed\) ~ #content \{[^}]*translateX\(var\(--left-drawer-width\)\)/, "打开左栏没有把聊天推到右侧");
+  assert.match(css, /#sessions-bar:not\(\.collapsed\) ~ #scrim-left \{[^}]*left:\s*var\(--left-drawer-width\)[^}]*pointer-events:\s*none/, "透明点按层遮住了聊天开关或聊天内容");
+  const side = readFileSync(join(SRC, "composables", "useSidePanels.ts"), "utf8");
+  assert.match(side, /d\.content\.style\.transform = `translateX\(\$\{d\.w \* p\}px\)`/, "手势拖动时聊天没有同步跟手推移");
+  assert.match(app, /leftHidden \|\| leftDrawerMode/, "移动端打开时主聊天按钮随面板状态消失");
 });
 
 test("工具状态：上游 kind/state 翻成一句人话", () => {

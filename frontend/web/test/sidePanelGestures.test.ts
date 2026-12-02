@@ -9,8 +9,8 @@ function touch(type: string, x: number, y: number, target?: EventTarget): Event 
   return event;
 }
 
-test("流式正文换掉原触点后仍可跟手展开抽屉，纵向滚动继续交给页面", (t) => {
-  const style = () => ({ transition: "", transform: "", opacity: "" });
+test("流式正文换掉原触点后仍可跟手推开聊天列，纵向滚动继续交给页面", (t) => {
+  const style = () => ({ transition: "", transform: "", opacity: "", left: "" });
   const classes = new Set<string>();
   const drawer = {
     style: style(),
@@ -21,12 +21,13 @@ test("流式正文换掉原触点后仍可跟手展开抽屉，纵向滚动继�
     getBoundingClientRect: () => ({ width: 200 }),
   };
   const scrim = { style: style() };
+  const content = { style: style() };
   const capture = new EventTarget();
   const globals = {
     window: { matchMedia: () => ({ matches: true }) },
     document: {
       querySelector: () => null,
-      getElementById: (id: string) => id === "sessions-bar" ? drawer : scrim,
+      getElementById: (id: string) => id === "sessions-bar" ? drawer : id === "content" ? content : scrim,
       addEventListener(type: string, listener: EventListener, options?: AddEventListenerOptions) {
         // 工作区吃掉冒泡阶段的 touchstart，只有捕获监听能接到它。
         if (options?.capture) capture.addEventListener(type, listener);
@@ -49,18 +50,22 @@ test("流式正文换掉原触点后仍可跟手展开抽屉，纵向滚动继�
   const panels = useSidePanels({ isOverlayOpen: () => false, onWorkspaceContext: assert.fail });
   panels.install();
   uninstall = panels.uninstall;
+  assert.equal(panels.leftDrawerMode.value, true);
   const originalParagraph = new EventTarget();
   capture.dispatchEvent(touch("touchstart", 20, 100, originalParagraph));
   // 下一帧已将这段正文从页面移除，触摸事件只有原节点可收。
   assert.equal(originalParagraph.dispatchEvent(touch("touchmove", 170, 104)), false);
   assert.equal(scrim.style.opacity, "0.75");
   assert.equal(drawer.style.transform, "translateX(-25.5%)");
+  assert.equal(content.style.transform, "translateX(150px)");
+  assert.equal(scrim.style.left, "150px");
   const release = touch("touchend", 170, 104);
   originalParagraph.dispatchEvent(release);
   assert.equal(release.cancelBubble, true);
   assert.equal(drawer.style.transform, "");
+  assert.equal(content.style.transform, "");
+  assert.equal(scrim.style.left, "");
   assert.equal(scrim.style.opacity, "");
-  assert.equal(panels.leftHidden.value, false);
 
   const nextParagraph = new EventTarget();
   capture.dispatchEvent(touch("touchstart", 170, 104, nextParagraph));
@@ -75,4 +80,6 @@ test("流式正文换掉原触点后仍可跟手展开抽屉，纵向滚动继�
   assert.equal(panels.leftHidden.value, true);
   assert.equal(drawer.style.transform, "");
   assert.equal(scrim.style.opacity, "");
+  assert.equal(content.style.transform, "");
+  assert.equal(scrim.style.left, "");
 });

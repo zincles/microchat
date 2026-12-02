@@ -29,6 +29,7 @@ interface PanelDrag {
   axis: Axis | null;
   pick: Drag | null;
   el: HTMLElement | null;
+  content: HTMLElement | null;
   scrim: HTMLElement | null;
   w: number;
   p: number;
@@ -43,6 +44,7 @@ export function useSidePanels({ isOverlayOpen, onWorkspaceContext }: SidePanelOp
   const leftHidden = ref(false);
   const workspace = ref<"chat" | "context">("chat");
   const mqlLeft = window.matchMedia?.(`(max-width: ${BP.leftDrawer}px)`) ?? null;
+  const leftDrawerMode = ref(!!mqlLeft?.matches);
   let panelDrag: PanelDrag | null = null;
 
   function narrowLeft(): boolean { return !!mqlLeft?.matches; }
@@ -53,6 +55,7 @@ export function useSidePanels({ isOverlayOpen, onWorkspaceContext }: SidePanelOp
   }
 
   function applySideStates(): void {
+    leftDrawerMode.value = narrowLeft();
     settleDrag(false);
     applySideToggle("sessions-bar", narrowLeft() ? true : barLeftHidden());
   }
@@ -88,7 +91,11 @@ export function useSidePanels({ isOverlayOpen, onWorkspaceContext }: SidePanelOp
     const off = d.pick?.bar === "left" ? -102 : 102; // 与 CSS 的 collapsed 位移一致
     d.tf = `translateX(${off * (1 - p)}%)`;
     d.el.style.transform = d.tf;
-    if (d.scrim) d.scrim.style.opacity = String(p);
+    if (d.content && d.pick?.bar === "left") d.content.style.transform = `translateX(${d.w * p}px)`;
+    if (d.scrim) {
+      d.scrim.style.left = `${d.w * p}px`;
+      d.scrim.style.opacity = String(p);
+    }
   }
 
   // watchDrag：跟手期间**守住**内联 transform。
@@ -121,7 +128,7 @@ export function useSidePanels({ isOverlayOpen, onWorkspaceContext }: SidePanelOp
     panelDrag = {
       listeners,
       x0: t.clientX, y0: t.clientY, axis: null, pick: null,
-      el: null, scrim: null, w: 0, p: 0, lastT: Date.now(), v: 0,
+      el: null, scrim: null, content: null, w: 0, p: 0, lastT: Date.now(), v: 0,
       tf: "", watch: null,
     };
     // 流式 Markdown 可能替换触点下的节点。后续事件仍发给原触点，但从脱离页面的节点无法冒泡到 document。
@@ -155,9 +162,11 @@ export function useSidePanels({ isOverlayOpen, onWorkspaceContext }: SidePanelOp
       d.p = pick.base; // 起点开度（开=0 / 关=1）；别动 d.lastT（第一枚 move 的 dt≈0）
       d.el = left;
       d.scrim = document.getElementById("scrim-left");
+      d.content = document.getElementById("content");
       d.w = d.el?.getBoundingClientRect().width || 300;
       if (d.el) d.el.style.transition = "none";
       if (d.scrim) d.scrim.style.transition = "none";
+      if (d.content) d.content.style.transition = "none";
       watchDrag(d); // 先盯住：下面的 applySideToggle 会触发重渲染，会覆写内联 transform
       applySideToggle("sessions-bar", false); // 拖起来先亮出来，位置全由内联管（下面马上写）
     }
@@ -186,7 +195,8 @@ export function useSidePanels({ isOverlayOpen, onWorkspaceContext }: SidePanelOp
     const open = resolveRelease(d.p, useVelocity && fresh ? d.v : 0) === "open";
     d.el.style.transition = ""; // 先还 CSS 过渡，再清内联 —— 吸附动画由它完成
     d.el.style.transform = "";
-    if (d.scrim) { d.scrim.style.transition = ""; d.scrim.style.opacity = ""; }
+    if (d.scrim) { d.scrim.style.transition = ""; d.scrim.style.left = ""; d.scrim.style.opacity = ""; }
+    if (d.content) { d.content.style.transition = ""; d.content.style.transform = ""; }
     applySideToggle("sessions-bar", !open);
   }
 
@@ -209,5 +219,5 @@ export function useSidePanels({ isOverlayOpen, onWorkspaceContext }: SidePanelOp
     mqlLeft?.removeEventListener?.("change", applySideStates);
   }
 
-  return { leftHidden, workspace, selectWorkspace, applySideToggle, toggleLeft, closeLeftDrawer, install, uninstall };
+  return { leftHidden, leftDrawerMode, workspace, selectWorkspace, applySideToggle, toggleLeft, closeLeftDrawer, install, uninstall };
 }
