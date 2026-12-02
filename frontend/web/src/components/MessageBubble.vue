@@ -96,11 +96,12 @@ const statusText = computed(() => {
 });
 const showToolDetails = computed(() => props.answerView === "full" && !props.candidate);
 
-// 流式期间还没正文 ⇒ 标签说"思考中…"；落库后才是"思考过程（2.1s）"（那会儿才有用时）。
-const typingHint = computed(() =>
-  props.phase === "sending" ? "正在向后端发送请求…" : "等待 Provider 响应…",
-);
+const typingHint = computed(() => {
+  if (props.progressShown || !props.streaming || props.content || props.reasoning || toolHint.value || props.tools.length) return "";
+  return props.phase === "sending" ? "正在向后端发送请求…" : "等待 Provider 响应…";
+});
 const toolHint = computed(() => props.candidate ? "" : toolRunHint(props.tool));
+// 流式期间还没正文 ⇒ 标签说"思考中…"；落库后才是"思考过程（2.1s）"。
 const thinkLabel = computed(() =>
   props.streaming && !props.content ? "思考中…" : formatThinkLabel(props.reasoningMs),
 );
@@ -317,10 +318,17 @@ watch(() => props.streaming, (s) => nextTick(() => {
           <MessageToolCard v-else :tool="part.tool" :live="streaming" inline />
         </template>
       </div>
-      <div v-if="!progressShown && streaming && !content && !reasoning && !toolHint && !tools.length" class="typing" role="status">
-        <span class="typing-orbit" aria-hidden="true" v-html="ICONS.spark"></span>
-        <span>{{ typingHint }}</span>
-      </div>
+      <span v-if="streaming" class="d-sr-only" role="status">{{ typingHint }}</span>
+      <Transition name="typing-row" appear>
+        <div v-if="typingHint" class="typing" aria-hidden="true">
+          <span class="typing-orbit" v-html="ICONS.spark"></span>
+          <span class="typing-label">
+            <Transition name="typing-phase">
+              <span :key="typingHint">{{ typingHint }}</span>
+            </Transition>
+          </span>
+        </div>
+      </Transition>
 
       <div v-if="parts.blocks.length" class="state-blocks">
         <div

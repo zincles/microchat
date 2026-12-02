@@ -1152,8 +1152,14 @@ code, pre, kbd, samp { font-family: var(--app-font-mono, ui-monospace, SFMono-Re
 .sidebar-history .empty .sub { font-size: 0.9em; opacity: 0.8; }
 .msg .think { color: var(--md-on-surface-variant); font-size: var(--md-type-body-medium); background: var(--md-surface-container-low); border-radius: var(--md-shape-sm); padding: 0.5em 0.8em; margin: 0.1em 0 0.5em; opacity: 1; }
 .msg .think-body { white-space: pre-wrap; word-break: break-word; margin-top: 0.4em; color: var(--md-on-surface-variant); line-height: 1.5; }
-/* 等首字节：静止品牌星芒与一颗沿环旋转的微光。两阶段只换文案，不重启动画。 */
+/* 等首字节时两段文案在同一格交替淡入淡出，星芒微光沿环继续旋转。 */
 .msg .typing { display: flex; gap: var(--chat-space); align-items: center; padding: calc(var(--chat-space) / 2) 0; color: var(--md-on-surface-variant); font-size: var(--md-type-label-medium); }
+.typing-label { display: grid; min-width: 0; }
+.typing-label > span { grid-area: 1 / 1; }
+.typing-row-enter-active { transition: opacity var(--md-dur-200) var(--md-ease-standard); }
+.typing-row-leave-active { transition: opacity var(--md-dur-100) var(--md-ease-standard); }
+.typing-phase-enter-active, .typing-phase-leave-active { transition: opacity var(--md-dur-200) var(--md-ease-standard); }
+.typing-row-enter-from, .typing-row-leave-to, .typing-phase-enter-from, .typing-phase-leave-to { opacity: 0; }
 .typing-orbit { position: relative; flex: none; width: 2em; aspect-ratio: 1; display: grid; place-items: center; border: 1px solid var(--line); border-radius: var(--md-shape-full); color: var(--md-primary); }
 .typing-orbit svg { width: 1.15em; height: 1.15em; }
 .typing-orbit::after { content: ""; position: absolute; inset: -1px; background: radial-gradient(circle at 50% 2px, currentColor 1px, transparent 2px); animation: typing-orbit-turn 1.8s linear infinite; }
@@ -1193,6 +1199,8 @@ code, pre, kbd, samp { font-family: var(--app-font-mono, ui-monospace, SFMono-Re
 .msg .tool-sources a:hover { text-decoration: underline; }
 @media (prefers-reduced-motion: reduce) {
   .typing-orbit::after { content: none; }
+  .typing-row-enter-active, .typing-row-leave-active, .typing-phase-enter-active, .typing-phase-leave-active { transition: none; }
+  .msg .typing.typing-row-leave-active, .typing-phase-leave-active { display: none; }
   .msg .tool-status .tool-dot { animation: none; opacity: 0.8; }
   .stream-block-in { animation: none; }
 }
