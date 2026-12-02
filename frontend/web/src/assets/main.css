@@ -890,13 +890,28 @@ code, pre, kbd, samp { font-family: var(--app-font-mono, ui-monospace, SFMono-Re
 @media (max-width: 700px) { .tavern-preview-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 /* 气泡正文：markdown 渲染（marked 生成的 p/code/pre/longtable 走这里收敛）。 */
 .msg .text { word-break: break-word; }
-@property --stream-ink {
-  syntax: "<percentage>";
-  inherits: true;
-  initial-value: 100%;
-}
+/* 高亮伪元素有自己的颜色继承链，用内容的主题色混合，避免透明度沿祖先叠乘。 */
+.msg.assistant .text { --stream-ink: rgba(var(--v-theme-on-background), var(--v-high-emphasis-opacity)); }
+.msg :is(.think-body, .text blockquote, .text h6, .code-block-bar) { --stream-ink: var(--md-on-surface-variant); }
+.msg .text .code-block { --stream-ink: var(--md-on-surface); }
+.msg .text a { --stream-ink: var(--md-primary); }
+.msg .macro-chip { --stream-ink: var(--md-on-secondary-container); }
 @media (prefers-reduced-motion: no-preference) {
-  ::highlight(mc-stream-fade) { color: color-mix(in srgb, currentColor var(--stream-ink), transparent); }
+  ::highlight(mc-stream-fade-0) { color: color-mix(in srgb, var(--stream-ink) 10%, transparent); }
+  ::highlight(mc-stream-fade-1) { color: color-mix(in srgb, var(--stream-ink) 16%, transparent); }
+  ::highlight(mc-stream-fade-2) { color: color-mix(in srgb, var(--stream-ink) 22%, transparent); }
+  ::highlight(mc-stream-fade-3) { color: color-mix(in srgb, var(--stream-ink) 28%, transparent); }
+  ::highlight(mc-stream-fade-4) { color: color-mix(in srgb, var(--stream-ink) 34%, transparent); }
+  ::highlight(mc-stream-fade-5) { color: color-mix(in srgb, var(--stream-ink) 40%, transparent); }
+  ::highlight(mc-stream-fade-6) { color: color-mix(in srgb, var(--stream-ink) 46%, transparent); }
+  ::highlight(mc-stream-fade-7) { color: color-mix(in srgb, var(--stream-ink) 52%, transparent); }
+  ::highlight(mc-stream-fade-8) { color: color-mix(in srgb, var(--stream-ink) 58%, transparent); }
+  ::highlight(mc-stream-fade-9) { color: color-mix(in srgb, var(--stream-ink) 64%, transparent); }
+  ::highlight(mc-stream-fade-10) { color: color-mix(in srgb, var(--stream-ink) 70%, transparent); }
+  ::highlight(mc-stream-fade-11) { color: color-mix(in srgb, var(--stream-ink) 76%, transparent); }
+  ::highlight(mc-stream-fade-12) { color: color-mix(in srgb, var(--stream-ink) 82%, transparent); }
+  ::highlight(mc-stream-fade-13) { color: color-mix(in srgb, var(--stream-ink) 88%, transparent); }
+  ::highlight(mc-stream-fade-14) { color: color-mix(in srgb, var(--stream-ink) 94%, transparent); }
 }
 /* 流式末尾的终端光标：实心方块 + 老式终端那种硬切闪烁；只服务"正在写"的观感。 */
 .stream-cursor { position: absolute; width: 0.42em; height: 1em; margin-left: 0.09em; background: var(--md-primary); border-radius: 2px; opacity: 0.9; pointer-events: none; animation: stream-cursor-blink 1.05s steps(1, end) infinite; }
@@ -1164,6 +1179,12 @@ code, pre, kbd, samp { font-family: var(--app-font-mono, ui-monospace, SFMono-Re
 .msg .text-timeline { display: flex; flex-direction: column; gap: 0.55em; }
 .msg .tool-card-inline { margin: 0.05em 0; padding: 0.1em 0 0.1em 0.7em; border-left: 2px solid var(--md-outline-variant); }
 .msg .tool-card-inline > summary { padding: 0.1em 0; }
+/* 生成中的新块沿当前行向下显露，预留完整高度，避免阅读位置反复移动。 */
+.stream-block-in { animation: stream-block-reveal var(--md-dur-300) var(--md-ease-emphasized) both; }
+@keyframes stream-block-reveal {
+  from { opacity: 0; clip-path: inset(0 0 100% 0); }
+  to { opacity: 1; clip-path: inset(0); }
+}
 /* 搜索来源：工具拿回来的 URL；不是正文 citation 的替代，只是让结果可见。 */
 .msg .tool-sources { margin: 0.2em 0 0.45em; padding-left: 0.85em; border-left: 2px solid var(--md-outline-variant); }
 .msg .tool-sources-title { cursor: pointer; color: var(--md-on-surface-variant); font-size: var(--md-type-label-small); }
@@ -1173,6 +1194,7 @@ code, pre, kbd, samp { font-family: var(--app-font-mono, ui-monospace, SFMono-Re
 @media (prefers-reduced-motion: reduce) {
   .typing-orbit::after { content: none; }
   .msg .tool-status .tool-dot { animation: none; opacity: 0.8; }
+  .stream-block-in { animation: none; }
 }
 /* 跟随实际输入卡，而非写死窗口中央；面板太长时在顶栏与输入卡之间滚动。 */
 .palette, .picker { position: fixed; left: var(--composer-center, 50%); translate: -50% 0;

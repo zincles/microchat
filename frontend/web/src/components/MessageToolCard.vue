@@ -23,23 +23,25 @@ function onToggle(event: Event): void {
 </script>
 
 <template>
-  <details class="tool-card" :class="{ 'tool-card-inline': inline }" @toggle="onToggle">
-    <summary>
-      <span class="tool-card-name">{{ name }}</span>
-      <span v-if="tool.source" class="tool-card-source">{{ tool.source === "client" ? "本地" : "服务端" }}</span>
-      <span v-if="issue" class="tool-issue">{{ issue }}</span>
-      <span v-else-if="pending" class="tool-pending" role="status">进行中</span>
-      <span v-if="tool.queries?.length" class="tool-card-query">{{ tool.queries.join(" / ") }}</span>
-      <span v-if="sources.length" class="tool-card-count">{{ sources.length }} 条来源</span>
-    </summary>
-    <template v-if="expanded">
-      <div v-if="tool.arguments" class="tool-field"><strong>参数</strong><pre>{{ tool.arguments }}</pre></div>
-      <div v-if="tool.result" class="tool-field"><strong>结果</strong><pre>{{ tool.result }}</pre></div>
-      <a v-for="source in sources" :key="source.url" :href="source.url" target="_blank" rel="noopener noreferrer">
-        {{ sourceLabel(source.url, source.title) }}
-      </a>
-    </template>
-  </details>
+  <Transition :appear="live" enter-active-class="stream-block-in">
+    <details class="tool-card" :class="{ 'tool-card-inline': inline }" @toggle="onToggle">
+      <summary>
+        <span class="tool-card-name">{{ name }}</span>
+        <span v-if="tool.source" class="tool-card-source">{{ tool.source === "client" ? "本地" : "服务端" }}</span>
+        <span v-if="issue" class="tool-issue">{{ issue }}</span>
+        <span v-else-if="pending" class="tool-pending" role="status">进行中</span>
+        <span v-if="tool.queries?.length" class="tool-card-query">{{ tool.queries.join(" / ") }}</span>
+        <span v-if="sources.length" class="tool-card-count">{{ sources.length }} 条来源</span>
+      </summary>
+      <template v-if="expanded">
+        <div v-if="tool.arguments" class="tool-field"><strong>参数</strong><pre>{{ tool.arguments }}</pre></div>
+        <div v-if="tool.result" class="tool-field"><strong>结果</strong><pre>{{ tool.result }}</pre></div>
+        <a v-for="source in sources" :key="source.url" :href="source.url" target="_blank" rel="noopener noreferrer">
+          {{ sourceLabel(source.url, source.title) }}
+        </a>
+      </template>
+    </details>
+  </Transition>
 </template>
 
 <style scoped>

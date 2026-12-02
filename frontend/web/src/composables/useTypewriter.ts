@@ -90,7 +90,12 @@ export function useTypewriter(effect: Readonly<Ref<StreamEffect>>) {
     } else {
       twFrame = 0;
       twState = null;
-      settleTwWaiters();
+      if (effect.value === "fade" && canFadeStream()) {
+        fadeTimer = window.setTimeout(() => {
+          fadeTimer = undefined;
+          settleTwWaiters();
+        }, STREAM_FADE_MS);
+      } else settleTwWaiters();
     }
   }
 
@@ -98,17 +103,13 @@ export function useTypewriter(effect: Readonly<Ref<StreamEffect>>) {
     const targetText = text ?? "";
     const targetReasoning = reasoning ?? "";
     const shown = streamDisplay.value;
-    if (effect.value === "fade") {
-      if (targetText === shown.text && targetReasoning === shown.reasoning) return;
+    if (effect.value === "fade" && !canFadeStream()) {
+      if (!twState && targetText === shown.text && targetReasoning === shown.reasoning) return;
+      flushTypewriter();
       streamDisplay.value = { text: targetText, reasoning: targetReasoning };
-      clearTimeout(fadeTimer);
-      fadeTimer = canFadeStream() ? window.setTimeout(() => {
-        fadeTimer = undefined;
-        settleTwWaiters();
-      }, STREAM_FADE_MS) : undefined;
-      if (fadeTimer === undefined) settleTwWaiters();
       return;
     }
+    if (twState?.targetText === targetText && twState.targetReasoning === targetReasoning) return;
     let fromText = shown.text.length;
     let fromReason = shown.reasoning.length;
     // 缓冲被重置 / 换了目标（不是前缀）⇒ 从空白重新开始；否则接着当前前缀往后露。
@@ -121,6 +122,8 @@ export function useTypewriter(effect: Readonly<Ref<StreamEffect>>) {
     const toText = targetText.length;
     const toReason = targetReasoning.length;
     if (toText <= fromText && toReason <= fromReason) return;
+    clearTimeout(fadeTimer);
+    fadeTimer = undefined;
     const start = nowMs();
     // 这一拍的时长 = **上一个数据包到这一拍的实测间隔**；第一拍没有上一拍 ⇒ 默认 300ms。
     const gap = twLastAt ? start - twLastAt : 0;
@@ -135,7 +138,8 @@ export function useTypewriter(effect: Readonly<Ref<StreamEffect>>) {
   // waitTypewriter：一轮收尾时先把最后一块放完再 reloadWindow（顶栏/消息别在最后一跳时换掉）。
   function waitTypewriter(maxMs = 0): Promise<void> {
     if (!twState && fadeTimer === undefined) return Promise.resolve();
-    const limit = maxMs > 0 ? maxMs : Math.min(2000, (twState?.duration ?? STREAM_FADE_MS) + 100);
+    const fadeTail = effect.value === "fade" ? STREAM_FADE_MS : 0;
+    const limit = maxMs > 0 ? maxMs : (twState?.duration ?? 0) + fadeTail + 100;
     return new Promise<void>((resolve) => {
       let done = false;
       const finish = (): void => { if (done) return; done = true; clearTimeout(timer); resolve(); };

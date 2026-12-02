@@ -1,55 +1,96 @@
-export const STREAM_FADE_MS = 180;
+export const STREAM_FADE_MS = 640;
 
-const name = "mc-stream-fade";
-const active = new WeakMap<HTMLElement, { animation: Animation; highlight: Highlight; range: Range }>();
+const fadeSteps = 15;
+
+interface FadeBatch {
+  start: number;
+  end: number;
+  born: number;
+  range: Range;
+  highlight?: Highlight;
+}
+
+interface FadeState {
+  batches: FadeBatch[];
+  frame: number;
+}
+
+const active = new WeakMap<HTMLElement, FadeState>();
 
 export function canFadeStream(): boolean {
   return typeof CSS !== "undefined" && !!CSS.highlights && typeof Highlight === "function" &&
-    typeof HTMLElement !== "undefined" && typeof HTMLElement.prototype.animate === "function" &&
     window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches !== true;
 }
 
 export function clearStreamFade(host: HTMLElement): void {
-  const entry = active.get(host);
-  if (!entry) return;
+  const state = active.get(host);
+  if (!state) return;
   active.delete(host);
-  entry.highlight.delete(entry.range);
-  entry.animation.cancel();
+  window.cancelAnimationFrame(state.frame);
+  for (const batch of state.batches) batch.highlight?.delete(batch.range);
 }
 
-// 高亮范围只改变绘制颜色，节点、选区和原有行盒都保留。
+function paintFade(host: HTMLElement, state: FadeState, now: number): void {
+  state.batches = state.batches.filter((batch) => {
+    const step = Math.floor(Math.max(0, now - batch.born) / STREAM_FADE_MS * fadeSteps);
+    if (step >= fadeSteps) {
+      batch.highlight?.delete(batch.range);
+      return false;
+    }
+    const name = `mc-stream-fade-${step}`;
+    let highlight = CSS.highlights.get(name);
+    if (!highlight) {
+      highlight = new Highlight();
+      CSS.highlights.set(name, highlight);
+    }
+    if (batch.highlight !== highlight) {
+      batch.highlight?.delete(batch.range);
+      highlight.add(batch.range);
+      batch.highlight = highlight;
+    }
+    return true;
+  });
+  if (state.batches.length) {
+    state.frame = window.requestAnimationFrame((at) => paintFade(host, state, at));
+  } else {
+    active.delete(host);
+  }
+}
+
+// HTML 差量更新后，用文本偏移恢复仍在渐亮的范围，保留各批自己的起点时间。
 export function fadeAppendedText(host: HTMLElement, previous: string): void {
   const prefix = previous.trimEnd();
-  const text = host.textContent ?? "";
-  if (text.trimEnd() === prefix) return;
-  clearStreamFade(host);
-  if (!text.startsWith(prefix) || !text.slice(prefix.length).trim()) return;
+  const text = (host.textContent ?? "").trimEnd();
+  if (!text.startsWith(prefix)) {
+    clearStreamFade(host);
+    return;
+  }
 
   const doc = host.ownerDocument;
-  const walker = doc.createTreeWalker(host, NodeFilter.SHOW_TEXT);
-  let offset = prefix.length;
-  let node = walker.nextNode() as Text | null;
-  while (node && offset >= node.length) {
-    offset -= node.length;
-    node = walker.nextNode() as Text | null;
+  const now = window.performance.now();
+  const state = active.get(host) ?? { batches: [], frame: 0 };
+  if (text.length > prefix.length) {
+    state.batches.push({ start: prefix.length, end: text.length, born: now, range: doc.createRange() });
   }
-  if (!node) return;
+  if (!state.batches.length) return;
 
-  const range = doc.createRange();
-  range.setStart(node, offset);
-  range.setEnd(host, host.childNodes.length);
-  let highlight = CSS.highlights.get(name);
-  if (!highlight) {
-    highlight = new Highlight();
-    CSS.highlights.set(name, highlight);
+  const walker = doc.createTreeWalker(host, NodeFilter.SHOW_TEXT);
+  let node = walker.nextNode() as Text;
+  let offset = 0;
+  function seek(position: number): void {
+    while (position > offset + node.length) {
+      offset += node.length;
+      node = walker.nextNode() as Text;
+    }
   }
-  highlight.add(range);
-  const animation = host.animate([{ "--stream-ink": "25%" }, { "--stream-ink": "100%" }], {
-    duration: STREAM_FADE_MS,
-    easing: "ease-out",
-  });
-  active.set(host, { animation, highlight, range });
-  animation.onfinish = () => {
-    if (active.get(host)?.animation === animation) clearStreamFade(host);
-  };
+
+  for (const batch of state.batches) {
+    seek(batch.start);
+    batch.range.setStart(node, batch.start - offset);
+    seek(batch.end);
+    batch.range.setEnd(node, batch.end - offset);
+  }
+  active.set(host, state);
+  window.cancelAnimationFrame(state.frame);
+  paintFade(host, state, now);
 }

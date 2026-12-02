@@ -288,14 +288,18 @@ watch(() => props.streaming, (s) => nextTick(() => {
       <div v-if="role !== 'user' && answerView === 'full' && (assistantIdent || statusText)" class="msg-head">
         {{ assistantIdent }}<span v-if="statusText" :class="{ 'msg-status': issue }">{{ assistantIdent ? ' · ' : '' }}{{ statusText }}</span>
       </div>
-      <details v-if="answerView === 'full' && reasoning" class="think">
-        <summary>{{ thinkLabel }}</summary>
-        <div class="think-body" v-patch-rendered-html="{ html: reasoningHtml, fade: fadeText }"></div>
-      </details>
-      <div v-if="!progressShown && streaming && toolHint && !tools.length" class="tool-status" aria-live="polite">
-        <span class="tool-dot" aria-hidden="true"></span>
-        <i>{{ toolHint }}</i>
-      </div>
+      <Transition :appear="streaming" :enter-active-class="streaming ? 'stream-block-in' : undefined">
+        <details v-if="answerView === 'full' && reasoning" class="think">
+          <summary>{{ thinkLabel }}</summary>
+          <div class="think-body" v-patch-rendered-html="{ html: reasoningHtml, fade: fadeText }"></div>
+        </details>
+      </Transition>
+      <Transition appear enter-active-class="stream-block-in">
+        <div v-if="!progressShown && streaming && toolHint && !tools.length" class="tool-status" aria-live="polite">
+          <span class="tool-dot" aria-hidden="true"></span>
+          <i>{{ toolHint }}</i>
+        </div>
+      </Transition>
       <template v-if="showToolDetails">
         <div v-if="legacyTools.length" class="tool-cards" aria-label="未记录位置的工具调用">
           <MessageToolCard v-for="(tool, i) in legacyTools" :key="tool.id || i" :tool="tool" />

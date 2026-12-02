@@ -908,7 +908,7 @@ Mermaid chunk 在首次渲染时向已通过 Cookie 校验的网页入口请求�
   重摇候选流也走这套（`pollReroll` 把候选增量 `setStreamTarget`；气泡 live 读 `streamDisplay`，切版前 `waitTypewriter`）—— 两条流共用同一个打字机（同一时刻只可能有一条在跑）。
   流式 Markdown 继续解析当前全文，正文和思考的 HTML 差量更新已有 DOM，保留未变化的链接、复制按钮和文本节点。工具卡出现时保留前段正文的容器。
   末尾的终端光标 `.stream-cursor` 独立挂在 `.msg`，用 Range 量最后一个正文字符的位置。1.05s 硬切闪烁，`prefers-reduced-motion` 下常亮，流式结束就移除。
-  「设置 → 外观与输入 → 流式输出效果」保存在 `prefs.json` 的 `stream_effect`。默认 `typewriter`，选择 `fade` 时新文字成批淡入，已有节点与选区照常保留。系统要求减少动态效果时，淡入模式直接显示新文字。聊天 Markdown 的六级标题使用相对正文字号与独立间距。
+  「设置 → 外观与输入 → 流式输出效果」保存在 `prefs.json` 的 `stream_effect`。默认 `typewriter`，选择 `fade` 时沿用逐步显字的节奏，每批新字独立渐亮约 640ms。已有节点与选区照常保留。生成中的思考块与工具提示、工具卡在首次出现时淡入展开。系统要求减少动态效果时，这些内容直接显示。聊天 Markdown 的六级标题使用相对正文字号与独立间距。
 
 ## 后台任务 / 压缩 / 能力
 

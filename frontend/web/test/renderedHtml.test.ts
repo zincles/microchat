@@ -7,14 +7,24 @@ import { vPatchRenderedHtml } from "../src/utils/patchRenderedHtml.ts";
 test("流式 Markdown 增长时保留复制按钮焦点、正文节点和反向选区", async (t) => {
   const { window } = new JSDOM('<!doctype html><div id="app"></div>');
   const highlights = new Map<string, Set<Range>>();
-  const animations: Array<{ cancel(): void; onfinish?: () => void }> = [];
+  let now = 0;
+  let frameId = 0;
+  const frames = new Map<number, FrameRequestCallback>();
   let reduceMotion = false;
   window.matchMedia = () => ({ matches: reduceMotion });
-  window.HTMLElement.prototype.animate = () => {
-    const animation = { cancel() {} };
-    animations.push(animation);
-    return animation;
+  Object.defineProperty(window.performance, "now", { value: () => now });
+  window.requestAnimationFrame = (callback) => {
+    frames.set(++frameId, callback);
+    return frameId;
   };
+  window.cancelAnimationFrame = (id) => { frames.delete(id); };
+  function paintAt(at: number): void {
+    now = at;
+    const pending = [...frames.values()];
+    frames.clear();
+    for (const paint of pending) paint(at);
+  }
+  const fadingText = () => [...highlights.values()].flatMap((ranges) => [...ranges].map((range) => range.toString()));
   const globals = {
     window, document: window.document, Element: window.Element, HTMLElement: window.HTMLElement,
     SVGElement: window.SVGElement, NodeFilter: window.NodeFilter, CSS: { highlights }, Highlight: Set,
@@ -60,19 +70,27 @@ test("流式 Markdown 增长时保留复制按钮焦点、正文节点和反向�
   fade.value = true;
   source.value += "淡入文字";
   await nextTick();
-  const ranges = highlights.get("mc-stream-fade")!;
-  assert.deepEqual([...ranges].map(range => range.toString().trim()), ["淡入文字"]);
+  assert.deepEqual(fadingText(), ["淡入文字"]);
+  paintAt(180);
+  source.value += "接着渐亮";
+  await nextTick();
+  assert.deepEqual(fadingText().sort(), ["接着渐亮", "淡入文字"].sort());
+  assert.equal([...highlights.values()].filter((ranges) => ranges.size).length, 2);
   assert.equal(window.document.activeElement, copy);
   assert.equal(selection.toString(), "正在");
-  animations.at(-1)!.onfinish?.();
-  assert.equal(ranges.size, 0);
+  paintAt(660);
+  assert.deepEqual(fadingText(), ["接着渐亮"]);
+  source.value += "下一批";
+  await nextTick();
+  paintAt(840);
+  assert.deepEqual(fadingText(), ["下一批"]);
 
   reduceMotion = true;
   source.value += "立即显示";
   await nextTick();
-  assert.match(paragraph.textContent!, /淡入文字立即显示$/);
-  assert.equal(ranges.size, 0);
-  assert.equal(animations.length, 1);
+  assert.match(paragraph.textContent!, /接着渐亮下一批立即显示$/);
+  assert.deepEqual(fadingText(), []);
+  assert.equal(frames.size, 0);
   fade.value = false;
 
   streaming.value = false;
