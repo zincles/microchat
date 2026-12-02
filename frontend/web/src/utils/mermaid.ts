@@ -58,7 +58,7 @@ export async function renderMermaidIn(root: HTMLElement | null): Promise<void> {
     if (!diagram || !code.trim()) continue;
 
     const key = `${theme}\u0000${code}`;
-    if (done.get(figure) === key || pending.get(figure) === key) continue;
+    if (pending.get(figure) === key || (done.get(figure) === key && figure.matches(".mermaid-rendered, .mermaid-error"))) continue;
     pending.set(figure, key);
     figure.classList.remove("mermaid-error", "mermaid-rendered");
     figure.classList.add("mermaid-rendering");

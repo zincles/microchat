@@ -906,8 +906,8 @@ Mermaid chunk 在首次渲染时向已通过 Cookie 校验的网页入口请求�
   一轮收尾 `await waitTypewriter()` 再 `reloadWindow`（rAF 在后台被冻住时超时 flush，不无限等）。
   ⚠ 正文与思考各走各的前缀；`bubbleReasoning` **不许回落到 `m.reasoning`** —— 那会让思考整块瞬间冒出。
   重摇候选流也走这套（`pollReroll` 把候选增量 `setStreamTarget`；气泡 live 读 `streamDisplay`，切版前 `waitTypewriter`）—— 两条流共用同一个打字机（同一时刻只可能有一条在跑）。
-  末尾有**终端光标** `.stream-cursor`（2026-11-03 用户定）：它挂在 `.msg`（**不在 v-html 里**），每帧用 Range 量最后一个文字节点的末尾坐标后绝对定位 ——
-  这样 Markdown 每帧重写正文不会把光标一起重建、闪烁动画也不会每帧重启。1.05s 硬切闪烁，`prefers-reduced-motion` 下常亮；流式结束就移除。
+  流式 Markdown 继续解析当前全文，正文和思考的 HTML 差量更新已有 DOM，保留未变化的链接、复制按钮和文本节点。工具卡出现时保留前段正文的容器。
+  末尾的终端光标 `.stream-cursor` 独立挂在 `.msg`，用 Range 量最后一个正文字符的位置。1.05s 硬切闪烁，`prefers-reduced-motion` 下常亮，流式结束就移除。
 
 ## 后台任务 / 压缩 / 能力
 

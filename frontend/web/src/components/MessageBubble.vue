@@ -16,6 +16,7 @@ import MessageToolCard from "./MessageToolCard.vue";
 import ActionOverflow, { type OverflowAction } from "./ActionOverflow.vue";
 import { issueLabel, type BubblePresentation } from "../utils/answerTranscript.ts";
 import { copyMarkdownBody, writeClipboard } from "../utils/answerCopy.ts";
+import { vPatchRenderedHtml } from "../utils/patchRenderedHtml.ts";
 
 const props = withDefaults(defineProps<BubblePresentation & {
   compactActions?: boolean;
@@ -149,10 +150,18 @@ const inlineTools = computed(() => props.candidate ? [] : props.tools.filter(sho
 const legacyTools = computed(() => showToolDetails.value ? props.tools.filter((tool) => !hasToolPosition(tool)) : []);
 const parts = computed(() => splitState(props.content, inlineTools.value.some((tool) => tool.body_offset !== undefined)));
 const markdownOptions = computed(() => ({ macros: props.macros, highlightCode: !props.streaming }));
-const bodyHtml = computed(() => renderMarkdown(parts.value.cleaned, markdownOptions.value));
-const toolTimeline = computed(() => buildToolTimeline(parts.value.cleaned, inlineTools.value, parts.value.projection, props.streaming).map((part) => (
-  part.kind === "text" ? { ...part, html: renderMarkdown(part.text, markdownOptions.value) } : part
-)));
+const toolTimeline = computed(() => buildToolTimeline(parts.value.cleaned, inlineTools.value, parts.value.projection, props.streaming));
+const bodyParts = computed(() => {
+  const timeline = toolTimeline.value;
+  const source = timeline.length ? timeline : [{ kind: "text" as const, text: parts.value.cleaned }];
+  let textKey = "text-start";
+  return source.map((part, i) => {
+    if (part.kind === "text") return { ...part, key: textKey, html: renderMarkdown(part.text, markdownOptions.value) };
+    const key = `tool-${part.tool.source}-${part.tool.item_id || part.tool.id || i}`;
+    textKey = `text-after-${key}`;
+    return { ...part, key };
+  });
+});
 const reasoningHtml = computed(() => renderMacroHtml(props.reasoning, props.macros));
 // 公式确实比列宽时给右缘一道提示；字体加载/排版完成前不开放横滚，避免短暂白条。
 const textEl = ref<HTMLElement | null>(null);
@@ -165,7 +174,7 @@ function markPendingImages(): void {
 function settleImage(event: Event): void {
   if (event.target instanceof HTMLImageElement) event.target.removeAttribute("aria-busy");
 }
-watch([textEl, bodyHtml, toolTimeline], markPendingImages, { flush: "post" });
+watch([textEl, bodyParts], markPendingImages, { flush: "post" });
 watch(() => props.reroll?.current_idx, (next, previous) => animateCandidate(msgEl.value, next, previous), { flush: "post" });
 let cursorEl: HTMLSpanElement | null = null;
 let cursorPrinting = false;
@@ -187,8 +196,7 @@ function paintMermaid(): void {
   if (props.streaming || !textEl.value) return;
   void renderMermaidIn(textEl.value);
 }
-// 流式期间的终端光标：v-html 每帧会重写正文，所以每帧在**最后一个有字的文本节点**后面
-// 插一个光标（不塞进 Markdown 源，免得落进代码块/公式被转义）。它只是装饰，aria-hidden。
+// 终端光标跟着最后一个正文字符走，坐标由实际排版测得。
 function clearStreamCursor(): void {
   cursorPrinting = false;
   cursorUpdate++;
@@ -209,8 +217,7 @@ function placeStreamCursor(): void {
   let last: Node | null = null;
   while (walker.nextNode()) last = walker.currentNode;
   if (!last) { clearStreamCursor(); return; }
-  // 光标挂在 `.msg`（不在 v-html 里）⇒ Markdown 每帧重写正文也不会把动画重建成"常亮"；
-  // 这里只把它的绝对坐标移到最后一个文字节点的末尾。
+  // 光标挂在 `.msg`，让正文的差量更新只处理内容节点。
   if (!cursorEl || !cursorEl.isConnected) {
     cursorEl = document.createElement("span");
     cursorEl.className = "stream-cursor";
@@ -256,7 +263,7 @@ onMounted(() => {
 onUnmounted(() => { window.removeEventListener("mc-theme-changed", paintMermaid); clearStreamCursor(); });
 // 流式期间正文每来一段就重算一次 —— 那时不扫公式（每帧扫一遍是白烧 CPU）；
 // 但光标要跟着最后一个字走。收尾那一拍去掉光标、扫公式并画 Mermaid。
-watch([() => props.content, toolTimeline, () => props.answerView], ([content], [previousContent]) => {
+watch([() => props.content, bodyParts, () => props.answerView], ([content], [previousContent]) => {
   if (props.streaming) {
     if (content.length > previousContent.length) markCursorPrinting();
     else nextTick(placeStreamCursor);
@@ -280,7 +287,7 @@ watch(() => props.streaming, (s) => nextTick(() => {
       </div>
       <details v-if="answerView === 'full' && reasoning" class="think">
         <summary>{{ thinkLabel }}</summary>
-        <div class="think-body" v-html="reasoningHtml"></div>
+        <div class="think-body" v-patch-rendered-html="reasoningHtml"></div>
       </details>
       <div v-if="!progressShown && streaming && toolHint && !tools.length" class="tool-status" aria-live="polite">
         <span class="tool-dot" aria-hidden="true"></span>
@@ -297,15 +304,12 @@ watch(() => props.streaming, (s) => nextTick(() => {
           </a>
         </details>
       </template>
-      <div v-if="toolTimeline.length" ref="textEl" class="text text-timeline" @click="copyCode">
-        <template v-for="(part, i) in toolTimeline" :key="part.kind === 'tool' ? `tool-${part.tool.source}-${part.tool.item_id || part.tool.id || i}` : `text-${i}`">
-          <template v-if="part.kind === 'text'">
-            <div v-if="part.html" class="text-segment" v-html="part.html"></div>
-          </template>
+      <div ref="textEl" class="text" :class="{ 'text-timeline': toolTimeline.length }" @click="copyCode">
+        <template v-for="part in bodyParts" :key="part.key">
+          <div v-if="part.kind === 'text'" class="text-segment" v-patch-rendered-html="part.html"></div>
           <MessageToolCard v-else :tool="part.tool" :live="streaming" inline />
         </template>
       </div>
-      <div v-else ref="textEl" class="text" @click="copyCode" v-html="bodyHtml"></div>
       <div v-if="!progressShown && streaming && !content && !reasoning && !toolHint && !tools.length" class="typing" role="status">
         <span class="typing-orbit" aria-hidden="true" v-html="ICONS.spark"></span>
         <span>{{ typingHint }}</span>
