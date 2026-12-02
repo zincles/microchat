@@ -872,6 +872,7 @@ export interface MessageEditorPrefs {
 
 export type ColorMode = "light" | "dark" | "auto";
 export type ThemeStyle = "md3" | "miuix";
+export type StreamEffect = "typewriter" | "fade";
 
 export interface Prefs {
   markdown: MarkdownPrefs;
@@ -890,6 +891,7 @@ export interface Prefs {
   payload_viz?: boolean;
   bar_left_hidden?: boolean;
   message_editor?: MessageEditorPrefs;
+  stream_effect?: StreamEffect;
   update_auto_check?: boolean;
   brand_name: string;
   brand_icon: "spark" | "chat" | "bot" | "messagePlus";

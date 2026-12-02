@@ -74,6 +74,10 @@ func (s *Server) putPrefs(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, "invalid", err.Error())
 		return
 	}
+	if err := incoming.NormalizeStreamEffect(); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, "invalid", err.Error())
+		return
+	}
 	defaults := config.DefaultPrefs()
 	if req.BrandIcon == nil {
 		incoming.BrandIcon = defaults.BrandIcon

@@ -55,6 +55,9 @@ func TestPrefsDefaultsWhenMissing(t *testing.T) {
 	if len(view.Prefs.Markdown.Disabled) != 0 {
 		t.Fatalf("缺文件时不该有关掉的类型，得到 %v", view.Prefs.Markdown.Disabled)
 	}
+	if view.Prefs.StreamEffect != "typewriter" || view.Defaults.StreamEffect != "typewriter" {
+		t.Fatalf("默认流式输出应为打字机：%+v", view.Prefs)
+	}
 
 	// ② 每一个语法类型都默认是开的。
 	for _, typ := range view.MarkdownTypes {
@@ -108,7 +111,7 @@ func TestPrefsRoundTrip(t *testing.T) {
 
 	// ⚠ 故意按**清单的反序**发（image 在后、table 在前）：这样"有没有归一化"才看得出区别。
 	// 第一次我按正序发，于是去掉 Normalize 的注入**照样通过** —— 那个测试当时是假的。
-	body := `{"markdown":{"disabled":["image","table"]},"theme":"dark","text_scale":"1.1","send":"mod-enter","message_editor":{"reasoning":true,"fullscreen":true},"brand_name":"  Studio  ","brand_icon":"bot","welcome_text":"  你好，世界  "}`
+	body := `{"markdown":{"disabled":["image","table"]},"theme":"dark","text_scale":"1.1","send":"mod-enter","message_editor":{"reasoning":true,"fullscreen":true},"stream_effect":"fade","brand_name":"  Studio  ","brand_icon":"bot","welcome_text":"  你好，世界  "}`
 	recorder := call(server, "PUT", "/api/v1/config/prefs", body)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("PUT 该 200，得到 %d：%s", recorder.Code, recorder.Body.String())
@@ -142,6 +145,9 @@ func TestPrefsRoundTrip(t *testing.T) {
 	if !got.Prefs.MessageEditor.Reasoning || !got.Prefs.MessageEditor.Fullscreen {
 		t.Fatalf("消息编辑器偏好未从文件恢复：%+v", got.Prefs.MessageEditor)
 	}
+	if got.Prefs.StreamEffect != "fade" {
+		t.Fatalf("淡入偏好未从文件恢复：%q", got.Prefs.StreamEffect)
+	}
 	if got.Prefs.BrandName != "Studio" || got.Prefs.BrandIcon != "bot" || got.Prefs.WelcomeText != "你好，世界" {
 		t.Fatalf("品牌字段需 trim 并回读：%+v", got.Prefs)
 	}
@@ -158,6 +164,25 @@ func TestPrefsRoundTrip(t *testing.T) {
 	if len(onDisk.Markdown.Disabled) != 2 ||
 		onDisk.Markdown.Disabled[0] != wantOrder[0] || onDisk.Markdown.Disabled[1] != wantOrder[1] {
 		t.Fatalf("落盘该按清单顺序排（期望 %v），得到 %v", wantOrder, onDisk.Markdown.Disabled)
+	}
+}
+
+func TestPrefsStreamEffectRejectsUnknownValue(t *testing.T) {
+	server, paths := prefsSandbox(t)
+	file := paths.Config("prefs.json")
+	legacy := []byte(`{"theme":"dark"}`)
+	if err := os.WriteFile(file, legacy, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := getPrefsView(t, server).Prefs.StreamEffect; got != "typewriter" {
+		t.Fatalf("旧偏好应继续使用打字机，得到 %q", got)
+	}
+	recorder := call(server, "PUT", "/api/v1/config/prefs", `{"stream_effect":"unknown"}`)
+	if recorder.Code != http.StatusUnprocessableEntity || !strings.Contains(recorder.Body.String(), "stream_effect") {
+		t.Fatalf("未知动画应明确报 422：%d %s", recorder.Code, recorder.Body.String())
+	}
+	if raw, err := os.ReadFile(file); err != nil || !bytes.Equal(raw, legacy) {
+		t.Fatalf("被拒绝的动画改写了偏好：%s（%v）", raw, err)
 	}
 }
 

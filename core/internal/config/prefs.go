@@ -230,6 +230,7 @@ type Prefs struct {
 	BarLeftHidden *bool `json:"bar_left_hidden,omitempty"`
 
 	MessageEditor MessageEditorPrefs `json:"message_editor"`
+	StreamEffect  string             `json:"stream_effect"`
 
 	// —— 更新 ——
 	// UpdateAutoCheck：每 5 分钟查一次 GitHub 最新提交；发现落后时顶部出现更新条。
@@ -238,6 +239,7 @@ type Prefs struct {
 }
 
 const defaultThemeStyle = "miuix"
+const defaultStreamEffect = "typewriter"
 
 // DefaultPrefs：**全默认**（文件缺失时就是它）。
 //
@@ -269,6 +271,7 @@ func DefaultPrefs() Prefs {
 		PayloadViz:      new(false),
 		BarLeftHidden:   new(false),
 		UpdateAutoCheck: new(true),
+		StreamEffect:    defaultStreamEffect,
 	}
 }
 
@@ -282,6 +285,9 @@ func LoadPrefs(paths Paths) (Prefs, error) {
 		return prefs, err
 	}
 	if err := prefs.NormalizeThemeStyle(); err != nil {
+		return prefs, err
+	}
+	if err := prefs.NormalizeStreamEffect(); err != nil {
 		return prefs, err
 	}
 	if err := prefs.Markdown.Validate(); err != nil {
@@ -303,6 +309,9 @@ func SavePrefs(paths Paths, prefs Prefs) error {
 	if err := prefs.NormalizeThemeStyle(); err != nil {
 		return err
 	}
+	if err := prefs.NormalizeStreamEffect(); err != nil {
+		return err
+	}
 	prefs.normalizeBrand()
 	prefs.Markdown = prefs.Markdown.Normalize()
 	return SaveJSON(paths.Config("prefs.json"), prefs)
@@ -316,6 +325,18 @@ func (p *Prefs) NormalizeThemeStyle() error {
 	case "md3", "miuix":
 	default:
 		return fmt.Errorf("theme_style 只接受 md3 或 miuix（收到 %q）", p.ThemeStyle)
+	}
+	return nil
+}
+
+// NormalizeStreamEffect 为旧配置补上原有的打字机效果。
+func (p *Prefs) NormalizeStreamEffect() error {
+	switch p.StreamEffect {
+	case "":
+		p.StreamEffect = defaultStreamEffect
+	case defaultStreamEffect, "fade":
+	default:
+		return fmt.Errorf("stream_effect 只接受 typewriter 或 fade（收到 %q）", p.StreamEffect)
 	}
 	return nil
 }

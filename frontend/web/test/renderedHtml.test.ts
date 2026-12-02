@@ -6,9 +6,22 @@ import { vPatchRenderedHtml } from "../src/utils/patchRenderedHtml.ts";
 
 test("流式 Markdown 增长时保留复制按钮焦点、正文节点和反向选区", async (t) => {
   const { window } = new JSDOM('<!doctype html><div id="app"></div>');
-  for (const name of ["window", "document", "Element", "HTMLElement", "SVGElement"] as const) {
+  const highlights = new Map<string, Set<Range>>();
+  const animations: Array<{ cancel(): void; onfinish?: () => void }> = [];
+  let reduceMotion = false;
+  window.matchMedia = () => ({ matches: reduceMotion });
+  window.HTMLElement.prototype.animate = () => {
+    const animation = { cancel() {} };
+    animations.push(animation);
+    return animation;
+  };
+  const globals = {
+    window, document: window.document, Element: window.Element, HTMLElement: window.HTMLElement,
+    SVGElement: window.SVGElement, NodeFilter: window.NodeFilter, CSS: { highlights }, Highlight: Set,
+  };
+  for (const [name, value] of Object.entries(globals)) {
     const previous = Object.getOwnPropertyDescriptor(globalThis, name);
-    Object.defineProperty(globalThis, name, { configurable: true, value: window[name] });
+    Object.defineProperty(globalThis, name, { configurable: true, value });
     t.after(() => {
       if (previous) Object.defineProperty(globalThis, name, previous);
       else Reflect.deleteProperty(globalThis, name);
@@ -19,8 +32,11 @@ test("流式 Markdown 增长时保留复制按钮焦点、正文节点和反向�
   const code = "```js\nconst sample = 1;\n```\n\n";
   const source = ref(code + "正在生成");
   const streaming = ref(true);
+  const fade = ref(false);
   const app = createApp({
-    render: () => withDirectives(h("div"), [[vPatchRenderedHtml, renderMarkdown(source.value, { highlightCode: !streaming.value })]]),
+    render: () => withDirectives(h("div"), [[vPatchRenderedHtml, {
+      html: renderMarkdown(source.value, { highlightCode: !streaming.value }), fade: fade.value,
+    }]]),
   });
   app.mount(window.document.getElementById("app")!);
   t.after(() => { app.unmount(); window.close(); });
@@ -40,6 +56,24 @@ test("流式 Markdown 增长时保留复制按钮焦点、正文节点和反向�
   assert.equal(selection.toString(), "正在");
   assert.equal(selection.anchorOffset, 2);
   assert.equal(selection.focusOffset, 0);
+
+  fade.value = true;
+  source.value += "淡入文字";
+  await nextTick();
+  const ranges = highlights.get("mc-stream-fade")!;
+  assert.deepEqual([...ranges].map(range => range.toString().trim()), ["淡入文字"]);
+  assert.equal(window.document.activeElement, copy);
+  assert.equal(selection.toString(), "正在");
+  animations.at(-1)!.onfinish?.();
+  assert.equal(ranges.size, 0);
+
+  reduceMotion = true;
+  source.value += "立即显示";
+  await nextTick();
+  assert.match(paragraph.textContent!, /淡入文字立即显示$/);
+  assert.equal(ranges.size, 0);
+  assert.equal(animations.length, 1);
+  fade.value = false;
 
   streaming.value = false;
   await nextTick();

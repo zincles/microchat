@@ -11,6 +11,7 @@ import {
   fontBody as fontBodyPref, fontMono as fontMonoPref, saveFontBody, saveFontMono,
   userName as userNamePref, saveUserName,
   markdownPrefs, markdownTypes, saveMarkdown, saveBackground,
+  streamEffectPref, saveStreamEffect,
   refreshPrefs,
   TEXT_SCALE_MIN, TEXT_SCALE_MAX, TEXT_SCALE_STEP,
 } from "../utils/prefs.ts";
@@ -39,6 +40,7 @@ const fontMono = ref("");
 const userName = ref("");
 // 滚动隐藏上下栏（触屏；默认开）。
 const chromeHide = ref(true);
+const streamEffect = shallowRef(streamEffectPref());
 const bgUrl = ref("");
 const bgStatus = ref("");
 const bgPreview = ref("");
@@ -49,6 +51,10 @@ const themeStyleOptions = [
 ];
 const modeLabels = { light: "亮色", dark: "暗色", auto: "自动（跟随系统）" };
 const themeOptions = THEME_IDS.map((value) => ({ label: modeLabels[value], value }));
+const streamEffectOptions = [
+  { label: "打字机", value: "typewriter" },
+  { label: "淡入", value: "fade" },
+];
 const sendOptions = [
   { label: "按回车发送（修饰回车换行）", value: "enter" },
   { label: "按 Shift+回车发送", value: "shift-enter" },
@@ -93,6 +99,12 @@ function onThemeStyle(value: unknown): void {
   saveThemeStyle(value);
   emit("prefs-saved");
 }
+function onStreamEffect(value: unknown): void {
+  if (value !== "typewriter" && value !== "fade") return;
+  streamEffect.value = value;
+  saveStreamEffect(value);
+  emit("prefs-saved");
+}
 function onSend(value: unknown): void {
   send.value = String(value ?? "");
   saveSendMode(send.value);
@@ -118,6 +130,7 @@ function loadFromPrefs(): void {
   fontBody.value = fontBodyPref();
   fontMono.value = fontMonoPref();
   chromeHide.value = chromeHideOn();
+  streamEffect.value = streamEffectPref();
   loadBackground();
 
   userName.value = userNamePref();
@@ -313,6 +326,7 @@ async function clearBg(): Promise<void> {
           </div>
           <p v-if="bgPreview" class="hint">背景图保存在服务器上 —— 换设备也在。</p>
         </div>
+        <label id="setting-stream-effect" tabindex="-1" class="field"><span>流式输出效果</span><VSelect :model-value="streamEffect" :items="streamEffectOptions" item-title="label" item-value="value" density="compact" variant="outlined" hide-details @update:model-value="onStreamEffect" /></label>
         <div class="settings-item">
           <label id="setting-chrome-hide" tabindex="-1" class="field"><span>滚动时自动收起聊天控件和输入栏（仅触屏）</span><VSwitch :model-value="chromeHide" @update:model-value="(v) => setChromeHide(v === true)" color="primary" density="compact" hide-details /></label>
           <p class="hint">往下看时收起模型与工作区切换，往回看时收起输入栏；到顶或到底时恢复。</p>

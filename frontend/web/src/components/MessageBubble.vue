@@ -11,7 +11,7 @@ import { renderMacroHtml, type MacroMap } from "../utils/macros.ts";
 import { renderMermaidIn } from "../utils/mermaid.ts";
 import { animateCandidate } from "../utils/candidateMotion.ts";
 import type { RerollView } from "../types/app.ts";
-import type { MessageTool } from "../api/types.ts";
+import type { MessageTool, StreamEffect } from "../api/types.ts";
 import MessageToolCard from "./MessageToolCard.vue";
 import ActionOverflow, { type OverflowAction } from "./ActionOverflow.vue";
 import { issueLabel, type BubblePresentation } from "../utils/answerTranscript.ts";
@@ -34,6 +34,7 @@ const props = withDefaults(defineProps<BubblePresentation & {
   promptId?: string | null; // 最新 AI 回复对应的用户输入（仅尾条 assistant 有）
   isLast?: boolean;
   streaming?: boolean; // 生成中（还没落库的那条）：发送与等待阶段显示星芒。
+  streamEffect?: StreamEffect;
   // phase：sending = 正在向后端发送请求；waiting = 202 已受理、等 Provider 首字节。
   phase?: "sending" | "waiting" | string | null;
   // tool：当前服务端工具（xAI web_search / x_search / code_execution）；只服务生成中的提示。
@@ -163,6 +164,7 @@ const bodyParts = computed(() => {
   });
 });
 const reasoningHtml = computed(() => renderMacroHtml(props.reasoning, props.macros));
+const fadeText = computed(() => props.streaming && props.streamEffect === "fade");
 // 公式确实比列宽时给右缘一道提示；字体加载/排版完成前不开放横滚，避免短暂白条。
 const textEl = ref<HTMLElement | null>(null);
 const msgEl = ref<HTMLElement | null>(null);
@@ -207,7 +209,7 @@ function clearStreamCursor(): void {
 }
 function placeStreamCursor(): void {
   const box = msgEl.value;
-  if (!props.streaming || !textEl.value || !box) { clearStreamCursor(); return; }
+  if (!props.streaming || fadeText.value || !textEl.value || !box) { clearStreamCursor(); return; }
   const walker = document.createTreeWalker(textEl.value, NodeFilter.SHOW_TEXT, {
     acceptNode(node: Node): number {
       return node.nodeValue?.trim() && !node.parentElement?.closest(".tool-card, .code-block-bar")
@@ -263,7 +265,8 @@ onMounted(() => {
 onUnmounted(() => { window.removeEventListener("mc-theme-changed", paintMermaid); clearStreamCursor(); });
 // 流式期间正文每来一段就重算一次 —— 那时不扫公式（每帧扫一遍是白烧 CPU）；
 // 但光标要跟着最后一个字走。收尾那一拍去掉光标、扫公式并画 Mermaid。
-watch([() => props.content, bodyParts, () => props.answerView], ([content], [previousContent]) => {
+watch([() => props.content, bodyParts, () => props.answerView, fadeText], ([content], [previousContent]) => {
+  if (fadeText.value) { clearStreamCursor(); return; }
   if (props.streaming) {
     if (content.length > previousContent.length) markCursorPrinting();
     else nextTick(placeStreamCursor);
@@ -287,7 +290,7 @@ watch(() => props.streaming, (s) => nextTick(() => {
       </div>
       <details v-if="answerView === 'full' && reasoning" class="think">
         <summary>{{ thinkLabel }}</summary>
-        <div class="think-body" v-patch-rendered-html="reasoningHtml"></div>
+        <div class="think-body" v-patch-rendered-html="{ html: reasoningHtml, fade: fadeText }"></div>
       </details>
       <div v-if="!progressShown && streaming && toolHint && !tools.length" class="tool-status" aria-live="polite">
         <span class="tool-dot" aria-hidden="true"></span>
@@ -306,7 +309,7 @@ watch(() => props.streaming, (s) => nextTick(() => {
       </template>
       <div ref="textEl" class="text" :class="{ 'text-timeline': toolTimeline.length }" @click="copyCode">
         <template v-for="part in bodyParts" :key="part.key">
-          <div v-if="part.kind === 'text'" class="text-segment" v-patch-rendered-html="part.html"></div>
+          <div v-if="part.kind === 'text'" class="text-segment" v-patch-rendered-html="{ html: part.html, fade: fadeText }"></div>
           <MessageToolCard v-else :tool="part.tool" :live="streaming" inline />
         </template>
       </div>

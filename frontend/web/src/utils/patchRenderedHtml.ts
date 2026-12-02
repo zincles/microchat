@@ -1,17 +1,24 @@
 import morphdom from "morphdom";
 import type { ObjectDirective } from "vue";
+import { canFadeStream, clearStreamFade, fadeAppendedText } from "./streamFade.ts";
 
 // 只接收 Markdown 或宏渲染器已经转义好的 HTML。外层元素和委托事件仍由 Vue 管理。
-export const vPatchRenderedHtml: ObjectDirective<HTMLElement, string> = {
+export const vPatchRenderedHtml: ObjectDirective<HTMLElement, { html: string; fade: boolean }> = {
   beforeMount(host, { value }) {
-    host.innerHTML = value;
+    host.innerHTML = value.html;
+  },
+  mounted(host, { value }) {
+    if (value.fade && canFadeStream()) fadeAppendedText(host, "");
   },
   updated(host, { value, oldValue }) {
-    if (value === oldValue) return;
+    const animate = value.fade && canFadeStream();
+    if (!animate) clearStreamFade(host);
+    if (value.html === oldValue?.html) return;
+    const previous = animate ? host.textContent ?? "" : "";
     const template = host.ownerDocument.createElement("template");
     // 在惰性文档解析，避免比较用的图片提前发起加载。
     const next = template.content.ownerDocument.createElement("div");
-    next.innerHTML = value;
+    next.innerHTML = value.html;
 
     const selection = host.ownerDocument.getSelection();
     const anchor = selection?.anchorNode;
@@ -46,8 +53,10 @@ export const vPatchRenderedHtml: ObjectDirective<HTMLElement, string> = {
         selection.setBaseAndExtent(anchor, anchorOffset, focus, focusOffset);
       }
     }
+    if (animate) fadeAppendedText(host, previous);
   },
+  beforeUnmount: clearStreamFade,
   getSSRProps({ value }) {
-    return { innerHTML: value };
+    return { innerHTML: value.html };
   },
 };

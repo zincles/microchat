@@ -7,7 +7,9 @@
 // 轮询/合并仍只认前者，这里只服务动画。
 //
 // rAF 在后台标签页可能被冻住 ⇒ `waitTypewriter` 超时兜底 flush，不无限等。
-import { ref } from "vue";
+import { onScopeDispose, ref, watch, type Ref } from "vue";
+import type { StreamEffect } from "../api/types.ts";
+import { canFadeStream, STREAM_FADE_MS } from "../utils/streamFade.ts";
 import { revealCount, typewriterDuration } from "../utils/typewriter.ts";
 
 interface TypewriterState {
@@ -22,11 +24,12 @@ interface TypewriterState {
   duration: number;
 }
 
-export function useTypewriter() {
+export function useTypewriter(effect: Readonly<Ref<StreamEffect>>) {
   const streamDisplay = ref({ text: "", reasoning: "" });
   let twState: TypewriterState | null = null;
   let twFrame = 0;
   let twLastAt = 0;
+  let fadeTimer: number | undefined;
   const twWaiters: Array<() => void> = [];
 
   const nowMs = (): number => (typeof performance !== "undefined" ? performance.now() : Date.now());
@@ -46,22 +49,24 @@ export function useTypewriter() {
   }
 
   function resetTypewriter(): void {
-    if (twFrame) cancelFrame(twFrame);
-    twFrame = 0;
-    twState = null;
-    twLastAt = 0;
+    flushTypewriter();
     streamDisplay.value = { text: "", reasoning: "" };
-    settleTwWaiters();
   }
 
   function flushTypewriter(): void {
     if (twFrame) cancelFrame(twFrame);
     twFrame = 0;
+    twLastAt = 0;
+    clearTimeout(fadeTimer);
+    fadeTimer = undefined;
     const state = twState;
     twState = null;
     if (state) streamDisplay.value = { text: state.targetText, reasoning: state.targetReasoning };
     settleTwWaiters();
   }
+
+  watch(effect, flushTypewriter, { flush: "sync" });
+  onScopeDispose(resetTypewriter);
 
   function twTick(ts?: number): void {
     const s = twState;
@@ -93,6 +98,17 @@ export function useTypewriter() {
     const targetText = text ?? "";
     const targetReasoning = reasoning ?? "";
     const shown = streamDisplay.value;
+    if (effect.value === "fade") {
+      if (targetText === shown.text && targetReasoning === shown.reasoning) return;
+      streamDisplay.value = { text: targetText, reasoning: targetReasoning };
+      clearTimeout(fadeTimer);
+      fadeTimer = canFadeStream() ? window.setTimeout(() => {
+        fadeTimer = undefined;
+        settleTwWaiters();
+      }, STREAM_FADE_MS) : undefined;
+      if (fadeTimer === undefined) settleTwWaiters();
+      return;
+    }
     let fromText = shown.text.length;
     let fromReason = shown.reasoning.length;
     // 缓冲被重置 / 换了目标（不是前缀）⇒ 从空白重新开始；否则接着当前前缀往后露。
@@ -118,8 +134,8 @@ export function useTypewriter() {
 
   // waitTypewriter：一轮收尾时先把最后一块放完再 reloadWindow（顶栏/消息别在最后一跳时换掉）。
   function waitTypewriter(maxMs = 0): Promise<void> {
-    if (!twState) return Promise.resolve();
-    const limit = maxMs > 0 ? maxMs : Math.min(2000, twState.duration + 100);
+    if (!twState && fadeTimer === undefined) return Promise.resolve();
+    const limit = maxMs > 0 ? maxMs : Math.min(2000, (twState?.duration ?? STREAM_FADE_MS) + 100);
     return new Promise<void>((resolve) => {
       let done = false;
       const finish = (): void => { if (done) return; done = true; clearTimeout(timer); resolve(); };

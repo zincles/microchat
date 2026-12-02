@@ -890,6 +890,14 @@ code, pre, kbd, samp { font-family: var(--app-font-mono, ui-monospace, SFMono-Re
 @media (max-width: 700px) { .tavern-preview-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 /* 气泡正文：markdown 渲染（marked 生成的 p/code/pre/longtable 走这里收敛）。 */
 .msg .text { word-break: break-word; }
+@property --stream-ink {
+  syntax: "<percentage>";
+  inherits: true;
+  initial-value: 100%;
+}
+@media (prefers-reduced-motion: no-preference) {
+  ::highlight(mc-stream-fade) { color: color-mix(in srgb, currentColor var(--stream-ink), transparent); }
+}
 /* 流式末尾的终端光标：实心方块 + 老式终端那种硬切闪烁；只服务"正在写"的观感。 */
 .stream-cursor { position: absolute; width: 0.42em; height: 1em; margin-left: 0.09em; background: var(--md-primary); border-radius: 2px; opacity: 0.9; pointer-events: none; animation: stream-cursor-blink 1.05s steps(1, end) infinite; }
 .stream-cursor.is-printing { animation: none; opacity: 0.9; }
@@ -897,8 +905,8 @@ code, pre, kbd, samp { font-family: var(--app-font-mono, ui-monospace, SFMono-Re
 @media (prefers-reduced-motion: reduce) {
   .stream-cursor { animation: none; opacity: 0.7; }
 }
-.msg .text p { margin: 0 0 0.7em; }
-.msg .text p:last-child { margin-bottom: 0; }
+.msg .text p { margin-block: 0 0.85em; }
+.msg .text p:last-child { margin-block-end: 0; }
 /* 只收叙述段的行长。混排时同一条回复里的代码、表格、块公式和图仍可用满阅读列。 */
 @media (min-width: 701px) {
   .msg.assistant :is(.text, .text-segment) > :where(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6):not(:has(pre, table, .katex-display, .mermaid-figure, img)) { max-inline-size: 44em; }
@@ -984,9 +992,18 @@ code, pre, kbd, samp { font-family: var(--app-font-mono, ui-monospace, SFMono-Re
 @media (prefers-reduced-motion: reduce) {
   .msg .text img[aria-busy="true"], .mermaid-rendering .mermaid-status::before { animation: none; }
 }
-.msg .text ul, .msg .text ol { margin: 0 0 0.7em; padding-left: 1.4em; }
-.msg .text blockquote { margin: 0 0 0.7em; padding-left: 0.7em; border-left: 2px solid var(--md-primary); opacity: 0.85; }
-.msg .text h1, .msg .text h2, .msg .text h3 { margin: 0.4em 0 0.3em; font-size: 1.05em; }
+.msg .text :is(ul, ol) { margin-block: 0 0.85em; padding-inline-start: 1.5em; }
+.msg .text li + li { margin-block-start: 0.2em; }
+.msg .text li > :is(ul, ol) { margin-block: 0.2em 0; }
+.msg .text blockquote { margin: 0 0 0.85em; padding-inline-start: 0.8em; border-inline-start: 2px solid var(--md-primary); color: var(--md-on-surface-variant); }
+.msg .text :is(h1, h2, h3, h4, h5, h6) { margin-block: 1.15em 0.4em; line-height: 1.25; font-weight: 600; }
+.msg .text :is(h1, h2, h3, h4, h5, h6):first-child { margin-block-start: 0; }
+.msg .text h1 { font-size: 1.6em; font-weight: 700; }
+.msg .text h2 { font-size: 1.4em; font-weight: 650; }
+.msg .text h3 { font-size: 1.25em; }
+.msg .text h4 { font-size: 1.15em; }
+.msg .text h5 { font-size: 1.075em; }
+.msg .text h6 { font-size: 1em; color: var(--md-on-surface-variant); }
 /* KaTeX：保留横向滚动容器，避免未完成布局/字体加载时误判的白色滚动条闪现。
  * 字体稳定并确认真实溢出后才显示滚动条提示；内容始终可滚，不裁切公式。 */
 .msg .text .katex { color: inherit; }

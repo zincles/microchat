@@ -486,9 +486,9 @@ const {
 });
 const vueStream = ref<{ id: string | null; text: string; reasoning: string }>({ id: null, text: "", reasoning: "" });
 watch(() => vueStream.value.text, (text) => { if (text) noteNewReply(); });
-// 流式显字（2026-11-03）：`vueStream` 是后端的完整目标；`streamDisplay` 是打字机当前露出的前缀。
-// 每帧只改 streamDisplay，轮询与合并仍只认 vueStream（两个状态别互相镜像）。
-const { streamDisplay, setStreamTarget, waitTypewriter, resetTypewriter } = useTypewriter();
+// 流的完整目标由协议层持有，显字方式只决定当前上屏的前缀。
+const streamEffect = computed(() => brandPrefs.value.stream_effect ?? "typewriter");
+const { streamDisplay, setStreamTarget, waitTypewriter, resetTypewriter } = useTypewriter(streamEffect);
 // 设置视图的"单独入口"："" = 完整设置（四个 tab）；"session" / "provider" = 只显示那一页，
 // 从左侧栏底部的「会话 / 渠道」进来。两者共用同一个视图与同一份数据加载。
 // **设置 = root 专属**（用户定，2026-10-10）：`is_admin` 才给进设置；其他用户的入口按钮也不给。
@@ -1936,6 +1936,7 @@ onUnmounted(() => {
               :prompt-id="row.msg.messageId === lastMsgId ? latestPromptId : null"
               :is-last="!!row.msg.messageId && row.msg.messageId === lastMsgId"
               :streaming="!!row.msg.stream || isLive(row.msg)"
+              :stream-effect="streamEffect"
               :phase="String(row.msg.phase || '')"
               :kind="row.msg.kind || 'chat'"
               :status="row.msg.status || 'done'"

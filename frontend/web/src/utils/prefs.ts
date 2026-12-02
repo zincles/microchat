@@ -12,7 +12,7 @@
 // 为什么所有 getter 仍是**同步**的：调用点遍布 App 与各组件（`previewOn()` 在渲染路径上）。
 // 若改成 async，半个应用要跟着改成 await —— 换来的只是"改成从服务器读"这一个结果。
 // 所以：内存缓存（`cache`）是读取的唯一来源，`syncPrefs()` 负责把它与服务器对齐。
-import type { Background, ColorMode, MarkdownPrefs, MarkdownType, MessageEditorPrefs, Prefs, PrefsView, ThemeStyle } from "../api/types.ts";
+import type { Background, ColorMode, MarkdownPrefs, MarkdownType, MessageEditorPrefs, Prefs, PrefsView, StreamEffect, ThemeStyle } from "../api/types.ts";
 import { createApi, DEFAULT_API_URL, normalizeApiBase } from "../api/client.ts";
 
 // 存量字段 theme 只管亮暗；theme_style 独立选择界面风格。
@@ -90,6 +90,7 @@ const FALLBACK_PREFS: Prefs = {
   payload_viz: false,
   bar_left_hidden: false,
   message_editor: { reasoning: false, fullscreen: false },
+  stream_effect: "typewriter",
   update_auto_check: true,
   brand_name: "MicroChat",
   brand_icon: "spark",
@@ -147,6 +148,7 @@ function merge(base: Prefs, incoming: unknown): Prefs {
     out.markdown = { ...out.markdown, disabled: [] };
   }
   if (out.theme_style !== "md3" && out.theme_style !== "miuix") out.theme_style = DEFAULT_THEME_STYLE;
+  if (out.stream_effect !== "fade") out.stream_effect = "typewriter";
   return out;
 }
 
@@ -491,6 +493,9 @@ export function messageEditorPrefs(): MessageEditorPrefs {
 export function saveMessageEditorPrefs(patch: Partial<MessageEditorPrefs>): void {
   setPref("message_editor", { ...messageEditorPrefs(), ...patch });
 }
+
+export function streamEffectPref(): StreamEffect { return cache.stream_effect ?? "typewriter"; }
+export function saveStreamEffect(effect: StreamEffect): void { setPref("stream_effect", effect); }
 
 // —— 发送键模式（App 的 keydown 与输入设置共用）——
 
