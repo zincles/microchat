@@ -32,7 +32,22 @@ Runner 会解析符号链接，并按实际目录精确匹配；以别名路径�
 
 每个工作区显示最多 50 条已保存会话。服务器只收到目录名称、会话 ID、标题与更新时间，不收到本机完整路径、正文或凭据。能访问该 MicroChat 实例的人可查看这些信息，请只连信任的服务器。目录随设备下线清除，不写服务器数据库。单次目录上报仍受 4 MiB 请求体上限约束。
 
-OMP 用 ACP `session/list`，Codex 用 App Server `thread/list`。列目录不会发提示词或调用模型。网页目前只读，不能创建本机目录、打开会话正文或发送消息。服务端和工作机 Runner 要一同更新。
+OMP 用 ACP `session/list`，Codex 用 App Server `thread/list`。列目录不会发提示词或调用模型。服务端和工作机 Runner 要一同更新。
+
+## 打开已有会话并续聊
+
+在工作机给 Runner 配置一个随机控制口令，再用该口令在网页解锁对应设备。控制口令与目录共享、调试 Cookie 分开。可用 `openssl rand -hex 24` 生成口令；保存在工作机，不要发到聊天里或分发给不可信的人。示例：
+
+```bash
+MICROCHAT_RUNNER_CONTROL_KEY="$(cat ~/.config/microchat-runner/control-key)" \
+  ./bin/agent-runner https://microchat.example.com
+```
+
+在「项目」左栏选一个已有会话，输入控制口令即可读取原生历史。模型选择只使用工作机上的 OMP 或 Codex 返回的选项，选择在下一条消息发送时生效。网页不提供删除、分支、复制或新建会话，也不提供 Agent 的命令入口。
+
+消息由工作机原生 Agent 执行。MicroChat 不注册工具、不改沙箱或工具配置，也不会自动审批。Agent 要求确认时，在网页上选择它提供的选项。若 Agent 请求本界面无法呈现的交互，请在本机继续；Codex 归档会话可读，需在本机取消归档后才能续聊。不要同时从网页和工作机续写同一个原生会话。若原生 Agent 未确认写入原会话，网页报错，不会自动重发。
+
+远程连接使用 HTTPS；本机直连可用回环地址。反代须覆盖 `X-Forwarded-Proto` 为真实外部协议，不得透传访客提供的同名头。反代在后端看来不是回环地址时，用 `MICROCHAT_RUNNER_TRUSTED_PROXIES` 明确列出后端所见代理 IP 或 CIDR，多项用逗号分隔；Compose 部署改此变量需重建容器。只信任实际 TLS 终结代理，不要信任整个互联网。正文和审批数据会经过 MicroChat 服务端，但不写入 SQLite；口令仅保存在当前网页内存中，任务结果在服务端仅短时保留。
 
 ## 本机 OMP 连通性检查
 

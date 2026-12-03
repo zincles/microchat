@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"net/http"
+	"net/netip"
 	"slices"
 	"sync"
 	"time"
@@ -24,11 +25,14 @@ type runnerConnection struct {
 	cancel    context.CancelFunc
 	expiresAt time.Time
 	timer     *time.Timer
+	control   *runnerControl
 }
 
 type runnerConnections struct {
-	mu   sync.Mutex
-	byID map[string]*runnerConnection
+	mu             sync.Mutex
+	byID           map[string]*runnerConnection
+	conversation   map[string]*runnerConversationJob
+	trustedProxies []netip.Prefix
 }
 
 func (entry *runnerConnection) owns(key string) bool {
@@ -69,6 +73,7 @@ func (s *Server) connectRunner(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		entry.agents = previous.agents
+		s.clearRunnerControlLocked(previous)
 	}
 	s.runners.byID[device.ID] = entry
 	if previous != nil && previous.timer != nil {
@@ -94,6 +99,7 @@ func (s *Server) disconnectRunner(entry *runnerConnection) {
 	// 重连替换旧连接后，旧连接的收尾不能把新连接摘掉。
 	removed := s.runners.byID[id] == entry
 	if removed {
+		s.clearRunnerControlLocked(entry)
 		delete(s.runners.byID, id)
 	}
 	s.runners.mu.Unlock()
@@ -126,6 +132,7 @@ func (s *Server) runnerHeartbeat(w http.ResponseWriter, r *http.Request) {
 		s.runners.byID = make(map[string]*runnerConnection)
 	}
 	entry := s.runners.byID[device.ID]
+	now := time.Now()
 	if entry != nil && !entry.owns(key) {
 		s.runners.mu.Unlock()
 		writeError(w, http.StatusForbidden, "unauthorized", "Runner 登记密钥不匹配")
@@ -133,18 +140,22 @@ func (s *Server) runnerHeartbeat(w http.ResponseWriter, r *http.Request) {
 	}
 	var cancel context.CancelFunc
 	changed := entry == nil || entry.device != device
-	if entry == nil || entry.cancel != nil {
+	if entry == nil || entry.cancel != nil || !entry.onlineAt(now) {
 		next := &runnerConnection{key: key}
 		if entry != nil {
 			cancel = entry.cancel
 			next.agents = entry.agents
+			s.clearRunnerControlLocked(entry)
+			if entry.timer != nil {
+				entry.timer.Stop()
+			}
 		}
 		entry = next
 		s.runners.byID[device.ID] = entry
 		entry.timer = time.AfterFunc(runnerLease, func() { s.expireRunner(device.ID, entry) })
 	}
 	entry.device = device
-	entry.expiresAt = time.Now().Add(runnerLease)
+	entry.expiresAt = now.Add(runnerLease)
 	s.runners.mu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -166,6 +177,7 @@ func (s *Server) expireRunner(id string, entry *runnerConnection) {
 		s.runners.mu.Unlock()
 		return
 	}
+	s.clearRunnerControlLocked(entry)
 	delete(s.runners.byID, id)
 	s.runners.mu.Unlock()
 	s.live.PublishRunnersChanged()
@@ -186,6 +198,7 @@ func (s *Server) releaseRunner(w http.ResponseWriter, r *http.Request) {
 	}
 	removed := entry != nil && entry.timer != nil
 	if removed {
+		s.clearRunnerControlLocked(entry)
 		entry.timer.Stop()
 		delete(s.runners.byID, id)
 	}

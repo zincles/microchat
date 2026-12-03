@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"flag"
 	"fmt"
 	"log"
@@ -12,6 +14,7 @@ import (
 	"os/signal"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -50,6 +53,10 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	controlKey := os.Getenv("MICROCHAT_RUNNER_CONTROL_KEY")
+	if controlKey != "" && (!validLabel(controlKey, 128) || len(controlKey) < 26 || !validControlOrigin(serverURL)) {
+		log.Fatal("远程会话需要 26–128 字节的本机密钥，并使用 HTTPS 或本机回环 IP")
+	}
 	host, err := os.Hostname()
 	if err != nil {
 		log.Fatalf("读取设备名称: %v", err)
@@ -67,11 +74,28 @@ func main() {
 		options.HTTPHeader.Set("Cookie", cookie)
 	}
 	registered := make(chan struct{}, 1)
+	var local atomic.Pointer[localCatalog]
+	catalogHeader := options.HTTPHeader
+	if controlKey != "" {
+		sum := sha256.Sum256([]byte(controlKey))
+		catalogHeader = options.HTTPHeader.Clone()
+		catalogHeader.Set("X-MicroChat-Runner-Control-Hash", hex.EncodeToString(sum[:]))
+		remoteDone := make(chan struct{})
+		go func() {
+			defer close(remoteDone)
+			endpoint := serverURL.JoinPath("/api/v1/runners", device.ID, "conversation")
+			runRemote(ctx, options.HTTPClient, options.HTTPHeader, endpoint, &local)
+		}()
+		defer func() {
+			stop()
+			<-remoteDone
+		}()
+	}
 	catalogDone := make(chan struct{})
 	go func() {
 		defer close(catalogDone)
 		endpoint := serverURL.JoinPath("/api/v1/runners", device.ID, "catalog").String()
-		runCatalog(ctx, options.HTTPClient, options.HTTPHeader, endpoint, ompProjects, codexProjects, registered)
+		runCatalog(ctx, options.HTTPClient, catalogHeader, endpoint, ompProjects, codexProjects, registered, &local)
 	}()
 	defer func() {
 		stop()

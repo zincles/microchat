@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strings"
 )
 
 type stdioRPC struct {
@@ -16,6 +17,8 @@ type stdioRPC struct {
 	frames      *bufio.Scanner
 	nextID      int
 	probe       bool
+	onRequest   func(string, json.RawMessage, json.RawMessage) (any, error)
+	onNotify    func(string, json.RawMessage) error
 	omitVersion bool
 }
 
@@ -54,6 +57,7 @@ func runStdioRPC(ctx context.Context, agent, executable, dir string, args []stri
 	defer cancel()
 	cmd := exec.CommandContext(ctx, executable, args...)
 	cmd.Dir = dir
+	cmd.Env = agentEnv(cmd.Environ())
 	if probe {
 		cmd.Stderr = os.Stderr
 	}
@@ -83,7 +87,7 @@ func runStdioRPC(ctx context.Context, agent, executable, dir string, args []stri
 	}()
 
 	frames := bufio.NewScanner(stdout)
-	frames.Buffer(nil, 1<<20)
+	frames.Buffer(nil, 32<<20)
 	if err := interact(&stdioRPC{ctx: ctx, send: json.NewEncoder(stdin), frames: frames, probe: probe, omitVersion: agent == "Codex"}); err != nil {
 		return err
 	}
@@ -129,34 +133,14 @@ func (a *stdioRPC) call(method string, params, result any, notify func(string, j
 	if err := a.send.Encode(request); err != nil {
 		return fmt.Errorf("%s: %w", method, err)
 	}
-	for a.frames.Scan() {
-		var frame struct {
-			ID     json.RawMessage `json:"id"`
-			Method string          `json:"method"`
-			Result json.RawMessage `json:"result"`
-			Error  *struct {
-				Code    int    `json:"code"`
-				Message string `json:"message"`
-			} `json:"error"`
-			Params json.RawMessage `json:"params"`
-		}
-		if err := json.Unmarshal(a.frames.Bytes(), &frame); err != nil {
-			if a.probe {
-				return fmt.Errorf("%s: 无效的 ACP 帧: %w", method, err)
-			}
-			return fmt.Errorf("%s: 无效的 RPC 帧", method)
+	for {
+		frame, err := a.receive()
+		if err != nil {
+			return fmt.Errorf("%s: %w", method, err)
 		}
 		if frame.Method != "" {
-			if frame.ID != nil {
-				if a.probe {
-					return fmt.Errorf("OMP 检查不提供主机能力: %s", frame.Method)
-				}
-				return fmt.Errorf("%s: 本机代理请求了未提供的主机能力", method)
-			}
-			if notify != nil {
-				if err := notify(frame.Method, frame.Params); err != nil {
-					return err
-				}
+			if err := a.dispatch(frame, notify); err != nil {
+				return fmt.Errorf("%s: %w", method, err)
 			}
 			continue
 		}
@@ -178,11 +162,93 @@ func (a *stdioRPC) call(method string, params, result any, notify func(string, j
 		}
 		return nil
 	}
+}
+
+type rpcFrame struct {
+	ID     json.RawMessage `json:"id"`
+	Method string          `json:"method"`
+	Result json.RawMessage `json:"result"`
+	Error  *struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	} `json:"error"`
+	Params json.RawMessage `json:"params"`
+}
+
+func (a *stdioRPC) receive() (rpcFrame, error) {
+	var frame rpcFrame
+	if a.frames.Scan() {
+		if err := json.Unmarshal(a.frames.Bytes(), &frame); err != nil {
+			return frame, fmt.Errorf("无效的 RPC 帧")
+		}
+		return frame, nil
+	}
 	if err := a.ctx.Err(); err != nil {
-		return fmt.Errorf("%s: %w", method, err)
+		return frame, err
 	}
 	if err := a.frames.Err(); err != nil {
-		return fmt.Errorf("%s: %w", method, err)
+		return frame, err
 	}
-	return fmt.Errorf("%s: %w", method, io.ErrUnexpectedEOF)
+	return frame, io.ErrUnexpectedEOF
+}
+
+func (a *stdioRPC) dispatch(frame rpcFrame, notify func(string, json.RawMessage) error) error {
+	if frame.ID != nil {
+		if a.onRequest == nil {
+			return fmt.Errorf("本机 Agent 请求了未提供的主机能力")
+		}
+		result, err := a.onRequest(frame.Method, frame.ID, frame.Params)
+		if err != nil {
+			return err
+		}
+		response := struct {
+			Version string          `json:"jsonrpc,omitempty"`
+			ID      json.RawMessage `json:"id"`
+			Result  any             `json:"result"`
+		}{"2.0", frame.ID, result}
+		if a.omitVersion {
+			response.Version = ""
+		}
+		return a.send.Encode(response)
+	}
+	if a.onNotify != nil {
+		if err := a.onNotify(frame.Method, frame.Params); err != nil {
+			return err
+		}
+	}
+	if notify != nil {
+		return notify(frame.Method, frame.Params)
+	}
+	return nil
+}
+
+func (a *stdioRPC) waitForNotification(notify func(string, json.RawMessage) (bool, error)) error {
+	for {
+		frame, err := a.receive()
+		if err != nil {
+			return err
+		}
+		if frame.Method == "" {
+			continue
+		}
+		if err := a.dispatch(frame, nil); err != nil {
+			return err
+		}
+		if frame.ID == nil {
+			if done, err := notify(frame.Method, frame.Params); done || err != nil {
+				return err
+			}
+		}
+	}
+}
+
+func agentEnv(env []string) []string {
+	out := env[:0]
+	for _, entry := range env {
+		if !strings.HasPrefix(entry, "MICROCHAT_RUNNER_CONTROL_KEY=") && !strings.HasPrefix(entry, "MICROCHAT_RUNNER_COOKIE=") {
+			out = append(out, entry)
+		}
+	}
+	clear(env[len(out):])
+	return out
 }

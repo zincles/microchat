@@ -3,9 +3,10 @@ import { shallowRef, watch } from "vue";
 import { VBtn } from "vuetify/components";
 import RequestLoading from "./RequestLoading.vue";
 import { sharedApi } from "../utils/prefs.ts";
-import type { RunnerDevice } from "../api/types.ts";
+import type { RunnerConversationTarget, RunnerDevice } from "../api/types.ts";
 
-const props = defineProps<{ revision: number }>();
+const props = defineProps<{ revision: number; selected?: RunnerConversationTarget | null }>();
+const emit = defineEmits<{ select: [target: RunnerConversationTarget] }>();
 const devices = shallowRef<RunnerDevice[] | null>(null);
 const failed = shallowRef(false);
 const retry = shallowRef(0);
@@ -14,6 +15,12 @@ const dateFormat = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeS
 function sessionTime(value: string): string {
   const time = Date.parse(value);
   return Number.isFinite(time) ? dateFormat.format(time) : value;
+}
+
+function isSelected(runnerId: string, agentId: string, workspaceId: string, sessionId: string): boolean {
+  const target = props.selected;
+  return target?.runner_id === runnerId && target.agent_id === agentId
+    && target.workspace_id === workspaceId && target.session_id === sessionId;
 }
 
 watch([() => props.revision, retry], async (_current, _previous, onCleanup) => {
@@ -68,10 +75,18 @@ watch([() => props.revision, retry], async (_current, _previous, onCleanup) => {
                   <p v-else-if="workspace.sessions.length === 0" class="catalog-note">暂无已保存的会话</p>
                   <ul v-else class="runner-sessions" aria-label="已保存的会话">
                     <li v-for="session in workspace.sessions" :key="session.id">
-                      {{ session.title?.trim() || '未命名会话' }}
-                      <time v-if="session.updated_at" :datetime="session.updated_at" class="session-time">
-                        更新于 {{ sessionTime(session.updated_at) }}
-                      </time>
+                      <button type="button" class="runner-session"
+                        :aria-current="isSelected(device.id, agent.id, workspace.id, session.id) ? 'true' : undefined"
+                        @click="emit('select', {
+                          runner_id: device.id, agent_id: agent.id, workspace_id: workspace.id, session_id: session.id,
+                          title: session.title?.trim() || '未命名会话', runnerName: device.name,
+                          agentName: agent.name, workspaceName: workspace.name,
+                        })">
+                        {{ session.title?.trim() || '未命名会话' }}
+                        <time v-if="session.updated_at" :datetime="session.updated_at" class="session-time">
+                          更新于 {{ sessionTime(session.updated_at) }}
+                        </time>
+                      </button>
                     </li>
                   </ul>
                 </details>
@@ -119,8 +134,19 @@ watch([() => props.revision, retry], async (_current, _previous, onCleanup) => {
   overflow-wrap: anywhere;
 }
 .catalog-note { padding-inline: var(--chat-space); }
-.runner-sessions { padding-inline: calc(2 * var(--chat-space)) var(--chat-space); }
+.runner-sessions { list-style: none; padding-inline: var(--chat-space) 0; }
 .runner-sessions li + li { margin-top: calc(var(--chat-space) / 2); }
+.runner-session {
+  display: block;
+  text-align: start;
+  width: 100%;
+  min-height: var(--chat-control);
+  padding-inline: var(--chat-space);
+  border-radius: var(--md-shape-sm);
+  overflow-wrap: anywhere;
+}
+.runner-session:hover, .runner-session[aria-current="true"] { background: var(--hover); }
+.runner-session:focus-visible { outline: 2px solid var(--md-primary); outline-offset: -2px; }
 .catalog-note, .session-time { color: var(--md-on-surface-variant); }
 .session-time { display: block; }
 </style>

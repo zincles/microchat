@@ -185,6 +185,40 @@ export interface RunnerDevice {
   agents?: RunnerAgent[] | null;
 }
 
+export interface RunnerConversationRequest {
+  agent_id: string;
+  workspace_id: string;
+  session_id: string;
+  prompt?: string;
+  model?: string;
+}
+
+export interface RunnerConversationTarget extends Pick<RunnerConversationRequest, "agent_id" | "workspace_id" | "session_id"> {
+  runner_id: string;
+  title: string;
+  runnerName: string;
+  agentName: string;
+  workspaceName: string;
+}
+
+export interface RunnerConversationView {
+  messages: { role: "user" | "assistant"; text: string }[];
+  models: { id: string; name: string }[];
+  model?: string;
+}
+
+export interface RunnerApproval {
+  id: string;
+  title: string;
+  detail?: string;
+  options: { id: string; label: string }[];
+}
+
+export type RunnerConversationJob =
+  | { state: "pending"; approval?: RunnerApproval }
+  | { state: "done"; result: RunnerConversationView }
+  | { state: "failed"; error?: string };
+
 export interface SearchSource {
   type?: string;
   url: string;

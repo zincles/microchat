@@ -10,7 +10,7 @@ import { ICONS } from "../assets/icons.ts";
 import { groupSessions } from "../utils/sessionGroups.ts";
 import { sessionTitle } from "../utils/format.ts";
 import { saveTheme, themePref, THEME_IDS } from "../utils/prefs.ts";
-import type { ImageJob, SessionView } from "../api/types.ts";
+import type { ImageJob, RunnerConversationTarget, SessionView } from "../api/types.ts";
 
 const emit = defineEmits<{
   select: [id: string];
@@ -21,6 +21,7 @@ const emit = defineEmits<{
   new: [];
   "new-image": [];
   "select-image": [id: string];
+  "select-runner-session": [target: RunnerConversationTarget];
   "load-more-images": [];
   "refresh-images": [];
   "open-settings": [];
@@ -48,6 +49,7 @@ const props = withDefaults(defineProps<{
   imagesNextPage?: boolean;
   imagesError?: string;
   runnersRevision?: number;
+  activeRunnerSession?: RunnerConversationTarget | null;
 }>(), {
   collapsed: false,
   busyIds: () => [],
@@ -310,7 +312,8 @@ defineExpose({ setSessions });
       <VBtn v-else-if="imagesNextPage" class="image-task-more" type="button" size="small" variant="text" :loading="imagesReading"
         @click="emit('load-more-images')">加载更多绘图任务</VBtn>
     </div>
-    <ProjectRunners v-else :revision="runnersRevision" />
+    <ProjectRunners v-else :revision="runnersRevision" :selected="activeRunnerSession"
+      @select="emit('select-runner-session', $event)" />
     <div class="sidebar-footer">
       <button type="button" class="account-button" :title="`账户；在线客户端 ${onlineClients ?? '未知'}`"
         :aria-label="`账户，在线客户端 ${onlineClients ?? '未知'}`" @click="emit('open-account')">

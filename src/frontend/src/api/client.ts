@@ -54,6 +54,8 @@ import type {
   RefreshRoutesResult,
   RerollAccepted,
   RerollState,
+  RunnerConversationJob,
+  RunnerConversationRequest,
   RunnerDevice,
   Segment,
   SecuritySettings,
@@ -308,6 +310,18 @@ export function createApi({ base, token = "", fetchFn = fetch }: CreateApiOption
   }
 
   const enc = encodeURIComponent;
+  const runnerConversationPath = (runnerId: string) => `/runners/${enc(runnerId)}/conversation`;
+  const runnerOptions = (key: string, signal: AbortSignal): RequestInit => ({
+    signal,
+    cache: "no-store",
+    redirect: "error",
+    mode: "same-origin",
+    headers: {
+      "Content-Type": "application/json",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      "X-MicroChat-Runner-Control": key,
+    },
+  });
   return {
     get base() { return base; },
     call,
@@ -323,6 +337,12 @@ export function createApi({ base, token = "", fetchFn = fetch }: CreateApiOption
       call<LiveHeartbeatResponse>("POST", "/live/heartbeat", { client_id: clientId }),
     liveEventsUrl: () => `${base}/live/events`,
     listRunners: (signal: AbortSignal) => call<RunnerDevice[]>("GET", "/runners", undefined, { signal }),
+    startRunnerConversation: (runnerId: string, body: RunnerConversationRequest, key: string, signal: AbortSignal) =>
+      call<{ id: string }>("POST", runnerConversationPath(runnerId), body, runnerOptions(key, signal)),
+    getRunnerConversation: (runnerId: string, jobId: string, key: string, signal: AbortSignal) =>
+      call<RunnerConversationJob>("GET", `${runnerConversationPath(runnerId)}/${enc(jobId)}`, undefined, runnerOptions(key, signal)),
+    answerRunnerApproval: (runnerId: string, jobId: string, id: string, optionId: string, key: string, signal: AbortSignal) =>
+      call<null>("POST", `${runnerConversationPath(runnerId)}/${enc(jobId)}/approval`, { id, option_id: optionId }, runnerOptions(key, signal)),
     createSession: (body: CreateSessionRequest = {}) => call<Session>("POST", "/sessions", body),
     // deleteSession：删整条会话（后端不代建 —— 删完进哪条由调用方定）。
     deleteSession: (id: string) => call<null>("DELETE", `/sessions/${enc(id)}`),

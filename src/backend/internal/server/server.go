@@ -61,6 +61,7 @@ func New(st *store.Store, cfg config.Config, paths config.Paths, chatService *ch
 	s.mux.HandleFunc("DELETE /api/v1/runners/{runner_id}", s.releaseRunner)
 	s.mux.HandleFunc("PUT /api/v1/runners/{runner_id}/catalog", s.putRunnerCatalog)
 	s.mux.HandleFunc("GET "+runner.ConnectPath, s.connectRunner)
+	s.registerRunnerConversationRoutes()
 	s.mux.HandleFunc("GET /api/v1/images", s.listImages)
 	s.mux.HandleFunc("POST /api/v1/images", s.createImage)
 	s.mux.HandleFunc("GET /api/v1/images/{image_id}/file", s.getImageFile)

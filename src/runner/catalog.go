@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -33,6 +34,7 @@ type catalogWorkspace struct {
 	ID       string           `json:"id"`
 	Name     string           `json:"name"`
 	Sessions []catalogSession `json:"sessions"`
+	dir      string
 }
 
 type catalogSession struct {
@@ -97,7 +99,7 @@ func resolveProject(dir string) (string, error) {
 	return resolved, nil
 }
 
-func runCatalog(ctx context.Context, client *http.Client, header http.Header, endpoint string, ompProjects, codexProjects projectList, registered <-chan struct{}) {
+func runCatalog(ctx context.Context, client *http.Client, header http.Header, endpoint string, ompProjects, codexProjects projectList, registered <-chan struct{}, local *atomic.Pointer[localCatalog]) {
 	select {
 	case <-ctx.Done():
 		return
@@ -123,6 +125,7 @@ func runCatalog(ctx context.Context, client *http.Client, header http.Header, en
 		}
 		logCatalogFailure("OMP 目录发现", ompErr, &ompProblem)
 		logCatalogFailure("Codex 目录发现", codexErr, &codexProblem)
+		local.Store(&localCatalog{agents: agents})
 		payload, err := json.Marshal(struct {
 			Agents []catalogAgent `json:"agents"`
 		}{agents})
@@ -199,7 +202,7 @@ func discoverAgent(ctx context.Context, id, name string, projects projectList, s
 			return nil, ctx.Err()
 		}
 		workspace := &agent.Workspaces[i]
-		workspace.ID, workspace.Name = project.ID, project.Name
+		workspace.ID, workspace.Name, workspace.dir = project.ID, project.Name, project.Dir
 		if resolved, err := resolveProject(project.Dir); err != nil || resolved != project.Dir {
 			failures = append(failures, fmt.Errorf("工作区 %q 的目录不再可用", project.Name))
 			continue

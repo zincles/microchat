@@ -36,6 +36,7 @@ func (l *workspaceListing) add(dir, id string) *catalogSession {
 		l.byDir[dir] = i
 		l.workspaces = append(l.workspaces, catalogWorkspace{
 			ID: uuid.NewSHA1(l.namespace, []byte(dir)).String(), Name: name,
+			dir: dir,
 		})
 	}
 	w := &l.workspaces[i]

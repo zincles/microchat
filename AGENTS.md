@@ -742,6 +742,7 @@ Mermaid chunk 在首次渲染时向已通过 Cookie 校验的网页入口请求�
 - WebSocket 连接失败或断开时，Runner 改用 `POST /api/v1/runners/heartbeat`，每 15 秒发送同一设备信息，收到 `204` 即登记或续期。停止时 `DELETE /api/v1/runners/{runner_id}` 释放 HTTP 登记，返回 `204`。最后一次心跳 45 秒后自动移除。只有设备列表变更时才发送 `runners_changed`；全局 SSE 通过 `X-Accel-Buffering: no` 请求 NGINX 逐帧转发。
 - `PUT /api/v1/runners/{runner_id}/catalog` 用 `{agents:[...]}` 替换在线设备的只读目录。Runner 每次启动生成登记密钥，经 `X-MicroChat-Runner-Key` 发送；目录写入、续租和下线校验同一密钥。目录更新仅发送现有 `runners_changed` 失效通知；标题、会话 ID、更新时间通过列表读口返回，不带本机路径或消息正文。
 - `GET /api/v1/runners` 返回在线设备数组，按设备名、ID 排序。`agents: null` 表示尚未上报，`[]` 表示没有发现支持的 Agent。`status` 为 `not_shared` / `ready` / `unavailable`，仅 `ready` 带 `workspaces`，可为空。工作区给不含路径的 `id`、显示名 `name` 和 `sessions`（最多 50 条；`[]` = 无会话，`null` = 未能读取）。默认遍历 Agent 的原生会话列表，按 `cwd` 分组；若指定 `-omp-project` 或 `-codex-project`，两个 Agent 都只分享各自明确列出的目录。目录随在线登记驻留进程内，不写 SQLite；上报请求体最多 4 MiB。WebSocket 和心跳共享在线列表，所有入口均经过现有安全入口。目录共享不是执行授权。
+- 「项目」中的已有会话用 `/api/v1/runners/{runner_id}/conversation` 独立于普通会话。工作机显式设置 `MICROCHAT_RUNNER_CONTROL_KEY`，目录登记只上报其摘要；浏览器控制口令与 Runner 登记密钥分离。任务一次领取，按在线登记和会话目录校验，不重复派发；正文和审批状态只短期驻留内存。Runner 对原生会话和实际工作目录再校验；模型名单、工具配置及审批选项均由本机 Agent 提供，不自动审批。
 
 ### 会话与消息
 

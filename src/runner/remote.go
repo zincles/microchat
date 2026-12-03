@@ -1,0 +1,272 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+)
+
+const (
+	remotePollInterval = time.Second
+	remoteJobTimeout   = 10 * time.Minute
+	remoteResultLimit  = 4 << 20
+)
+
+type remoteRequest struct {
+	ID          string `json:"id"`
+	AgentID     string `json:"agent_id"`
+	WorkspaceID string `json:"workspace_id"`
+	SessionID   string `json:"session_id"`
+	Prompt      string `json:"prompt,omitempty"`
+	Model       string `json:"model,omitempty"`
+}
+
+type remoteView struct {
+	Messages []remoteMessage `json:"messages"`
+	Models   []remoteModel   `json:"models"`
+	Model    string          `json:"model,omitempty"`
+}
+
+type remoteMessage struct {
+	Role string `json:"role"`
+	Text string `json:"text"`
+}
+
+type remoteModel struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+type remoteApproval struct {
+	ID      string         `json:"id"`
+	Title   string         `json:"title"`
+	Detail  string         `json:"detail,omitempty"`
+	Options []remoteOption `json:"options"`
+}
+
+type remoteOption struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+}
+
+type askRemote func(remoteApproval) (string, error)
+
+type localCatalog struct {
+	agents []catalogAgent
+}
+
+func (c *localCatalog) locate(req remoteRequest) (string, error) {
+	if c != nil {
+		for _, agent := range c.agents {
+			if agent.ID != req.AgentID || agent.Status != "ready" {
+				continue
+			}
+			for _, workspace := range agent.Workspaces {
+				if workspace.ID != req.WorkspaceID || !slices.ContainsFunc(workspace.Sessions, func(s catalogSession) bool { return s.ID == req.SessionID }) {
+					continue
+				}
+				if dir, err := resolveProject(workspace.dir); err == nil && dir == workspace.dir {
+					return dir, nil
+				}
+				return "", errors.New("本机工作区目录已移动或不可用")
+			}
+		}
+	}
+	return "", errors.New("会话不在本机当前分享的工作区目录中")
+}
+
+func validControlOrigin(server *url.URL) bool {
+	if server.Scheme == "https" {
+		return true
+	}
+	return net.ParseIP(server.Hostname()).IsLoopback()
+}
+
+func runRemote(ctx context.Context, client *http.Client, header http.Header, endpoint *url.URL, catalog *atomic.Pointer[localCatalog]) {
+	ticker := time.NewTicker(remotePollInterval)
+	defer ticker.Stop()
+	var problem string
+	for ctx.Err() == nil {
+		if catalog.Load() != nil {
+			var req remoteRequest
+			code, err := remoteGet(ctx, client, header, endpoint.JoinPath("next").String(), &req)
+			if err == nil && code == http.StatusOK {
+				err = handleRemote(ctx, client, header, endpoint, catalog.Load(), req)
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			logCatalogFailure("远程会话", err, &problem)
+		}
+		select {
+		case <-ticker.C:
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+func handleRemote(ctx context.Context, client *http.Client, header http.Header, endpoint *url.URL, catalog *localCatalog, req remoteRequest) error {
+	if id, err := uuid.Parse(req.ID); err != nil || req.ID != id.String() {
+		return errors.New("无效的远程请求标识")
+	}
+	job := endpoint.JoinPath(req.ID)
+	jobCtx, cancel := context.WithTimeout(ctx, remoteJobTimeout)
+	defer cancel()
+	ask := func(approval remoteApproval) (string, error) {
+		return askForRemoteApproval(jobCtx, client, header, job.JoinPath("approval").String(), approval)
+	}
+	view, err := runNativeConversation(jobCtx, catalog, req, ask)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	var response struct {
+		Result *remoteView `json:"result,omitempty"`
+		Error  string      `json:"error,omitempty"`
+	}
+	if err != nil {
+		response.Error = strings.TrimSpace(err.Error())
+		if response.Error == "" {
+			response.Error = "本机 Agent 未完成请求"
+		}
+		if len(response.Error) > 4096 {
+			end := 4096
+			for !utf8.RuneStart(response.Error[end]) {
+				end--
+			}
+			response.Error = response.Error[:end]
+		}
+		if jobCtx.Err() != nil {
+			response.Error = "工作机会话操作超时；若发送过消息，请重新打开会话确认结果"
+		}
+	} else {
+		if view.Messages == nil {
+			view.Messages = []remoteMessage{}
+		}
+		if view.Models == nil {
+			view.Models = []remoteModel{}
+		}
+		response.Result = &view
+	}
+	payload, err := json.Marshal(response)
+	if err != nil {
+		return err
+	}
+	// 只丢弃最早的完整消息；不发送残缺的 JSON 或掩盖 Agent 的终态。
+	for len(payload) > remoteResultLimit && response.Result != nil && len(view.Messages) > 1 {
+		view.Messages = view.Messages[len(view.Messages)/2:]
+		payload, err = json.Marshal(response)
+		if err != nil {
+			return err
+		}
+	}
+	if len(payload) > remoteResultLimit {
+		payload = []byte(`{"error":"原生会话返回的数据超过上限，请在工作机查看完整结果"}`)
+	}
+	return requestHTTP(ctx, client, header, http.MethodPut, job.JoinPath("result").String(), payload)
+}
+
+func runNativeConversation(ctx context.Context, catalog *localCatalog, req remoteRequest, ask askRemote) (remoteView, error) {
+	dir, err := catalog.locate(req)
+	if err != nil {
+		return remoteView{}, err
+	}
+	var run func(context.Context, string, string, remoteRequest, askRemote) (remoteView, error)
+	switch req.AgentID {
+	case "omp":
+		run = remoteOMP
+	case "codex":
+		run = remoteCodex
+	default:
+		return remoteView{}, errors.New("工作机不支持这个 Agent 的续聊协议")
+	}
+	binary, err := exec.LookPath(req.AgentID)
+	if err != nil {
+		return remoteView{}, errors.New("工作机上找不到 Agent")
+	}
+	binary, err = filepath.Abs(binary)
+	if err != nil {
+		return remoteView{}, errors.New("无法确定工作机上的 Agent 路径")
+	}
+	return run(ctx, binary, dir, req, ask)
+}
+
+func askForRemoteApproval(ctx context.Context, client *http.Client, header http.Header, endpoint string, approval remoteApproval) (string, error) {
+	payload, err := json.Marshal(approval)
+	if err != nil {
+		return "", err
+	}
+	if err := requestHTTP(ctx, client, header, http.MethodPut, endpoint, payload); err != nil {
+		return "", fmt.Errorf("提交本机审批请求: %w", err)
+	}
+	ticker := time.NewTicker(remotePollInterval)
+	defer ticker.Stop()
+	for {
+		var decision struct {
+			ID       string `json:"id"`
+			OptionID string `json:"option_id"`
+		}
+		code, err := remoteGet(ctx, client, header, endpoint, &decision)
+		if err != nil {
+			return "", fmt.Errorf("读取本机审批回执: %w", err)
+		}
+		if code == http.StatusOK {
+			if decision.ID != approval.ID || !slices.ContainsFunc(approval.Options, func(option remoteOption) bool { return option.ID == decision.OptionID }) {
+				return "", errors.New("审批回执与本机请求不匹配")
+			}
+			return decision.OptionID, nil
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
+func remoteGet(ctx context.Context, client *http.Client, header http.Header, endpoint string, into any) (int, error) {
+	ctx, cancel := context.WithTimeout(ctx, handshakeTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return 0, err
+	}
+	req.Header = header.Clone()
+	res, err := client.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer res.Body.Close()
+	switch res.StatusCode {
+	case http.StatusNoContent:
+		return res.StatusCode, nil
+	case http.StatusOK:
+		data, err := io.ReadAll(io.LimitReader(res.Body, (1<<20)+1))
+		if err == nil && len(data) > 1<<20 {
+			err = errors.New("远程请求超出大小限制")
+		}
+		if err == nil {
+			dec := json.NewDecoder(bytes.NewReader(data))
+			dec.DisallowUnknownFields()
+			err = dec.Decode(into)
+		}
+		return res.StatusCode, err
+	default:
+		return res.StatusCode, fmt.Errorf("服务器返回 HTTP %d", res.StatusCode)
+	}
+}

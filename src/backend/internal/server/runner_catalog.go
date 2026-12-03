@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"time"
 
 	"microchat/internal/runner"
 )
@@ -29,13 +30,18 @@ func (s *Server) putRunnerCatalog(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("runner_id")
 	s.runners.mu.Lock()
 	entry := s.runners.byID[id]
+	online := entry != nil && entry.onlineAt(time.Now())
 	s.runners.mu.Unlock()
-	if entry == nil {
+	if !online {
 		writeError(w, http.StatusNotFound, "not_found", "Runner 不在线")
 		return
 	}
 	if !entry.owns(key) {
 		writeError(w, http.StatusForbidden, "unauthorized", "Runner 登记密钥不匹配")
+		return
+	}
+	digest, ok := readRunnerControlDigest(w, r)
+	if !ok {
 		return
 	}
 
@@ -55,7 +61,7 @@ func (s *Server) putRunnerCatalog(w http.ResponseWriter, r *http.Request) {
 
 	s.runners.mu.Lock()
 	// 只提交给仍然在线的这次登记。连接换代后由 Runner 再上报。
-	if s.runners.byID[id] != entry {
+	if s.runners.byID[id] != entry || !entry.onlineAt(time.Now()) {
 		s.runners.mu.Unlock()
 		writeError(w, http.StatusNotFound, "not_found", "Runner 登记已变更")
 		return
@@ -64,6 +70,7 @@ func (s *Server) putRunnerCatalog(w http.ResponseWriter, r *http.Request) {
 	if changed {
 		entry.agents = snapshot.Agents
 	}
+	s.updateRunnerControlLocked(entry, digest, changed)
 	s.runners.mu.Unlock()
 	if changed {
 		s.live.PublishRunnersChanged()

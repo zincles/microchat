@@ -23,6 +23,7 @@ import AgentMenu from "./components/AgentMenu.vue";
 import AccountPane from "./components/AccountPane.vue";
 import ImageWorkspace from "./components/ImageWorkspace.vue";
 import SessionBar from "./components/SessionBar.vue";
+import RunnerConversation from "./components/RunnerConversation.vue";
 import SidebarToggle from "./components/SidebarToggle.vue";
 import AnswerTranscript from "./components/AnswerTranscript.vue";
 import MessageBubble from "./components/MessageBubble.vue";
@@ -58,7 +59,7 @@ import { useLiveSync } from "./composables/useLiveSync.ts";
 import type { LiveSessionEvent } from "./api/types.ts";
 import { useSessionActions } from "./composables/useSessionActions.ts";
 import type {
-  CreateImageRequest, CreateSessionRequest, DeletionPlan, FlowActiveNode, FlowRunTrace, Message, SessionView, TurnStatus,
+  CreateImageRequest, CreateSessionRequest, DeletionPlan, FlowActiveNode, FlowRunTrace, Message, RunnerConversationTarget, SessionView, TurnStatus,
 } from "./api/types.ts";
 import type { ChatSummary } from "./utils/chatrows.ts";
 import type {
@@ -167,12 +168,20 @@ let sessionID: string | null = null;
 const brandPrefs = ref(prefsSnapshot());
 const accountOpen = ref(false);
 const sidebarMode = shallowRef<"chat" | "image" | "project">("chat");
+const runnerTarget = shallowRef<RunnerConversationTarget | null>(null);
+const runnerKeys = new Map<string, string>();
+const runnerJobs = new Map<string, string>();
+const runnerTargetKey = computed(() => {
+  const target = runnerTarget.value;
+  return target ? JSON.stringify([target.runner_id, target.agent_id, target.workspace_id, target.session_id]) : "";
+});
 const imageOpened = shallowRef(false);
 const imageDraft = shallowRef(0);
 const imageWorkGroup = shallowRef<string | null>();
 const imageTab = shallowRef<"work" | "gallery">("work");
 const mainWorkspaceVisible = computed(() => !settingsOpen.value && !accountOpen.value);
-const chatVisible = computed(() => mainWorkspaceVisible.value && sidebarMode.value !== "image");
+const chatVisible = computed(() => mainWorkspaceVisible.value && sidebarMode.value === "chat");
+const projectVisible = computed(() => mainWorkspaceVisible.value && sidebarMode.value === "project");
 const imageVisible = computed(() => mainWorkspaceVisible.value && sidebarMode.value === "image");
 const imageJobs = useImageJobs(imageVisible);
 const { history: imageHistory, current: imageCurrent, reading: imagesReading, nextBefore: imagesNextBefore, historyError: imagesError } = imageJobs;
@@ -183,13 +192,21 @@ const imageWorkJob = computed(() => imageEntries.value.find((job) => job.group_i
 watch([sidebarMode, accountOpen], () => { activeChatMenu.value = null; });
 
 function selectSidebarMode(mode: typeof sidebarMode.value): void {
-  const wasImage = sidebarMode.value === "image";
+  const previousMode = sidebarMode.value;
   sidebarMode.value = mode;
   if (mode === "image") imageOpened.value = true;
-  if (wasImage || mode === "image") {
+  if (previousMode === "image" || mode === "image" || previousMode === "project" || mode === "project") {
     accountOpen.value = false;
     closeSettings();
   }
+}
+
+function openRunnerSession(target: RunnerConversationTarget): void {
+  runnerTarget.value = target;
+  selectSidebarMode("project");
+  accountOpen.value = false;
+  closeSettings();
+  closeLeftDrawer();
 }
 
 function newImageDraft(): void {
@@ -1739,6 +1756,7 @@ function canReturnWithinApp(): boolean {
     || messageEditTarget.value
     || summaryEditTarget.value
     || imageVisible.value
+    || projectVisible.value
     || (chatVisible.value && workspace.value !== "chat")
     || (window.matchMedia("(max-width: 700px)").matches && !leftHidden.value)
   );
@@ -1757,7 +1775,7 @@ function returnWithinApp(): void {
   if (accountOpen.value) { leaveAccount(); return; }
   if (activeChatMenu.value) { activeChatMenu.value = null; return; }
   if (window.matchMedia("(max-width: 700px)").matches && !leftHidden.value) { closeLeftDrawer(); return; }
-  if (imageVisible.value) { selectSidebarMode("chat"); return; }
+  if (imageVisible.value || projectVisible.value) { selectSidebarMode("chat"); return; }
   if (chatVisible.value && workspace.value !== "chat") selectWorkspace("chat");
 }
 
@@ -1821,6 +1839,7 @@ onUnmounted(() => {
         :brand-icon="brandPrefs.brand_icon"
         :mode="sidebarMode"
         :runners-revision="runnersRevision"
+        :active-runner-session="projectVisible ? runnerTarget : null"
         :image-jobs="imageEntries"
         :active-image-id="imageTab === 'work' && imageVisible ? imageGroupId ?? undefined : undefined"
         :images-reading="imagesReading"
@@ -1837,6 +1856,7 @@ onUnmounted(() => {
         @new="newSession"
         @new-image="newImageDraft"
         @select-image="openImageJob"
+        @select-runner-session="openRunnerSession"
         @load-more-images="imageJobs.loadMore()"
         @refresh-images="imageJobs.refresh()"
         @open-settings="() => { accountOpen = false; openSettings(); }"
@@ -1858,6 +1878,12 @@ onUnmounted(() => {
           <SidebarToggle v-if="imageVisible && (leftHidden || leftDrawerMode)" id="sidebar-open" @click="toggleLeftFromButton" />
         </template>
       </ImageWorkspace>
+      <RunnerConversation v-if="projectVisible" :key="runnerTargetKey" :target="runnerTarget"
+        :keys="runnerKeys" :jobs="runnerJobs">
+        <template #sidebar-toggle>
+          <SidebarToggle v-if="leftHidden || leftDrawerMode" id="sidebar-open" @click="toggleLeftFromButton" />
+        </template>
+      </RunnerConversation>
       <section id="chat-col" v-show="chatVisible">
     <ChatControls
       ref="chatControlsRef"

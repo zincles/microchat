@@ -27,10 +27,21 @@ func readCodexWorkspace(ctx context.Context, executable string, listing *workspa
 }
 
 func initializeCodex(rpc *stdioRPC) error {
+	return initializeCodexClient(rpc, nil)
+}
+
+type codexCapabilities struct {
+	ExperimentalAPI       bool `json:"experimentalApi,omitempty"`
+	RequiredHumanApproval bool `json:"requiredHumanApproval,omitempty"`
+}
+
+func initializeCodexClient(rpc *stdioRPC, capabilities *codexCapabilities) error {
 	var init *struct{}
-	if err := rpc.call("initialize", map[string]any{
-		"clientInfo": map[string]string{"name": "microchat-runner", "version": "0.1.0"},
-	}, &init, nil); err != nil {
+	request := struct {
+		ClientInfo   map[string]string  `json:"clientInfo"`
+		Capabilities *codexCapabilities `json:"capabilities,omitempty"`
+	}{map[string]string{"name": "microchat-runner", "version": "0.1.0"}, capabilities}
+	if err := rpc.call("initialize", request, &init, nil); err != nil {
 		return err
 	}
 	if init == nil {
