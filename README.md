@@ -11,7 +11,7 @@
 - 复制、导入与导出会话；导入 SillyTavern 聊天记录。导出会话不是完整数据备份。
 - 安装为 PWA，换设备继续使用同一服务器。页面和会话均从服务器读取。
 - 在左栏「生图」用 OpenAI GPT Image 或 xAI Grok Image 生成单张图片，也可配置兼容渠道。左上选模型，在「工作」输入提示词并选尺寸或画幅、画质。全局「图库」可下载、复用参数或删除历史图片。
-- 「项目」暂为占位。远程 Agent 执行、账号和多用户系统尚未接入。
+- 左栏「项目」可展开查看在线 Runner 的设备名称、操作系统和架构。
 
 ## 部署
 
@@ -30,6 +30,19 @@ docker compose up -d
 「设置 → 安全」可启用安全入口，并修改入口路径和未授权响应。启用后，默认在 `/login` 点击「获取合法Cookie」进入应用。开关与配置随 `data/config/security.json` 保存，修改立即生效。黑洞会由 Go 中止连接或请求流，反代可能将上游中断转成 `502`。旧版 PWA 若仍在显示离线壳，清除该站点的 Service Worker 和缓存后重新打开应用。
 
 会话库、配置、背景和生图原图都在 `data/`。生图文件在 `data/images/`，可在「生图 → 图库」预览、下载或删除。请备份或迁移整个数据目录，另行指定的配置目录也要备份。只改源码用 `docker compose restart`，改镜像或依赖构建层用 `docker compose up -d --build`，改端口映射要重建容器。
+
+## 连接 Runner
+
+从仓库根目录构建，把二进制放到工作机上运行：
+
+```bash
+CGO_ENABLED=0 go -C core build -trimpath -ldflags='-s -w' -o ../agent-runner ./cmd/agent-runner
+./agent-runner http://127.0.0.1:8788
+```
+
+工作机与 MicroChat 不在同一台机器时，传入工作机能访问的部署地址。可在构建时用 `GOOS` 和 `GOARCH` 指定目标平台。Runner 主动建立 WebSocket 连接，断开后自动重连；反向代理需支持 WebSocket 转发。
+
+启用 MicroChat 安全入口时，通过环境变量 `MICROCHAT_RUNNER_COOKIE` 提供已签发的 `mc_access=…` Cookie；远程连接使用 HTTPS。设备连上后出现在「项目」左栏，断开后移除。Runner 当前只上报设备名称、操作系统和架构。
 
 ## 内置更新
 

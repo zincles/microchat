@@ -1242,7 +1242,7 @@ defineExpose({ handleAppBack });
         </section>
           <section v-if="tab === 'runner'" id="setting-runner" tabindex="-1" class="panel">
             <h3>Runner 接入</h3>
-            <p class="hint">预留配置外部执行机（Codex、Claude Code、Pi、OMP）的连接与授权入口。Runner 连接能力尚未接入。</p>
+            <p class="hint">在工作机上启动 <code>agent-runner</code>，并传入 MicroChat 的部署地址。连接后可在左栏「项目」展开设备信息。</p>
           </section>
       </div>
       </div>

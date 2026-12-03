@@ -1508,7 +1508,6 @@ button.danger:hover { background: color-mix(in srgb, var(--md-error) 8%, transpa
 #sessions-bar #session-new .plus { display: inline-flex; flex: none; }
 
 /* 历史组只在日期边界画半透明细线，同组对话不描边。 */
-#sessions-bar .mode-panel { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 1.2em 0.8em; }
 #sessions-bar .sidebar-history { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
   margin-inline: var(--chat-space); padding-bottom: var(--chat-space); scrollbar-color: var(--md-outline-variant) transparent; }
 #sessions-bar .session-group-head { padding: var(--chat-space) var(--chat-space) calc(var(--chat-space) / 2); color: var(--md-on-surface-variant);

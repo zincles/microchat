@@ -13,6 +13,7 @@ interface UseLiveSyncOptions {
   onSessionDeleted: (event: LiveSessionEvent) => void;
   onForeground: (hadHiddenChanges: boolean) => void;
   onAgentsChanged: () => void;
+  onRunnersChanged: () => void;
 }
 
 function onlineCount(value: unknown): number | null {
@@ -124,6 +125,7 @@ export function useLiveSync(options: UseLiveSyncOptions) {
     source.addEventListener("session_changed", changed);
     source.addEventListener("session_deleted", deleted);
     source.addEventListener("agents_changed", agentsChanged);
+    source.addEventListener("runners_changed", options.onRunnersChanged);
     source.addEventListener("presence", presence);
     document.addEventListener("visibilitychange", onVisibilityChange);
     window.addEventListener("pageshow", foreground);
@@ -136,6 +138,7 @@ export function useLiveSync(options: UseLiveSyncOptions) {
     if (wakeTimer !== null) window.clearTimeout(wakeTimer);
     source?.removeEventListener("open", onEventSourceOpen);
     source?.removeEventListener("agents_changed", agentsChanged);
+    source?.removeEventListener("runners_changed", options.onRunnersChanged);
     source?.close();
     document.removeEventListener("visibilitychange", onVisibilityChange);
     window.removeEventListener("pageshow", foreground);

@@ -1,6 +1,6 @@
 # AGENTS.md — 工程约定
 
-MicroChat 是单人自托管聊天应用，采用 Go + SQLite 后端和 Vue Web 前端。左栏提供聊天与生图工作区，「项目」为占位。调试安全入口签发 Cookie，账号功能尚未接入。部署边界见 [README.md](README.md)。
+MicroChat 是单人自托管聊天应用，采用 Go + SQLite 后端和 Vue Web 前端。左栏提供聊天、生图工作区和项目设备列表。调试安全入口签发 Cookie，账号功能尚未接入。部署边界见 [README.md](README.md)。
 
 ## 文档分工
 
@@ -741,7 +741,13 @@ Mermaid chunk 在首次渲染时向已通过 Cookie 校验的网页入口请求�
 「设置 → 安全」将启用状态、入口路径和未授权响应保存到 `data/config/security.json`，即时生效。配置文件缺失或缺少 `enabled` 时默认关闭。关闭后首页和业务 API 无需 Cookie，调试登录路径停止签发 Cookie，已保存的入口路径和响应方式仍可用于再次启用。签名密钥随实例持久化，只在服务端读取，Cookie 有效期 30 天。早期数据库遗留的账号表和归属列由 store 的兼容清理处理。
 ### 跨客户端实时更新
 
-`POST /api/v1/live/heartbeat` 接收 `{client_id}`，回 `{online_clients}`；`GET /api/v1/live/events` 是全局 SSE，发 `session_changed` / `session_deleted`（`{session_id, revision}`）、`presence`（`{online_clients}`）与 `agents_changed`（`{}`）。客户端以 `localStorage` 的 `mc_client_id` 标识浏览器 profile，同 profile 多标签共用一票；在线数是最多 90 秒租约、进程内近似计数，不代表用户身份。SSE 只发失效通知，不带消息正文、令牌或渠道数据；断线重连后客户端重新核对快照。
+`POST /api/v1/live/heartbeat` 接收 `{client_id}`，回 `{online_clients}`；`GET /api/v1/live/events` 是全局 SSE，发 `session_changed` / `session_deleted`（`{session_id, revision}`）、`presence`（`{online_clients}`）、`agents_changed` / `runners_changed`（`{}`）。客户端以 `localStorage` 的 `mc_client_id` 标识浏览器 profile，同 profile 多标签共用一票。浏览器在线数是最多 90 秒租约、进程内近似计数。失效通知不带消息正文、设备信息、令牌或渠道数据；断线重连后客户端重新核对快照。
+
+### Runner 设备
+
+- `GET /api/v1/runners/connect` 升级为 WebSocket。Runner 发一条 `{id, name, os, arch}`，服务器回登记成功的设备 ID。两端定期通过 WebSocket Ping/Pong 检查连通性。
+- `GET /api/v1/runners` 返回同一结构的在线设备数组，按设备名、ID 排序。登记只驻留进程内，连接关闭后移除。Runner 进程启动时铸 UUID，同一进程重连时沿用；新连接替换同 ID 的旧连接。两个入口均经过现有安全入口。
+
 ### 会话与消息
 
 | 方法 | 路径 | 请求体 | 响应 | 说明 |
@@ -1143,7 +1149,7 @@ Flow 的 `judge` 节点吃左侧 `state` 输入，节点配置里填 `provider`/
 
 - 布局：左会话栏（**2026-11-06 起 Gemini 式**：顶部 **Brand Title「MicroChat」+ 星芒标**，
   其下「＋开启新对话」，再下面是**占满栏宽的「对话 / 生图 / 项目」三面板切换**（`VBtnToggle`）。
-  「对话」显示会话列表。「生图」显示绘图任务列表，受理后按提示词显示任务，点一行打开「工作」中的对应任务或结果。「新绘图任务」先开草稿，提交后才新增列表行。「项目」仍为占位。
+  「对话」显示会话列表。「生图」显示绘图任务列表，受理后按提示词显示任务，点一行打开「工作」中的对应任务或结果。「新绘图任务」先开草稿，提交后才新增列表行。「项目」显示可展开的在线 Runner 设备列表，标题取设备主机名。
   **品牌右侧、收起键左侧**还有一颗三态主题键（太阳=亮色 / 月亮=暗色 / sun-moon=自动），无文字、**无背景**、按下立即切换；
   **左栏外壳 = Vuetify `VApp` + `VNavigationDrawer`**（2026-11-07）：App 根是 `<VApp>`（外层挂载点已经有 `#app`；VApp 再带 id 会产生重复 id），
   `SessionBar` 根是 `VNavigationDrawer`（`:model-value="true" permanent :scrim="false" :touchless="true"`）——
@@ -1517,7 +1523,7 @@ Flow 的 `judge` 节点吃左侧 `state` 输入，节点配置里填 `provider`/
   **FlowAgent 现在会出现在会话的助手切换器、会话设置、默认助手和命令面板里**；
   它的聊天运行时第一版只保证「发一条消息得到一条 assistant」，流式/工具/专用上下文预览仍待接线。
 - **设置目录**：五类在 `SettingsHome.vue` 单列排列，点条目直接进入。**用户配置**（对话、渠道与模型规则、智能体、提示词片段）；**外观**（外观与输入）；**数据**（会话与 MicroChat 导入导出）；**服务器**（安全、性能、关于与更新）；**外部**（酒馆、Runner）。「对话」合并新会话默认、上下文与压缩、生成与标题；「外观与输入」合并主题/字体/背景、输入与发送、消息渲染。
-  Runner 页只保留外部执行机（Codex / Claude Code / Pi / OMP）的连接与授权入口说明；不伪装成已接入的执行能力。
+  Runner 页说明工作机连接方式，在线设备信息从「项目」左栏展开查看。
   顶层目录和子页不是页签：按需挂载，隐藏时保留查询与编辑草稿；只有 `.settings-body` 滚动，避免搜索定位污染内层窗格的滚动位置。渠道与智能体内部的真实页签仍用 Vuetify。
   设置页的 Vuetify 文本框可垂直调整高度；Flow 画布里的字段不参与，避免拖动文本框意外改变节点布局。每个设置仍按原有保存按钮或自动保存逻辑写回配置。
   「会话设置」仍是紧凑对话框（560px、高随内容）；Esc 一次只关一层。Agent 编辑器仍用独立页签（基本 / 系统提示词 / 每个能力一页），保存行在页签外；会话管理、删除确认、Markdown 类型清单等行为不变。

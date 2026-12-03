@@ -13,7 +13,7 @@ import { installViewportFit } from "./utils/viewport.ts";
 import { thinkingOptions, thinkingLevelsForModel } from "./utils/thinking.ts";
 import { forgetWindow } from "./utils/windowcache.ts";
 import { createSessionDrafts, type DraftReceipt } from "./utils/sessionDrafts.ts";
-import { sharedApi, previewOn, payloadPreviewOn, wantsSend, apiBase, apiBaseCandidates, saveNetPrefs, lastSessionId, saveLastSession, commandMenuOn, applyTextScale, applyFonts, chromeHideOn, syncPrefs, prefsSnapshot, userName as macroUserName } from "./utils/prefs.ts";
+import { sharedApi, previewOn, payloadPreviewOn, wantsSend, apiBaseCandidates, saveNetPrefs, lastSessionId, saveLastSession, commandMenuOn, applyTextScale, applyFonts, chromeHideOn, syncPrefs, prefsSnapshot, userName as macroUserName } from "./utils/prefs.ts";
 import { macroMap } from "./utils/macros.ts";
 import { formatDebugPayload } from "./utils/flow.ts";
 import { deletionPlanSummary, whoText } from "./utils/format.ts";
@@ -1373,9 +1373,8 @@ async function boot() {
     sessionsLoading.value = false;
     return;
   }
-  if (winner && winner !== apiBase()) {
-    // 非首选候选胜出（给了同源等）：存下来 + 刷新 —— sharedApi() 等一切读的都是 apiBase()，
-    // 不存的话这一页会指着错的地址干活。一次性闪一下，之后就走存的。
+  // 另一标签可能已经保存了同源地址。这里仍需核对本页创建客户端时使用的地址。
+  if (winner !== api.base) {
     saveNetPrefs(winner);
     location.reload();
     return;
@@ -1694,6 +1693,7 @@ function scheduleNonCurrentSidebarRefresh(): void {
   }, 250);
 }
 
+const runnersRevision = shallowRef(0);
 const { onlineClients } = useLiveSync({
   api,
   onSessionChanged: (event: LiveSessionEvent) => {
@@ -1707,7 +1707,9 @@ const { onlineClients } = useLiveSync({
     toast("当前会话已在其他客户端删除，已返回新对话");
   },
   onAgentsChanged: () => agentsLibrary.invalidate(),
+  onRunnersChanged: () => { runnersRevision.value++; },
   onForeground: async (hadHiddenChanges: boolean) => {
+    runnersRevision.value++;
     void agentsLibrary.refresh().catch(() => {});
     const sid = sessionID;
     if (hadHiddenChanges && sid) {
@@ -1818,6 +1820,7 @@ onUnmounted(() => {
         :brand-name="brandPrefs.brand_name"
         :brand-icon="brandPrefs.brand_icon"
         :mode="sidebarMode"
+        :runners-revision="runnersRevision"
         :image-jobs="imageEntries"
         :active-image-id="imageTab === 'work' && imageVisible ? imageGroupId ?? undefined : undefined"
         :images-reading="imagesReading"

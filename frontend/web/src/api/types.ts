@@ -160,6 +160,13 @@ export interface LivePresenceEvent {
   online_clients: number;
 }
 
+export interface RunnerDevice {
+  id: string;
+  name: string;
+  os: string;
+  arch: string;
+}
+
 export interface SearchSource {
   type?: string;
   url: string;

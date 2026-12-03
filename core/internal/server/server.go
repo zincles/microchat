@@ -22,6 +22,7 @@ import (
 	"microchat/internal/providers"
 	"microchat/internal/queue"
 	"microchat/internal/reroll"
+	"microchat/internal/runner"
 	"microchat/internal/store"
 	"microchat/internal/task"
 
@@ -38,6 +39,7 @@ type Server struct {
 	queues  *queue.Service // 队列任务（2026-11-01）：串行、一步失败即整体结束、可取消
 	images  *imagegen.Service
 	live    *live.Hub
+	runners runnerConnections
 	mux     *http.ServeMux
 }
 
@@ -54,6 +56,8 @@ func New(st *store.Store, cfg config.Config, paths config.Paths, chatService *ch
 	s.images = imagegen.New(st, tasks)
 	s.mux.HandleFunc("POST /api/v1/live/heartbeat", s.liveHeartbeat)
 	s.mux.HandleFunc("GET /api/v1/live/events", s.live.ServeEvents)
+	s.mux.HandleFunc("GET /api/v1/runners", s.listRunners)
+	s.mux.HandleFunc("GET "+runner.ConnectPath, s.connectRunner)
 	s.mux.HandleFunc("GET /api/v1/images", s.listImages)
 	s.mux.HandleFunc("POST /api/v1/images", s.createImage)
 	s.mux.HandleFunc("GET /api/v1/images/{image_id}/file", s.getImageFile)

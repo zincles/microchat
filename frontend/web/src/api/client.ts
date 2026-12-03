@@ -54,6 +54,7 @@ import type {
   RefreshRoutesResult,
   RerollAccepted,
   RerollState,
+  RunnerDevice,
   Segment,
   SecuritySettings,
   ServerStatus,
@@ -308,6 +309,7 @@ export function createApi({ base, token = "", fetchFn = fetch }: CreateApiOption
 
   const enc = encodeURIComponent;
   return {
+    get base() { return base; },
     call,
     getServerStatus: (signal: AbortSignal) => call<ServerStatus>("GET", "/system/status", undefined, { signal }),
     // 版本更新：当前提交 / 拉取并请求重启（2026-11-09）。
@@ -320,6 +322,7 @@ export function createApi({ base, token = "", fetchFn = fetch }: CreateApiOption
     liveHeartbeat: (clientId: string) =>
       call<LiveHeartbeatResponse>("POST", "/live/heartbeat", { client_id: clientId }),
     liveEventsUrl: () => `${base}/live/events`,
+    listRunners: (signal: AbortSignal) => call<RunnerDevice[]>("GET", "/runners", undefined, { signal }),
     createSession: (body: CreateSessionRequest = {}) => call<Session>("POST", "/sessions", body),
     // deleteSession：删整条会话（后端不代建 —— 删完进哪条由调用方定）。
     deleteSession: (id: string) => call<null>("DELETE", `/sessions/${enc(id)}`),

@@ -35,7 +35,7 @@ export const SETTINGS_GROUPS: SettingsCategoryDefinition[] = [
   ] },
   { label: "外部", pages: [
     { id: "tavern", label: "酒馆", desc: "SillyTavern 预设与聊天记录", icon: "spark" },
-    { id: "runner", label: "Runner", desc: "外部执行机连接与授权入口", icon: "server" },
+    { id: "runner", label: "Runner", desc: "连接工作机并查看在线设备", icon: "server" },
   ] },
 ];
 
@@ -84,7 +84,7 @@ const FIELDS = [
   ["update", "brand-name", "品牌名称", "应用名称 标题"],
   ["update", "brand-icon", "品牌图标", "应用图标 logo"],
   ["update", "welcome-text", "空白草稿欢迎语", "首页 问候 文案"],
-	["runner", "runner", "Runner 接入", "外部执行机 Codex Claude Code Pi OMP"],
+  ["runner", "runner", "Runner 接入", "工作机 设备 连接"],
 ] as const satisfies readonly (readonly [SettingsPage, string, string, string])[];
 
 type SearchEntry = SettingsLocation & { label: string; desc: string; icon: keyof typeof ICONS };

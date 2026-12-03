@@ -36,7 +36,7 @@ func (event Event) MarshalJSON() ([]byte, error) {
 		return json.Marshal(struct {
 			Clients int `json:"online_clients"`
 		}{Clients: event.Clients})
-	case "agents_changed":
+	case "agents_changed", "runners_changed":
 		return []byte("{}"), nil
 	default:
 		return nil, errors.New("unknown live event")
@@ -99,6 +99,12 @@ func (h *Hub) PublishSessionDeleted(sessionID string) { h.publishSession("sessio
 func (h *Hub) PublishAgentsChanged() {
 	h.mu.Lock()
 	h.broadcastLocked(Event{Name: "agents_changed"})
+	h.mu.Unlock()
+}
+
+func (h *Hub) PublishRunnersChanged() {
+	h.mu.Lock()
+	h.broadcastLocked(Event{Name: "runners_changed"})
 	h.mu.Unlock()
 }
 

@@ -2,6 +2,7 @@
 // 左会话栏：顶部新建、历史列表独立滚动，底部固定账户与设置入口。
 import { ref, shallowRef, computed, nextTick, onMounted, onUnmounted, useTemplateRef, watch } from "vue";
 import { VBtn, VBtnToggle, VList, VListItem, VMenu, VNavigationDrawer } from "vuetify/components";
+import ProjectRunners from "./ProjectRunners.vue";
 import SessionSearch from "./SessionSearch.vue";
 import SidebarToggle from "./SidebarToggle.vue";
 import SidebarBusy from "./SidebarBusy.vue";
@@ -46,6 +47,7 @@ const props = withDefaults(defineProps<{
   imagesReading?: boolean;
   imagesNextPage?: boolean;
   imagesError?: string;
+  runnersRevision?: number;
 }>(), {
   collapsed: false,
   busyIds: () => [],
@@ -55,6 +57,7 @@ const props = withDefaults(defineProps<{
   brandName: "MicroChat",
   onlineClients: null,
   imageJobs: () => [],
+  runnersRevision: 0,
 });
 const busySet = computed(() => new Set(props.busyIds ?? []));
 // 骨架行的宽度（错落一点，别像一张表格）。
@@ -66,7 +69,7 @@ const theme = ref(themePref());
 const themeLabels: Record<string, string> = { light: "亮色", dark: "暗色", auto: "自动" };
 const themeIcon = computed(() => (theme.value === "light" ? ICONS.sun : theme.value === "dark" ? ICONS.moon : ICONS.themeAuto));
 const themeLabel = computed(() => themeLabels[theme.value] ?? "自动");
-const newLabel = computed(() => (mode.value === "image" ? "新绘图任务" : mode.value === "project" ? "暂定" : "开启新对话"));
+const newLabel = computed(() => (mode.value === "image" ? "新绘图任务" : "开启新对话"));
 const newTitle = computed(() => (mode.value === "chat" ? "开启新对话（草稿：首句才建会话）" : newLabel.value));
 function onNew(): void {
   if (mode.value === "chat") emit("new");
@@ -238,8 +241,8 @@ defineExpose({ setSessions });
            进入站点时出现/消失会把下面整列（新建、模式切换、列表）顶动一次。 -->
       <div v-if="refreshing" class="md-linear-progress" role="progressbar" aria-label="正在刷新会话列表"><span></span></div>
     </div>
-    <div class="session-actions">
-      <button id="session-new" ref="newButton" type="button" :title="newTitle" :disabled="mode === 'project'" @click="onNew">
+    <div v-if="mode !== 'project'" class="session-actions">
+      <button id="session-new" ref="newButton" type="button" :title="newTitle" @click="onNew">
         <span class="plus" aria-hidden="true" v-html="ICONS.plus"></span>{{ newLabel }}
       </button>
     </div>
@@ -254,7 +257,7 @@ defineExpose({ setSessions });
     >
       <VBtn value="chat" title="对话" :aria-pressed="mode === 'chat'">对话</VBtn>
       <VBtn value="image" title="生图" :aria-pressed="mode === 'image'">生图</VBtn>
-      <VBtn value="project" title="项目（暂未接入）" :aria-pressed="mode === 'project'">项目</VBtn>
+      <VBtn value="project" title="项目" :aria-pressed="mode === 'project'">项目</VBtn>
     </VBtnToggle>
     </div>
     <div v-if="mode === 'chat'" id="session-list" ref="sessionList" class="sidebar-history" :aria-busy="loading && !sessions.length ? 'true' : 'false'" @keydown="onHistoryKey">
@@ -307,9 +310,7 @@ defineExpose({ setSessions });
       <VBtn v-else-if="imagesNextPage" class="image-task-more" type="button" size="small" variant="text" :loading="imagesReading"
         @click="emit('load-more-images')">加载更多绘图任务</VBtn>
     </div>
-    <div v-else class="mode-panel" aria-label="项目">
-      <div class="empty">项目<br /><span class="sub">功能尚未接入；这里将来放项目列表</span></div>
-    </div>
+    <ProjectRunners v-else :revision="runnersRevision" />
     <div class="sidebar-footer">
       <button type="button" class="account-button" :title="`账户；在线客户端 ${onlineClients ?? '未知'}`"
         :aria-label="`账户，在线客户端 ${onlineClients ?? '未知'}`" @click="emit('open-account')">
