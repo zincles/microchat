@@ -10,7 +10,7 @@ import { ICONS } from "../assets/icons.ts";
 import { groupSessions } from "../utils/sessionGroups.ts";
 import { sessionTitle } from "../utils/format.ts";
 import { saveTheme, themePref, THEME_IDS } from "../utils/prefs.ts";
-import type { ImageJob, RunnerConversationTarget, RunnerProjectAction, SessionView } from "../api/types.ts";
+import type { ImageJob, RunnerConversationTarget, RunnerConversationView, RunnerProjectAction, SessionView } from "../api/types.ts";
 
 const emit = defineEmits<{
   select: [id: string];
@@ -23,6 +23,7 @@ const emit = defineEmits<{
   "select-image": [id: string];
   "select-runner-session": [target: RunnerConversationTarget];
   "manage-runner-project": [task: RunnerProjectAction];
+  "runner-project-created": [view: RunnerConversationView, task: RunnerProjectAction];
   "load-more-images": [];
   "refresh-images": [];
   "open-settings": [];
@@ -72,11 +73,13 @@ const theme = ref(themePref());
 const themeLabels: Record<string, string> = { light: "亮色", dark: "暗色", auto: "自动" };
 const themeIcon = computed(() => (theme.value === "light" ? ICONS.sun : theme.value === "dark" ? ICONS.moon : ICONS.themeAuto));
 const themeLabel = computed(() => themeLabels[theme.value] ?? "自动");
-const newLabel = computed(() => (mode.value === "image" ? "新绘图任务" : "开启新对话"));
+const pickingWorkspace = shallowRef(false);
+const newLabel = computed(() => (mode.value === "image" ? "新绘图任务" : mode.value === "project" ? "新建项目会话" : "开启新对话"));
 const newTitle = computed(() => (mode.value === "chat" ? "开启新对话（草稿：首句才建会话）" : newLabel.value));
 function onNew(): void {
   if (mode.value === "chat") emit("new");
   else if (mode.value === "image") emit("new-image");
+  else pickingWorkspace.value = true;
 }
 function cycleTheme(): void {
   const at = THEME_IDS.indexOf(theme.value);
@@ -138,6 +141,11 @@ const menuOpen = shallowRef(false);
 const menuList = useTemplateRef<InstanceType<typeof VList>>("menuList");
 const menuFavorite = computed(() => sessions.value.find((session) => session.id === menu.value?.id)?.favorite === true);
 watch([() => props.collapsed, mode], () => { menuOpen.value = false; });
+watch(mode, () => { pickingWorkspace.value = false; });
+function closeWorkspacePicker(): void {
+  pickingWorkspace.value = false;
+  void nextTick(() => { if (!props.collapsed && mode.value === "project") newButton.value?.focus({ preventScroll: true }); });
+}
 
 function setSessions(list: SessionView[] | null | undefined, cur?: string | null): void {
   sessions.value = list ?? [];
@@ -244,8 +252,9 @@ defineExpose({ setSessions });
            进入站点时出现/消失会把下面整列（新建、模式切换、列表）顶动一次。 -->
       <div v-if="refreshing" class="md-linear-progress" role="progressbar" aria-label="正在刷新会话列表"><span></span></div>
     </div>
-    <div v-if="mode !== 'project'" class="session-actions">
-      <button id="session-new" ref="newButton" type="button" :title="newTitle" @click="onNew">
+    <div class="session-actions">
+      <button id="session-new" ref="newButton" type="button" :title="newTitle"
+        :aria-haspopup="mode === 'project' ? 'dialog' : undefined" @click="onNew">
         <span class="plus" aria-hidden="true" v-html="ICONS.plus"></span>{{ newLabel }}
       </button>
     </div>
@@ -313,8 +322,9 @@ defineExpose({ setSessions });
       <VBtn v-else-if="imagesNextPage" class="image-task-more" type="button" size="small" variant="text" :loading="imagesReading"
         @click="emit('load-more-images')">加载更多绘图任务</VBtn>
     </div>
-    <ProjectRunners v-else :revision="runnersRevision" :selected="activeRunnerSession"
-      @select="emit('select-runner-session', $event)" @manage="emit('manage-runner-project', $event)" />
+    <ProjectRunners v-else :revision="runnersRevision" :selected="activeRunnerSession" :picking="pickingWorkspace"
+      @select="emit('select-runner-session', $event)" @manage="emit('manage-runner-project', $event)"
+      @close-picker="closeWorkspacePicker" @created="(view, task) => { pickingWorkspace = false; emit('runner-project-created', view, task); }" />
     <div class="sidebar-footer">
       <button type="button" class="account-button" :title="`账户；在线客户端 ${onlineClients ?? '未知'}`"
         :aria-label="`账户，在线客户端 ${onlineClients ?? '未知'}`" @click="emit('open-account')">

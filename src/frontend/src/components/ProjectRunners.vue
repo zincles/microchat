@@ -1,16 +1,39 @@
 <script setup lang="ts">
-import { shallowRef, watch } from "vue";
+import { computed, shallowRef, watch } from "vue";
 import { VBtn } from "vuetify/components";
 import RequestLoading from "./RequestLoading.vue";
+import RunnerProjectDialog from "./RunnerProjectDialog.vue";
 import { sharedApi } from "../utils/prefs.ts";
-import type { RunnerConversationTarget, RunnerDevice, RunnerProjectAction } from "../api/types.ts";
+import type { RunnerConversationTarget, RunnerConversationView, RunnerDevice, RunnerProjectAction } from "../api/types.ts";
 
-const props = defineProps<{ revision: number; selected?: RunnerConversationTarget | null }>();
-const emit = defineEmits<{ select: [target: RunnerConversationTarget]; manage: [task: RunnerProjectAction] }>();
+const props = defineProps<{ revision: number; selected?: RunnerConversationTarget | null; picking: boolean }>();
+const emit = defineEmits<{
+  select: [target: RunnerConversationTarget]; manage: [task: RunnerProjectAction];
+  closePicker: []; created: [view: RunnerConversationView, task: RunnerProjectAction];
+}>();
 const devices = shallowRef<RunnerDevice[] | null>(null);
 const failed = shallowRef(false);
 const retry = shallowRef(0);
 const dateFormat = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" });
+
+function supportsConversation(agentId: string): boolean {
+  return agentId === "omp" || agentId === "codex";
+}
+
+const picker = computed(() => {
+  const groups = (devices.value ?? []).flatMap((device) => (device.agents ?? []).flatMap((agent) => {
+    if (!supportsConversation(agent.id) || agent.status !== "ready" || agent.workspaces.length === 0) return [];
+    return [{
+      key: JSON.stringify([device.id, agent.id]), title: `${device.name} / ${agent.name}`,
+      targets: agent.workspaces.map((workspace) => ({
+        action: "create" as const, runner_id: device.id, runnerName: device.name, agent_id: agent.id, agentName: agent.name,
+        workspace_id: workspace.id, workspaceName: workspace.name,
+      })),
+    }];
+  }));
+  return { groups, initial: props.selected, failed: failed.value, loading: devices.value === null,
+    empty: devices.value?.length === 0 ? "暂无在线工作机。请先连接 Runner。" : "没有可用的工作区。请在左栏展开工作机和 Agent，添加或共享工作区。" };
+});
 
 function sessionTime(value: string): string {
   const time = Date.parse(value);
@@ -65,7 +88,7 @@ watch([() => props.revision, retry], async (_current, _previous, onCleanup) => {
         <template v-else>
           <details v-for="agent in device.agents" :key="agent.id" class="runner-agent">
             <summary>{{ agent.name }}</summary>
-            <VBtn v-if="device.workspace_management && ['omp', 'codex'].includes(agent.id) && agent.status !== 'unavailable'"
+            <VBtn v-if="device.workspace_management && supportsConversation(agent.id) && agent.status !== 'unavailable'"
               type="button" variant="text" size="small" @click="emit('manage', {
                 action: 'add_workspace', runner_id: device.id, runnerName: device.name, agent_id: agent.id, agentName: agent.name,
               })">添加工作区</VBtn>
@@ -76,7 +99,7 @@ watch([() => props.revision, retry], async (_current, _previous, onCleanup) => {
               <template v-else>
                 <details v-for="workspace in agent.workspaces" :key="workspace.id" class="runner-workspace">
                   <summary>{{ workspace.name }}</summary>
-                  <div v-if="['omp', 'codex'].includes(agent.id)" class="workspace-actions">
+                  <div v-if="supportsConversation(agent.id)" class="workspace-actions">
                     <VBtn type="button" variant="text" size="small" @click="emit('manage', {
                       action: 'create', runner_id: device.id, runnerName: device.name, agent_id: agent.id, agentName: agent.name,
                       workspace_id: workspace.id, workspaceName: workspace.name,
@@ -112,6 +135,8 @@ watch([() => props.revision, retry], async (_current, _previous, onCleanup) => {
       </div>
     </details>
   </section>
+  <RunnerProjectDialog v-if="props.picking" :picker="picker" @retry="retry++"
+    @close="emit('closePicker')" @done="(view, task) => emit('created', view, task)" />
 </template>
 
 <style scoped>

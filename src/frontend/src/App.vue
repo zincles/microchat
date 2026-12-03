@@ -214,10 +214,9 @@ function openRunnerSession(target: RunnerConversationTarget, initial?: RunnerCon
   closeLeftDrawer();
 }
 
-function finishRunnerProject(view: RunnerConversationView): void {
-  const task = runnerProjectTask.value;
+function finishRunnerProject(view: RunnerConversationView, task: RunnerProjectAction): void {
   runnerProjectTask.value = undefined;
-  if (task?.action !== "create" || !view.session_id || sidebarMode.value !== "project") return;
+  if (task.action !== "create" || !view.session_id || sidebarMode.value !== "project") return;
   openRunnerSession({
     runner_id: task.runner_id, agent_id: task.agent_id, workspace_id: task.workspace_id, session_id: view.session_id,
     title: view.title?.trim() || "未命名会话", runnerName: task.runnerName, agentName: task.agentName, workspaceName: task.workspaceName,
@@ -1885,6 +1884,7 @@ onUnmounted(() => {
         @select-image="openImageJob"
         @select-runner-session="openRunnerSession"
         @manage-runner-project="runnerProjectTask = $event"
+        @runner-project-created="finishRunnerProject"
         @load-more-images="imageJobs.loadMore()"
         @refresh-images="imageJobs.refresh()"
         @open-settings="() => { accountOpen = false; openSettings(); }"
