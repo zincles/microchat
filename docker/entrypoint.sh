@@ -30,13 +30,13 @@ mkdir -p /build
 GO_HASH_FILE=/build/.microchat-go-hash
 WEB_HASH_FILE=/build/.microchat-web-hash
 go_source_hash() {
-  (find core -type f -print | sort | xargs sha256sum) | sha256sum | cut -d' ' -f1
+  (find src/backend -type f -print | sort | xargs sha256sum) | sha256sum | cut -d' ' -f1
 }
 web_source_hash() {
   {
     # 构建步骤本身变更时也要使旧 dist 失效。
     sha256sum docker/entrypoint.sh
-    find frontend/web \
+    find src/frontend \
       \( -type d \( -name node_modules -o -name dist -o -name .vite -o -name test \) -prune \) -o \
       -type f -print | sort | xargs sha256sum
   } | sha256sum | cut -d' ' -f1
@@ -53,8 +53,7 @@ CACHED_WEB_HASH=$(cat "$WEB_HASH_FILE" 2>/dev/null || true)
 
 # ── 后端 ────────────────────────────────────────────────────────────────────
 # 编译到 /tmp（不往 bind 进来的仓库里丢二进制）。⚠ **编译用子 shell，别 cd 走**：
-# 后端的默认数据目录 = CWD/data —— 曾经 cd 进 core 再起 ⇒ 数据落进 /app/core/data（仓库里凭空多一份影子库 ✗，
-# 实测咬过：needs_setup 说"全新库"，说的是那个影子）。二进制始终从 /app 起 ⇒ 数据在 /app/data ✓。
+# 后端的默认数据目录是 CWD/data。编译目录是 /app/src/backend，运行目录是 /app。
 # `-buildvcs=false`：容器里没有 git / 仓库属主不对时，Go 默认会尝试做 VCS
 # stamping，git 一失败整条 build 就 128（用户 2026-11-09 实踩）；我们不需要把
 # commit 焊进二进制（版本由更新面板现读 git），关掉它。
@@ -63,7 +62,7 @@ if [ "$GO_HASH" = "$CACHED_GO_HASH" ] && [ -x /tmp/microchat-server ]; then
 else
   echo "[entrypoint] 后端源码有变化，重新编译"
   rm -f "$GO_HASH_FILE"
-  (cd /app/core && CGO_ENABLED=0 go build -buildvcs=false -o /tmp/microchat-server .)
+  (cd /app/src/backend && CGO_ENABLED=0 go build -buildvcs=false -o /tmp/microchat-server .)
   printf '%s\n' "$GO_HASH" > "$GO_HASH_FILE"
 fi
 
@@ -83,7 +82,7 @@ mkdir -p /build/web
 # tar 只覆盖，不删除；旧 vite.config.js 会抢在如今的 .ts 前被读到。
 # 此处只有源码副本可清，依赖卷和已构建的 dist 必须保留。
 find /build/web -mindepth 1 -maxdepth 1 ! -name node_modules ! -name dist -exec rm -rf -- {} +
-(cd /app/frontend/web && tar cf - --exclude=node_modules --exclude=dist .) | (cd /build/web && tar xf -)
+(cd /app/src/frontend && tar cf - --exclude=node_modules --exclude=dist .) | (cd /build/web && tar xf -)
 cd /build/web
 # 依赖卷是**跨容器持久**的：只判断 `node_modules/vite` 在不在会漏掉新加的插件
 # （2026-11-08 VPS 实踩：vite 在、vite-plugin-vuetify 不在 ⇒ 每次 build 都崩）。

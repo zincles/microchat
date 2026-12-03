@@ -1,16 +1,16 @@
 # AGENTS.md — 工程约定
 
-MicroChat 是单人自托管聊天应用，采用 Go + SQLite 后端和 Vue Web 前端。左栏提供聊天、生图工作区和项目设备列表。调试安全入口签发 Cookie，账号功能尚未接入。部署边界见 [README.md](README.md)。
+MicroChat 是单人自托管聊天应用，采用 Go + SQLite 后端和 Vue Web 前端。左栏提供聊天、生图工作区和项目设备列表。调试安全入口签发 Cookie，账号功能尚未接入。部署边界见 [部署与更新](docs/deployment.md)。
 
 ## 文档分工
 
-- [README.md](README.md)：产品现状、部署与更新。
-- [DEFINE.md](DEFINE.md)：领域术语和持久化语义。
-- [TODO.md](TODO.md)：聊天待办、协议验证和延期设计，不记已完成流水。
-- [Web 开发说明](frontend/web/README.md)：前端开发与交互约束。
-- [专题索引](reminder/)：工具、压缩、JEV、网关和套餐余量。
+- [README.md](README.md)：产品简介与文档入口；[docs/](docs/index.md)：部署、Runner、开发和专题说明。
+- [DEFINE.md](docs/DEFINE.md)：领域术语和持久化语义。
+- [TODO.md](docs/TODO.md)：聊天待办、协议验证和延期设计，不记已完成流水。
+- [Web 开发说明](docs/frontend.md)：前端开发与交互约束。
+- [专题索引](docs/reference/)：工具、压缩、JEV、网关和套餐余量。
 
-`core/internal/config/segments/*.md` 是嵌入二进制的提示词，不是工程文档。已完成工作的过程留在 Git；只把仍约束实现或排障的结论留在本文件。
+`src/backend/internal/config/segments/*.md` 是嵌入二进制的提示词，不是工程文档。已完成工作的过程留在 Git；只把仍约束实现或排障的结论留在本文件。
 
 ## 术语速查
 
@@ -22,28 +22,19 @@ MicroChat 是单人自托管聊天应用，采用 Go + SQLite 后端和 Vue Web 
 | Task | 一次上游模型调用或受登记的非模型作业全程；ID 只在进程内。 |
 | 工具 | 模型请求中的结构化动作；服务端执行与本地执行是两类。 |
 
-完整定义见 [DEFINE.md](DEFINE.md)。
+完整定义见 [DEFINE.md](docs/DEFINE.md)。
 
 ## 代码布局
 
 ```
-core/                      ← 后端（Go **核心**；叫 core 是因为它不只是"服务端"：
-  main.go                  一个二进制 —— **只服务**（TUI 2026-11-01 删了，见下）
-  internal/
-    statelang/             `<state>` 语法的唯一权威（零依赖纯函数 + testdata/cases.json 共享语料）
-    state/                 世界状态：分层现演、注入渲染、**唯一**出站拼装
-    store/                 SQLite：打开/迁移/读写（migrations/*.sql）
-    server/                HTTP 路由、参数校验、错误体与服务编排
-    （2026-11-01 删了 apiclient/ tui/ tg/ —— 见下面那条）
-    queue/                 队列任务：一串**串行**跑的原子任务（一步失败即整体结束、可取消）
-    model/ config/         纯结构 / `config/` 读写
-
-runner/                    ← 独立 Go 模块，构建单个 agent-runner，在工作机上直接运行
-
-frontend/
-  web/                     ← Web 前端（**当前主力**，Vue 3 + Vite：`src/App.vue` 单文件接线 + `api/` + `utils/` + SFC）
-  （没有 archive/ —— Godot 前端 2026-11-01 已彻底删除，见 git 历史）
-reminder/                  ← 专题参考（`tool-calls.md` 工具调用 / `jev.md` 决策模型 / `opencode-usage.md` 用量口径 / `gateway.md` 网关实测与会话头 / `compact.md` 区间装配与剪枝）；
+src/
+  backend/                 Go 服务；main.go 是入口，internal/ 放 HTTP、业务、存储与协议
+  frontend/                Vue 3 + Vite Web 应用；src/App.vue 是组装入口
+  runner/                  独立 Go 模块；构建单个 agent-runner，直接在工作机运行
+script/                    本地启动和图标生成脚本
+docs/                      文档入口与专题参考
+docker/                    容器入口，保留路径以便旧实例原地更新
+data/                      运行数据，不入库，不随源码迁移
 ```
 
 ## 模块地图：一个模块 = 一份唯一权威 + 一条不变量
@@ -124,21 +115,20 @@ reminder/                  ← 专题参考（`tool-calls.md` 工具调用 / `je
      中途按停则落一条 `status=canceled` 的当前消息（含已收到的半截正文），已完成的中间 tool 消息保留。
 5. **模型身份 = `(provider, upstream_id)`**；显示名三级回退（用户覆盖 → 上游名 → prettify）**只在后端**做。
    新建会话的 agent 取 `agents.json` 的 `default_agent`（空串/缺失都算没配 ⇒ 内置默认）。**agent 的 id** 新建时由后端生成；改名走 `PATCH /agents/{agent_id}` 的 `new_id`——一次把 `default_agent` 与所有会话的引用搬过去（软引用无外键，找不到就回落**内置默认那句**而不是回空，所以人设会悄悄换掉 —— 仍必须由这一处维护）。
-6. **`data/`（含 `data/config/`）永不入库**（端口口令、连接信息、密钥、存档）。默认值全在代码里，文件缺失也能跑。`.gitignore` 只排除构建产物与依赖（`web/dist`、`node_modules`）。
-7. **HTTP API 看下面那节**（**唯一权威是路由表**）。改了接口就跑 `go -C core test ./...`。
+6. **`data/`（含 `data/config/`）永不入库**（端口口令、连接信息、密钥、存档）。默认值全在代码里，文件缺失也能跑。`.gitignore` 只排除构建产物与依赖（`src/frontend/dist`、`node_modules`）。
+7. **HTTP API 看下面那节**（**唯一权威是路由表**）。改了接口就跑 `go -C src/backend test ./...`。
    （旧版 Rust 已删 —— 对账工具跟着一起没了 ✓ 现在只有这一份实现 ✓）
 
 ## 常用命令
 
 ```bash
-./run.sh                                                  # ← 开发机直接跑：就是一台 web 服务（没有 TUI 了，2026-11-01）
-docker compose up -d                                      # ← 部署（单容器，2026-10-14）：只公开 8788（前端），
-                                                          #   后端只在容器里、地址零配置 —— 版本身份与口径见「Docker 部署」一节
-cd frontend/web && ./node_modules/.bin/vite               # 前端 dev（0.0.0.0:5173；**8788 是部署口**，见「Docker 部署」；
-                                                          #   监听地址写在 vite.config.ts；别走 npm exec —— npm 会吃掉 --port/--host）
-go -C core build -o ../microchat .                        # 要二进制就这条；产出 ./microchat
-./microchat                                               # 起来就在 8787 服务（只服务，不开 TUI）
-go -C core test ./...                                     # 后端测试（`-C core` 是 Go 自带，不用 cd）
+./script/run_backend.sh                                    # 宿主 Go 服务，默认 127.0.0.1:8787
+./script/run_frontend.sh                                   # Vite 开发服务，默认 127.0.0.1:5173
+./script/run_runner.sh http://127.0.0.1:8788                # 构建并运行宿主 Runner
+docker compose up -d                                       # 单容器部署，网页入口 8788
+go -C src/backend build -o ../../microchat .                # 后端二进制输出到仓库根
+go -C src/backend test ./...                               # 后端测试
+go -C src/runner test ./...                                # Runner 测试
 podman compose restart                                    # ← **每次提交之后都跑一次**（2026-10-28 用户定）：
                                                           #   源码是 bind 的、entrypoint 每次启动现编译（约 10 秒），
                                                           #   这是把改动推到 http://<本机>:8788 的唯一一步。
@@ -154,7 +144,7 @@ podman compose restart                                    # ← **每次提交�
 
 ```
 
-**直操模式（`-debug`）**：验收 / 排障时**不隔着 TUI 与 HTTP**看后端的一条路（实现在 `core/debug.go`，
+**直操模式（`-debug`）**：验收 / 排障时**不隔着 TUI 与 HTTP**看后端的一条路（实现在 `src/backend/debug.go`，
 只从 `main.go` 进来）。两条要知道的：
 
 - 它是"一个 op 一个进程" ⇒ `turn` / `task` 登记表当然是空的（**状态是进程内的事实**，这是诚实的事实，不是缺功能）；
@@ -278,7 +268,7 @@ delete(AA)           # 删除
   （客户端执行）是**两个独立字段**，都是**追加**语义、各自按规则顺序去重；它们只把候选写进画像，
   真正发请求前还要经过 provider/协议/模型能力闸。
   `match_protocol` 可限定 `openai-chat-completion` / `openai-response`（`chat` / `response` 是写入简写）。
-  **系统内建全局规则**住 `core/internal/config/builtin_model_rules.json`（`go:embed` 进二进制，和内置提示词段同性质），
+  **系统内建全局规则**住 `src/backend/internal/config/builtin_model_rules.json`（`go:embed` 进二进制，和内置提示词段同性质），
   **只读、不可编辑/删除**；当前 28 条全部是内置：品牌/图标/思考档，以及 grok / GPT / Gemini / DeepSeek 的搜索与本地工具。
   **用户规则**才是 `config.json` 的 `model_define_rules`（可编辑/新增/删除/排序）；用户规则 id 不能复用内置 id。
   生效顺序 = **内置（未停用）→ 用户 → 渠道规则**；后两层可覆盖内置字段，`is_final` 只在各自层停止。
@@ -322,7 +312,7 @@ delete(AA)           # 删除
   表把它们摆进下拉，那是递给人一个按下去必炸的选项。
   **新建渠道的流程**（2026-10-28）：先问「服务商」再问「渠道标识」（标识会跟着服务商变，先填等于白填）——
   换 vendor 时 id 跟着变，**但只在 id 还是自动填的那个时才动**（手填过就不抢方向盘，判据是纯函数
-  `providerIdForNextVendor`，住 `frontend/web/src/utils/format.ts`）。新建菜单省略本地示例。带默认地址的托管聊天服务预设只要求配置密钥，优先选择 Responses，其次选择对话补全。编辑已有渠道、自定义和本地渠道保留接口类型及地址。字段旁的问号说明实际地址与填写规则。
+  `providerIdForNextVendor`，住 `src/frontend/src/utils/format.ts`）。新建菜单省略本地示例。带默认地址的托管聊天服务预设只要求配置密钥，优先选择 Responses，其次选择对话补全。编辑已有渠道、自定义和本地渠道保留接口类型及地址。字段旁的问号说明实际地址与填写规则。
   渠道上的 **`max_concurrency`**（2026-11-05）：同一 provider id 的全局信号量，0 = 不限；
   所有真网络 `Chat` / `Complete` 都过它（dummy/本地假上游不占槽）。高级压缩的 `concurrency`
   是作业上限，最终并发 = min(作业值, 该渠道剩余槽位)。
@@ -425,7 +415,7 @@ delete(AA)           # 删除
   工作流页每 700ms 读一次 `/flow/run`，右侧节点清单把 `active_node_id` 高亮成主色脉冲；
   App 也每 700ms 读同一份轨迹，把 `active_llm_calls` / `active_nodes` 喂给顶栏环与弹出面板。当前执行器仍是
   **按拓扑序串行**跑节点（所以并发数通常为 0/1；并行调度是下一步，不是现状）。
-  **Flow 图的结构权威是 `core/internal/flow`（2026-11-13）**：`config.Agent.Flow` 是 **`*flow.Graph`**
+  **Flow 图的结构权威是 `src/backend/internal/flow`（2026-11-13）**：`config.Agent.Flow` 是 **`*flow.Graph`**
   （不是 `json.RawMessage`）；`agents.json`/HTTP 的 JSON 只是它的序列化/入口，`Graph.UnmarshalJSON` 用
   `DisallowUnknownFields` + `Validate` 严格解码。保存 Agent、启动读取、FlowTest、聊天运行都过同一 schema；
   **未通过 schema 的图写不进去、也起不来**。
@@ -436,7 +426,7 @@ delete(AA)           # 删除
     `judge`: `{provider,model,questions,answer_type,answer_key?,threshold?}`。`width` 是旧数据兼容字段，运行时不用。
   - `FlowEdge = {id,source,sourceHandle,target,targetHandle}`；端口不能为空、每个源/目标端口最多一条线；图必须恰好一个 input/output 且无环。
   - `data.test` / `data.runState` 只活在编辑器，`toGraph()` 保存前删除，schema 不接受。
-  - **前端类型由 Go 生成**：`go generate ./internal/flow`（`core/cmd/flowgen`）写 `frontend/web/src/api/flow.generated.ts`；
+  - **前端类型由 Go 生成**：`go -C src/backend generate ./internal/flow`（`src/backend/cmd/flowgen`）写 `src/frontend/src/api/flow.generated.ts`；
     `api/types.ts` 只 re-export，节点类型联合与 NodeData 不再手抄一份。
   底部输入栏对 FlowAgent 隐藏「推理等级」与「工具」两个小面板（运行时不用这两个会话选项）。
   **FlowAgent 暂时不启用起标题 / 自动压缩等高级能力**（runFlow 不调 Titles/Compactor；
@@ -477,14 +467,14 @@ delete(AA)           # 删除
   agent 用 `"segments": ["katex", "mcp"]` 引用（**顺序 = 追加顺序**）。拼装 = base（`system_prompt`）+ 逐段
   **纯字符串拼接**（段间空行 `\n\n`；无替换、无递归、无运行时语义 —— 同一形状永远拼出同一结果）。
   段 id 非空且唯一；引用（基础提示词、`latest_prompt_segments`、能力）必须落地（**写入与启动读取都报错**，同 abilities 口径）；删段有守卫（还被引用 ⇒ 400 列出引用者）；
-  段改名同步所有 Agent 的这三类引用。**内置段**（2026-10-11 用户定）：正文住 `core/internal/config/segments/*.md`
+  段改名同步所有 Agent 的这三类引用。**内置段**（2026-10-11 用户定）：正文住 `src/backend/internal/config/segments/*.md`
   （`go:embed` 进二进制 —— **git 里可 diff、新装即得**，正是"方便提交"那一条）、**只读删不掉**（要改就「复制为自定义」）、
   **id 保留**（用户段撞名 ⇒ 写入与启动读取都报）；`GET /agents` 的 `segments` = 内置（带 `builtin: true`，排在前）+ 用户段。
   **目前七条**（顺序 = `builtinSegmentFiles`）：`压缩提示词` / `RP压缩提示词` / `起标题提示词` / `StateLang 语法` /
   `合理的RolePlay` / `在RolePlay里使用StateLang` / `Markdown RolePlay相关`（后四条 2026-10-11 从用户库迁入，**一字未改**；早期那条 `current_state` 已删）。
   **能力的默认模板一律住段库**（2026-10-28 用户定：「把默认压缩载荷挑出来，制作成单独的内置 segment」，
   起标题那条同一个道理 —— 否则"凭什么这个能力的模板我读不到"就是个没道理的特例）：
-  住 `core/internal/config/segments/{compact,compact-rp,title}-prompt.md`，`abilities` 定义表里由
+  住 `src/backend/internal/config/segments/{compact,compact-rp,title}-prompt.md`，`abilities` 定义表里由
   `Definition.TemplateSegments`（**数组，第一个是默认**）指过去
   （`config.CompactTemplateSegmentID` / `config.CompactRPTemplateSegmentID` / `config.TitleTemplateSegmentID`）——
   于是那段话可读、可「复制为自定义」、可当普通段参与自由组合，**Go 里不再另有一份字符串**（`Definition.Template` 只剩给"模板还不是段"的能力用）。
@@ -502,7 +492,7 @@ delete(AA)           # 删除
   `TestCompactRPPromptCoversRoleplaySpecifics` 钉上面那几条 RP 专有内容（砍掉哪条都会说清"下一段会怎么错"）。
   挑中**任何一条候选**都算"我要这个模板" ⇒ **整份替换**默认，**不是叠加**：两份模板挂在同一条消息上必然互相打架
   （通用版写"不要复述原文"、RP 版写"细节不能丢"），模型只会挑一个执行、或者两头都不到。
-  **RP 预设默认就挑 RP 版**（2026-10-28 用户：「帮我改内置RPAgent」）：`frontend/web/presets/rp-agent.json`
+  **RP 预设默认就挑 RP 版**（2026-10-28 用户：「帮我改内置RPAgent」）：`src/frontend/presets/rp-agent.json`
   的 `abilities.compact.segments = ["RP压缩提示词"]` —— 从「智能体 → 从模板创建 → 角色扮演助手」建出来的
   RP Agent 一开始就用 RP 版的压缩口径，不必再手动去挑。⚠ 预设是**建的时候**烘进去的（段引用存进
   `agents.json` 的 `abilities.compact.segments`），所以**已经建好的 agent 不会跟着变** —— 老的那些要手动
@@ -515,7 +505,7 @@ delete(AA)           # 删除
   ⚠ 从前 `title` 用的是裸 `abilities.Template`（**不拼段**）⇒ 编辑器让你给 title 挑段、后端一个字都不读（静默无效）；已修。
   ⚠ 这条规则前端有一份镜像（`utils/prompt.ts` 的 `abilityPrompt`，模板 id 表是
   `utils/format.ts` 的 `ABILITY_TEMPLATE_SEGMENTS`，同样是"第一条 = 默认"）只做预览；这些 id 由契约测试
-  对着 `core/internal/config/config.go` 的常量和内置段清单核 —— 写错不报错、只会让预览少一段
+  对着 `src/backend/internal/config/config.go` 的常量和内置段清单核 —— 写错不报错、只会让预览少一段
   （清单里挂着一条库里没有的 id 更糟：挑它时后端默默跳过，界面照挑不误）。
   `prepend_state`（agent 上的开关，缺省关）= 把当前状态渲染成 `<current_state>` 贴到
   **最后一条用户消息**句首（历史不动；前缀缓存友好）。
@@ -575,7 +565,7 @@ Miuix 风格下，上下文、工作流和历史压缩页签各自共用胶囊�
 **工作区字号**：主导航不小于正文；`.ws-panel` 与 `#compact-tree` 不再各自缩小一遍字号，主导航为 1em、正文按 MD3 body-medium 渲染。不要靠父子 em 叠乘调密度，否则会出现“声明接近 1，实际比正文小”的隐性缩字。主导航保留不小于正文的字号与触摸内边距约束。
 **撤销压缩**（2026-11-01 用户定：「增加一个'删除'图标的按钮，悬停会显示为'撤销'」，并给了金字塔的例子）：
 按钮在**两处**（压缩树的摘要行 + 聊天界面的摘要卡，与刷新/编辑并排），图标是垃圾桶、悬停文案「撤销」。
-「合法」**判定只有一份**（`core/internal/compact/undo.go` 的 `PlanUndo` / `UndoBlocker`，纯函数）：
+「合法」**判定只有一份**（`src/backend/internal/compact/undo.go` 的 `PlanUndo` / `UndoBlocker`，纯函数）：
 ① **只算顶层**：被上层盖住的摘要不能单独撤，撤了会在上层的覆盖区间里留一个洞；想撤它先撤上层。
 ② **同层是一串按位置排的链**：撤更早的压缩，会**连同同层更晚的压缩一起删**（`Cascade`）。
    理由：只撤中间那条会留下"后面还压着、前面空了"的不连续历史；整段退回同一条时间线才说得清。
@@ -710,13 +700,13 @@ Mermaid chunk 在首次渲染时向已通过 Cookie 校验的网页入口请求�
 ⚠ **裸 HTML 永远不解析**，且这不是开关能改的：我们**先行转义** `&` 与 `<`（XSS 的门在那儿），
 所以 `<div>` 之类根本到不了 marked。用户那句"非 `<div>` HTML 块"说的正是这条边界。
 
-**提示词片段清单共用一个实现**（2026-10-28 用户定）：system prompt、最新 user message 和能力提示词三处都用 `frontend/web/src/components/SegmentList.vue`。
+**提示词片段清单共用一个实现**（2026-10-28 用户定）：system prompt、最新 user message 和能力提示词三处都用 `src/frontend/src/components/SegmentList.vue`。
 挑段 / 上下移 / 移除 / 缺段警告 / 拼装预览共用组件；「编辑」作为明确事件交给父级打开同一 `SegmentEditor`，避免子组件直接改库或持有页面导航。
 重命名后，父级通过事件更新正在编辑的 Agent 草稿；复制片段则在库中建一份独立自定义段。新增装配位置时复用该组件，不复制一套挑选逻辑。
 
 ## HTTP API（客户端契约）
 
-**唯一权威是 Go 版的路由表**（`core/internal/server/`）。业务接口挂在 **`/api/v1`** 下。
+**唯一权威是 Go 版的路由表**（`src/backend/internal/server/`）。业务接口挂在 **`/api/v1`** 下。
 
 - 安全入口启用时，Cookie 校验在静态文件与业务 API 之前，包括 SSE 和 CORS 预检。入口的 `GET` 显示调试面板，`POST` 签发 HttpOnly、SameSite=Lax 的签名 Cookie 并 `303` 到 `/`。HTTPS 下还设置 Secure，TLS 反代应传递 `X-Forwarded-Proto: https`。
 - 未授权时根据设置返回空体 `404`、空体 `403` 或中止 HTTP 请求。默认入口为 `/login`，默认响应为黑洞。
@@ -823,7 +813,7 @@ Mermaid chunk 在首次渲染时向已通过 Cookie 校验的网页入口请求�
 
 普通 Agent 的真发和预演都由 `chat.Service.Outgoing` 读取历史，交给 `state.BuildOutgoingWithPromptEntries` 装配，再由 `prepareChat` 选择实际协议和工具。重摇使用同一装配逻辑并摘掉尾条回复。`-debug outgoing` 输出带来源的逻辑项；`POST .../outgoing` 返回 SDK 最终构造的请求快照。标题和压缩也会更新 `/debug/last-payload`。
 
-草稿预演会模拟 Agent 的首段对话。待发文本含 `<state>` 时，预演与实际受理的清理时机仍有差异，见 [TODO.md](TODO.md)。请求预览与压缩预览按 Chat Completions 的 `messages` 或 Responses 的 `input` 分块。`LastPayload.annotations` 按最终输入数组下标标记预设与注入的来源；请求体覆盖替换输入时省略原注释。
+草稿预演会模拟 Agent 的首段对话。待发文本含 `<state>` 时，预演与实际受理的清理时机仍有差异，见 [TODO.md](docs/TODO.md)。请求预览与压缩预览按 Chat Completions 的 `messages` 或 Responses 的 `input` 分块。`LastPayload.annotations` 按最终输入数组下标标记预设与注入的来源；请求体覆盖替换输入时省略原注释。
 
 ### statelang（给外部工具）
 
@@ -888,7 +878,7 @@ Mermaid chunk 在首次渲染时向已通过 Cookie 校验的网页入口请求�
 
 ## 一轮生成（202 + 轮询）
 
-**已实现** ✓（`core/internal/chat` + `server/turn_api.go` + `providers/stream.go`）：
+**已实现** ✓（`src/backend/internal/chat` + `server/turn_api.go` + `providers/stream.go`）：
 
 发送不再"一次请求等到整段回复"：**受理与生成分开**——客户端要答"在不在跑""跑了多久""怎么停"，这三个答案都不该绑死在一次请求上。
 
@@ -972,11 +962,11 @@ Mermaid chunk 在首次渲染时向已通过 Cookie 校验的网页入口请求�
   同 id 不同文本时也以本地为准）；没有 ⇒ 建它并打上 **`imported: true`**（来源标记，界面显示「导入」徽标；
   记的是"从哪来"，编辑不清标）。v1 老卡带（提示词已拼平、无 segments 数组）照样能导。
   **不另开路由**：拼/拆在客户端（`utils/cartridge.ts`），落库用现有 `POST /segments` + `POST /agents` ✓。
-- ST 控制宏在 `core/internal/template` 求值，能力提示词中拟议的时间与压缩区间占位符另列于 [TODO.md](TODO.md)。
+- ST 控制宏在 `src/backend/internal/template` 求值，能力提示词中拟议的时间与压缩区间占位符另列于 [TODO.md](docs/TODO.md)。
 
 ## 数据模型
 
-新库的基线迁移是 `core/internal/store/migrations/001.sql`。已有版本 1 的库在打开时由 `store.migrate` 幂等补列和补表，包括 `messages.exchanges`。验证升级用现有库的副本，保留已有的消息 ID、工具记录和摘要区间。模型路由表 `model_route` 由路由刷新按需创建。
+新库的基线迁移是 `src/backend/internal/store/migrations/001.sql`。已有版本 1 的库在打开时由 `store.migrate` 幂等补列和补表，包括 `messages.exchanges`。验证升级用现有库的副本，保留已有的消息 ID、工具记录和摘要区间。模型路由表 `model_route` 由路由刷新按需创建。
 
 ### `sessions`
 
@@ -990,7 +980,7 @@ Mermaid chunk 在首次渲染时向已通过 Cookie 校验的网页入口请求�
 
 `reasoning` 保存可见思考文本，`reasoning_ms` 和 `duration_ms` 记录耗时，`usage` 保存归一化用量。
 
-`exchanges` 是可空的 JSON 数组，结构见 `core/internal/model/exchange.go`。普通 Agent 按步将模型调用记录附在对应的 assistant 消息上，Flow 产物可关联多个带 `node_id` 的 LLM 调用。记录包含渠道、模型、实际协议、上游响应 ID、终态、用量及有序输出项。旧消息和本地回声的记录可为空，回放时使用正文和已有工具记录。
+`exchanges` 是可空的 JSON 数组，结构见 `src/backend/internal/model/exchange.go`。普通 Agent 按步将模型调用记录附在对应的 assistant 消息上，Flow 产物可关联多个带 `node_id` 的 LLM 调用。记录包含渠道、模型、实际协议、上游响应 ID、终态、用量及有序输出项。旧消息和本地回声的记录可为空，回放时使用正文和已有工具记录。
 `GET /messages` 的每条还带 **`tools`**（该消息实际发生的工具调用，不占 `idx`、不参与世界状态；来源 UI 刷新后也靠它）。
 
 ### `message_tools` —— 一条消息内部的工具调用
@@ -1025,11 +1015,11 @@ xAI 的 `web_search_call` 落这里；DeepSeek 服务端 `web_search` 不接（�
 
 - 消息级压缩通过事务插入摘要并设置成员消息的 `summary_id`。合并级插入父摘要并设置孩子的 `parent_summary_id`。两者均保留原始消息、工具记录与调用记录。
 - 普通 Agent 装配时，`state.walk` 在区间左端选择可用的最粗摘要，跳到其右端之后。开着的尾块继续发送原文。指针悬空或区间缺失时回退到可用的细层。编辑覆盖区间内的消息会标记摘要 `dirty`，删除后缀按 `store.DeletionPlan` 处理。
-- Flow 的 `history` 节点读取原始历史正文。自动压缩适用于普通 Agent。切块、材料与触发条件见上文「后台任务 / 压缩 / 能力」。[区间装配与剪枝设计](reminder/compact.md)
+- Flow 的 `history` 节点读取原始历史正文。自动压缩适用于普通 Agent。切块、材料与触发条件见上文「后台任务 / 压缩 / 能力」。[区间装配与剪枝设计](docs/reference/compact.md)
 
 ## 与上游通信
 
-模型生成用官方 OpenAI Go SDK（版本锁在 `core/go.mod`）。SystemOne 判断、DeepSeek Search/Fetch 和模型列表查询由 `providers` 保留各自的 HTTP 调用。
+模型生成用官方 OpenAI Go SDK（版本锁在 `src/backend/go.mod`）。SystemOne 判断、DeepSeek Search/Fetch 和模型列表查询由 `providers` 保留各自的 HTTP 调用。
 超时别忘：`providers.json` 的 `timeouts`（缺省 connect 15s / total 300s）。**不设总超时 = 上游卡住、界面转一辈子**。
 普通对话先结束自动起标题，再将本轮置为 idle。自动起标题的超时为 30 秒。手动异步压缩入口 `compact.Start` 的超时为 60 秒，普通对话的自动压缩在 idle 之后启动。
 `usage` 各家字段名不一，**归一化只有一处**；前端只管读 `cached_tokens` 这些键。
@@ -1045,7 +1035,7 @@ DeepSeek / OpenCode GO 直连**确实不报**，所以那一格在那儿永远�
 普通 Agent 的输入预算取上下文上限减去输出预留。输出预留读模型的 `max_output`，缺省为 4096。OpenRouter 的 `top_provider.max_completion_tokens` 表示单次输出的上限，不能用作这项预留。`chat.ContextUsage` 同时给出本次估算的 `used_tokens` 和上次实报的 `last_prompt_tokens`。
 
 - **硬闸只有一个：`x-opencode-session`**（每会话稳定 UUID = `sessions.id`，裸 UUIDv7 零转换；缺了网关 400）。
-  官方"别用通用库名"目前是要求而非强制（仍照做）；`x-opencode-client` 不是必需。实测矩阵见 `reminder/gateway.md`。
+  官方"别用通用库名"目前是要求而非强制（仍照做）；`x-opencode-client` 不是必需。实测矩阵见 `docs/reference/gateway.md`。
 - **一个会话对上游只表现为一个 session**：凡会调模型的调用（主聊天、摘要、标题、判断、将来的子 Agent）一律带 `sessions.id`；
   **不许派生第二个 id**（UUIDv5 方案作废），**不为没上下文随机铸 id**（`task.Begin()` 当场断言；只有不调模型的 Task 可无会话）。
   缓存按**内容前缀**算、与 session id 无关 ⇒ 别为缓存分子会话；也别为"拒绝缓存"发明 header（Pi 的 `cacheRetention: "none"` 对 OpenCode GO 是 no-op）。
@@ -1053,7 +1043,7 @@ DeepSeek / OpenCode GO 直连**确实不报**，所以那一格在那儿永远�
 
 ### 模型协议与工具调用
 
-普通对话、压缩、标题、消息重摇和 Flow 的 LLM 节点通过 `providers.ForModel` 解析实际协议。`core/internal/providers/sdk.go` 负责调用 SDK，`sdk_chat.go` 与 `sdk_responses.go` 分别编码参数、归并响应。预演在 SDK 序列化后截取请求。调试快照包含请求体和脱敏后的请求头。发送沿用渠道的超时、并发限制、会话头和请求覆盖，SDK 自动重试设为 0。
+普通对话、压缩、标题、消息重摇和 Flow 的 LLM 节点通过 `providers.ForModel` 解析实际协议。`src/backend/internal/providers/sdk.go` 负责调用 SDK，`sdk_chat.go` 与 `sdk_responses.go` 分别编码参数、归并响应。预演在 SDK 序列化后截取请求。调试快照包含请求体和脱敏后的请求头。发送沿用渠道的超时、并发限制、会话头和请求覆盖，SDK 自动重试设为 0。
 
 两套协议共用本地的消息、工具记录和摘要。到 `providers` 才转换成 SDK 类型。Chat Completions 把对话历史放在 `messages[]`。Responses 的 `input[]` 和 `output[]` 按顺序容纳普通消息、推理项和工具项，一次回复可以产生多个输出项。
 
@@ -1066,7 +1056,7 @@ DeepSeek / OpenCode GO 直连**确实不报**，所以那一格在那儿永远�
 - 历史回放以当次装配后的正文为准。协议、渠道、端点指纹和模型匹配时，Responses 可复用消息阶段、已支持的托管工具项和可用的加密推理项。换渠道时使用通用正文及成对的本地调用与结果。Task ID 只存在于进程内。
 - 函数的 JSON Schema 需保留原始类型与数值精度。曾因 SDK 将 `json.Number` 编成字符串，导致 xAI 对 `minimum` / `maximum` 返回 400。`functionDefinition` 按属性保留 `json.RawMessage`。`TestFunctionSchemaPreservesJSONNumbers` 检查两套协议最终发出的 JSON。
 - **Grok 实测（2026-11-25，`f628b46`）。** xAI 的 `grok-4.7` 在隔离会话中流式发起函数调用，收到本地搜索返回的固定合成结果后给出了最终回复。手动压缩第 1–3 条、第 4–5 条并合并后，下一轮能从覆盖第 1–5 条的父摘要取回封印码和站名，从原始消息现演的世界状态取回信使。
-- 本地回归中，`TestSDKToolRoundTrip` 验证两套协议的工具往返，`TestContextUsageFollowsToolHistoryThroughSummaryMerge` 验证工具结果触发自动压缩和合并后的计量。`TestAutoCompactLoopsUntilBelowExit` 检查退出线，`TestCompactStatusRidesAlong` 检查压缩期间启动和停止对话。旧网关的独立探针记录见 [工具调用](reminder/tool-calls.md) 和 [网关](reminder/gateway.md)。
+- 本地回归中，`TestSDKToolRoundTrip` 验证两套协议的工具往返，`TestContextUsageFollowsToolHistoryThroughSummaryMerge` 验证工具结果触发自动压缩和合并后的计量。`TestAutoCompactLoopsUntilBelowExit` 检查退出线，`TestCompactStatusRidesAlong` 检查压缩期间启动和停止对话。旧网关的独立探针记录见 [工具调用](docs/reference/tool-calls.md) 和 [网关](docs/reference/gateway.md)。
 
 ### 内建 provider 预设（2026-10-01 起按 `vendor` × `protocol` 两轴；`kind` 只剩废弃读入）
 
@@ -1126,7 +1116,7 @@ DeepSeek / OpenCode GO 直连**确实不报**，所以那一格在那儿永远�
 Flow 的 `judge` 节点吃左侧 `state` 输入，节点配置里填 `provider`/`model`/`questions`/`answer_key`；
 执行时通过 `internal/judge.Evaluate` 裸调用（10s 超时、不重试、失败原路返回），有会话时用 `task.KindJudgement` 挂号。
 **传统 Agent 没有 JEV 能力**：`judge.Service`、`abilities.judge` 开关已删除；老配置里的 `judge` 只被摘掉，不会恢复成开关。
-规划中的用途与四条规矩（只动尾部 / 失败降级 / 产出不进历史与变量 / 阈值实测校准）见 **`reminder/jev.md`**。
+规划中的用途与四条规矩（只动尾部 / 失败降级 / 产出不进历史与变量 / 阈值实测校准）见 **`docs/reference/jev.md`**。
 
 ## 界面（口径）
 
@@ -1148,7 +1138,7 @@ Flow 的 `judge` 节点吃左侧 `state` 输入，节点配置里填 `provider`/
 - **生成中那条回复是合成的**（库里还没有它；发送时就先画助手空气泡：POST 受理前标 **「正在向后端发送请求…」**，202 回来后改成 **「等待 Provider 响应…」**；2026-11-09 细化，旧的「正在输出…」退休）：数据来自 SSE `GET .../turn/events`（status + 游标读；断线重连带 Last-Event-ID；8s 没事件回落 `/turn/poll`），`idle`/`error` 才重拉消息；收到 `idle` 顺带刷一次会话列表（自动起的标题在翻 idle **之前**写好，不刷就一直停在"还没起名"）。等首字节那段气泡显示**三点呼吸**（正文与思考都还没来）；推理先到则换成思考折叠框、标签说「思考中…」（落库后才是「思考过程（2.1s）」）。
 - **设置页要的数据只从一处发**（连上 / 刷新 / 进设置页都走它）——两处各写一份，新字段只进一条路 ⇒ 设置页永远"加载中"（见「踩过的坑」）。
 
-### Web（当前主力，`frontend/web/`，Vue 3 + Vite）
+### Web（当前主力，`src/frontend/`，Vue 3 + Vite）
 
 - 布局：左会话栏（**2026-11-06 起 Gemini 式**：顶部 **Brand Title「MicroChat」+ 星芒标**，
   其下「＋开启新对话」，再下面是**占满栏宽的「对话 / 生图 / 项目」三面板切换**（`VBtnToggle`）。
@@ -1174,7 +1164,7 @@ Flow 的 `judge` 节点吃左侧 `state` 输入，节点配置里填 `provider`/
   `npm run typecheck` = 两档一起跑，必须双绿。`npm test` 走 `tsx`。
   App 已抽出的 composables：`useTypewriter` / `useTasks` / `useSidePanels` / `useChrome` /
   `useOverlayLayout` / `useSettingsView` / `useModelsAgents`。
-- **启动状态。** 页面启动时并行探测同源 `/api/v1` 与首屏数据；连接失败显示状态和错误，不要求填写服务器地址、账号或口令。运行行为见 `App.vue` 与 [Web 开发说明](frontend/web/README.md)。
+- **启动状态。** 页面启动时并行探测同源 `/api/v1` 与首屏数据；连接失败显示状态和错误，不要求填写服务器地址、账号或口令。运行行为见 `App.vue` 与 [Web 开发说明](docs/frontend.md)。
 - **模型选择器**：顶栏模型按钮打开浮板，依次是搜索、分组方式、横向页签、模型列表和操作栏。默认「按归属」，将跨渠道模型按规则 `brand` 归组，未配品牌时用上游 `owned_by`，都没有归到「未标注归属」。归属名不分大小写合并，每个型号仍按渠道分别列出，行内标明渠道。「按渠道」保留按别名 → 渠道名 → id 浏览的方式。
   两种方式共用「全部」与分组页签，支持鼠标拖动、滚轮、触屏横滑及键盘左右键。切换分组方式保留搜索词，结果从头显示。搜索匹配模型名、上游 ID、归属和渠道；先选组再搜索和从零编号，搜索框的上下键 / Enter 只操作可见结果。当前使用与键盘指向分别显示。
   「设当前为新会话默认」用 `PUT /config/defaults` 只保存当前已选的 `provider` / `model`；搜索高亮不算当前模型，默认助手和已有会话不改。继承默认值的草稿重新打开时使用新设置；手动选过模型的草稿保留自己的选择。
@@ -1230,7 +1220,7 @@ Flow 的 `judge` 节点吃左侧 `state` 输入，节点配置里填 `provider`/
   ④ **等宽数字** 只在 `main.css` 末尾那一组写 `font-variant-numeric: tabular-nums`，新数字元素加进选择器清单，别单写一条。
   契约测试钉着这几条（"CSS 复用：幽灵按钮底座与蒙层 token 只有一处"）—— 抄回去不会报错，只会让下一次调色改不动。
 - **外观三件（2026-10-28 加，照 OpenWebUI）**：
-  **① 自托管 Roboto Flex**（2026-11-06 起，MD3 官方默认字体）：`frontend/web/public/fonts/RobotoFlex-Latin.woff2`
+  **① 自托管 Roboto Flex**（2026-11-06 起，MD3 官方默认字体）：`src/frontend/public/fonts/RobotoFlex-Latin.woff2`
   （84KB 可变字重 100–900 + opsz，只含拉丁/标点/常用符号）+ `RobotoFlex-OFL.txt`；`main.css` 顶部一条
   `@font-face`，`body` 字族排成 `"Roboto Flex", "Roboto", -apple-system, BlinkMacSystemFont, system-ui,
   "Segoe UI", "PingFang SC", "Noto Sans SC", sans-serif` —— **Roboto Flex 第一**是 MD3 的口径；
@@ -1309,7 +1299,7 @@ Flow 的 `judge` 节点吃左侧 `state` 输入，节点配置里填 `provider`/
   **星标与三点菜单共用可见规则**：当前会话、鼠标悬停或键盘聚焦时显示；已收藏的金黄色实星及正在展开的三点入口常亮。闲置时用 `opacity:0` 与 `pointer-events:none` 保留布局和键盘可达性。触屏不全量点亮；先选会话再操作。
   **有任务在跑的行，标题右侧一枚小环**（2026-11-05 用户定：「如果一个对话有正在运行的 TASK，那么这个对话在左侧对话列表里，就应该有些反应」）：判定在 `utils/tasks.ts` 的 `busySessionIds`（唯一处）—— 取 `/tasks` 同一拍的快照里 `finished_at` 为空且带 `session` 的原子任务，外加队列 `current.session_id`（两步之间可能短暂没有原子任务）；**已完成的不算**（面板还会把记录列一阵子，那是账不是状态）。App 在 `refreshTasks` 里算好、经 `:busy-ids` 传给 `SessionBar`；读不到 `/tasks` 就清空（别留一条永远转的假象）。样式 `.session-busy`：边框旋转、尺寸随字号、`prefers-reduced-motion` 下停转但保留缺口环。
 - **消息列只挂窗口**（2026-10-10 加，防浏览器被撑炸）：进入会话只拉**最后 `history_window` 段**（默认 **5**；段 = 一条消息或**一张顶层摘要卡**，所以原始消息通常 ≤5）；更老的按 `↑ 加载更多历史` 一页一页往回（一页也这么多；值来自 `chat.history_window`，设置 → 聊天可改；插入前记高度、插完补回滚动锚）。**被摘要盖住的原文一个字节都不取**（按"消息段"拼连续区间，走 `POST /messages/batch` 一发拿全；摘要段整段跳过）；`查看未压缩文本` **按下才拉**（每次按下都拉新的一版，不吃旧缓存）。总数拿 `?last=1` 问尾条（比会话列表计数新鲜）；`reloadWindow` = 按最新段布局重拉当前窗口（一轮结束/编辑/删除/压缩/切版后），起点先 `alignWindowFrom` 对回段边界。**压缩树 tab 是例外**：看着它才拉**全量**消息+摘要建树（分析视图 = 用户显式要全量）。
-- **PWA（可安装）**：安装要求 HTTPS 或 localhost。Service Worker 负责通知版本变化，导航和资源重新向 Cookie 网关请求。前端构建身份同时写入 JS 和 `dist/build.json`。改 `frontend/web/public/favicon.svg` 后用 `frontend/web/scripts/render-app-icons.sh` 同步生成位图。
+- **PWA（可安装）**：安装要求 HTTPS 或 localhost。Service Worker 负责通知版本变化，导航和资源重新向 Cookie 网关请求。前端构建身份同时写入 JS 和 `dist/build.json`。改 `src/frontend/public/favicon.svg` 后用 `script/render-app-icons.sh` 同步生成位图。
 - **自动更新 SW + 顶部提示刷新（2026-11-12 用户定）**：`registerType: "autoUpdate"`；
   `utils/pwa.ts` 的 `registerSW` 传 `onNeedReload`（**不自动 reload**）⇒ 新 SW 自动安装/接管后只弹
   `components/UpdateBar.vue`，点「刷新」才 `location.reload()`。
@@ -1319,7 +1309,7 @@ Flow 的 `judge` 节点吃左侧 `state` 输入，节点配置里填 `provider`/
   于是"curl 验证通过"与"用户看到的还是旧的"**可以同时成立**。要验缓存层必须用真浏览器（或清站点数据后看）。
   ⚠ **别再手写 `injectRegister`**：插件检测到 `virtual:pwa-register` 的 import 后会自己把它转成 `false`
   （不再往 index.html 塞那段没有回调的 `registerSW.js`）——手写会跟它的自动检测打架。
-- **Vite 8（Rolldown，2026-11-09 用户定）**：`frontend/web` 的 `vite` 从 7.3.6 升到 **8.3.6**。
+- **Vite 8（Rolldown，2026-11-09 用户定）**：`src/frontend` 的 `vite` 从 7.3.6 升到 **8.3.6**。
   Vite 8 内部用 **Rolldown**（Rust 版 Rollup）做生产打包，不再需要 `rolldown-vite` 迁移包。
   本机 `npm run build` 整条脚本从 **10.4s** 降到 **3.9s**（日志里 `built in` 约 1.3s）；
   容器冷重启首次要 `npm ci` 装 Vite 8 依赖（约 16s），之后 restart 约 **7–8s**（含 Go 编译、
@@ -1327,7 +1317,7 @@ Flow 的 `judge` 节点吃左侧 `state` 输入，节点配置里填 `provider`/
   `vite-plugin-vuetify` 与 `@vitejs/plugin-vue` 均实测兼容。
   ⚠ Node 必须是 20.19+ / 22.12+（Dockerfile 的 Node 24.19 没问题）。
   entrypoint 另有**两份源码哈希缓存**（`/build/.microchat-go-hash` / `.microchat-web-hash`）：
-  `core/` 与 `frontend/web`（排除 node_modules/dist/test/.vite，并计入 entrypoint 脚本）各自算哈希；没变就跳过 Go build /
+  `src/backend/` 与 `src/frontend`（排除 node_modules/dist/test/.vite，并计入 entrypoint 脚本）各自算哈希；没变就跳过 Go build /
   Vite build，只改哪边就只重建哪边。`restart` 实测 **2.96s**（Vite 8 + 缓存；旧 Vite 7 是 16s+）。
   `up -d` 重建容器会丢 `/build` 缓存（首次重新构建），但数据与依赖卷不受影响。
 - **生产交付性能（2026-11-02，用户报"部署后前端响应慢、没有缓冲"）**：
@@ -1539,7 +1529,7 @@ Flow 的 `judge` 节点吃左侧 `state` 输入，节点配置里填 `provider`/
   渠道详情再分「上游」/「模型配置」两个 tab —— 上游是服务商/端点/密钥/筛选器/并发，
   模型配置是模型清单 + **当前渠道自己的 `model_define_rules`** 结构化编辑器（跟着「保存渠道」
   落进 `providers.json`；后端的校验挡住坏规则）。图标资源本地托管在
-  `frontend/web/public/model-icons/*.svg`（models.dev 的 provider logo；`ModelIcon.vue` 用 CSS mask
+  `src/frontend/public/model-icons/*.svg`（models.dev 的 provider logo；`ModelIcon.vue` 用 CSS mask
   + 品牌色（`--model-icon-color`），PWA 的 svg glob 会预缓存）。每行「编辑」打开 `ModelEditor.vue`，
   改该模型自己的**用户列**（显示名 / 上下文覆盖 / JSON 参数）——
   规则（`model_define_rules`）是家族默认，这里是对单个 `(provider, upstream_id)` 的精确覆盖。
@@ -1640,13 +1630,13 @@ Flow 的 `judge` 节点吃左侧 `state` 输入，节点配置里填 `provider`/
 - **造了测试数据就按显式 id 清** ✗：别按标题/内容匹配删（会话的自动标题是异步生成的 —— 匹配可能打到用户同名会话头上；实测踩过：按标题 find 首条 = 赌自己的那条标题已生成，别赌）。
 - **无头验证的两个测量陷阱**（2026-10-10 实测，一下午的假线索都从这儿来）：① `page.on("console")` **一条都收不到**页面 console —— 别拿"探针没打日志"当证据；② `tab.run` 里的原生 `page.evaluate` 跑在**隔离世界**、`tab.evaluate` 直连才是**主世界** —— expando 探针（`window.__x`）跨世界不可见，读页面里写的探针**必须用 `tab.evaluate`**（写入口用哪个世界，读的时候也得对得上）。
 - **模板内联处理器里别用 `Promise`/`window` 这类全局** ✗（2026-10-10 实测，找了很久）：编译器把它们编成 `_ctx.Promise` / `_ctx.window`（组件实例代理上**不存在**）⇒ 点击那一刻当场 TypeError、被 Vue 吞掉，动作**永远不执行且毫无声响**（`@pick="(a,it)=>Promise.resolve(a(it))…"` 让 picker 的**鼠标点击**从写下那天起就是死的 —— 键盘路径绕开它，所以测试一直全绿）。内联处理器只用 setup 能解析的绑定；复杂/异步逻辑挪回 `<script setup>`（如 `onPickAction`）。
-- 改完跑 `go -C core test ./...`；**UI 改动必须实跑**（真机或灌事件的无头验证），不要只凭代码断言。
+- 改完跑 `go -C src/backend test ./...`；**UI 改动必须实跑**（真机或灌事件的无头验证），不要只凭代码断言。
 - **改完东西就 `podman compose restart`**（2026-10-17 用户定；2026-11-02 用户再确认：**每次会话完毕**都跑一次，默认动作，别等他问）：容器每次启动都现编译前后端（缺省 ~10–12s 就绪），他刷新 8788 就能看到；只改宿主端的东西（文档、纯纯的脚本）不用重启。容器停着时 `restart` 也会把它拉起来（实测）。
-- **后端代码一变就重启后端**：先 `go -C core build -o ../microchat .`，再重启它（`tmux kill-session -t microchat` 后重起）——不然你验的是旧二进制。自检：`ls -l /proc/<pid>/exe` 带 ` (deleted)` = 跑的是旧货。
+- **后端代码一变就重启后端**：先 `go -C src/backend build -o ../../microchat .`，再重启它（`tmux kill-session -t microchat` 后重起）——不然你验的是旧二进制。自检：`ls -l /proc/<pid>/exe` 带 ` (deleted)` = 跑的是旧货。
 - **起服务用 tmux（后台 + 日志落文件）**，别用"受监督进程"那类会一直挂着输出的方式（那样一次工具调用会被进程输出拖住，CLI 卡死）：
 
   ```bash
-  tmux new-session -d -s microchat -c <repo> './run.sh'
+  tmux new-session -d -s microchat -c <repo> './script/run_backend.sh'
   ```
 
   重启 = `ss -ltnp | grep 8787` 拿 PID 精确 `kill`（确认端口空了再起）—— **别用 `tmux kill-session`** ✗：

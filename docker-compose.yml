@@ -36,7 +36,7 @@ services:
       - ./:/app # data/ 随仓库目录持久化在宿主机
       - microchat-go:/go # Go 模块缓存 + 编译缓存
       # 前端依赖卷挂在 **/build** 下（bind 之外）——entrypoint 每次把源码拷进 /build 再构建。
-      # ⚠ 别把它挪回 /app/frontend/web 底下：① podman-compose 把 bind 排在卷之后、整个盖住
+      # ⚠ 别把它挪回 /app/src/frontend 底下：① podman-compose 把 bind 排在卷之后、整个盖住
       # 嵌套卷（实测踩过）；② 跟宿主共用 node_modules 本来就错 —— 宿主 glibc、容器 musl，
       # rollup 原生包不通用（实测直接 MODULE_NOT_FOUND）。
       - microchat-node-modules:/build/web/node_modules

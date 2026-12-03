@@ -1,5 +1,5 @@
 # ── 构建产物 ──────────────────────────────────────────────
-# Go 的构建产物：`go -C core build -o ../microchat .` 产出仓库根下的 ./microchat（服务 + TUI 都是它）
+# Go 后端和 Runner 的本机构建产物。
 /microchat
 /agent-runner
 /agent-runner.exe
@@ -41,10 +41,9 @@ Thumbs.db
 #     注释留不住；格式与示例写在 AGENTS.md 里。
 
 
-# Web 前端（frontend/web/）：node 产物一律不入库 —— 依赖靠 package-lock.json 锁死重装。
+# Web 前端（src/frontend/）按 package-lock.json 安装依赖。
 # `npm ci` 从锁文件逐字节重装；`node_modules/`、`dist/`、`*.local` 永不进库。
 node_modules/
-frontend/web/node_modules/
-frontend/web/dist/
-frontend/web/.vite/
+src/frontend/dist/
+src/frontend/.vite/
 *.tsbuildinfo
