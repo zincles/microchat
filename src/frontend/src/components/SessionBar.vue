@@ -258,7 +258,6 @@ defineExpose({ setSessions });
         <span class="plus" aria-hidden="true" v-html="ICONS.plus"></span>{{ newLabel }}
       </button>
     </div>
-    <!-- 模式切换保留原有入口，不再用外框把三个按钮围成一块。 -->
     <VBtnToggle
       v-model="mode"
       class="session-mode-tabs ui-mode-switch"

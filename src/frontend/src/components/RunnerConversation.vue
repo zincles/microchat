@@ -93,34 +93,37 @@ function openRename(): void {
   <section class="runner-pane" aria-label="项目会话">
     <header class="workspace-controls runner-header">
       <slot name="sidebar-toggle" />
-      <ToolbarMenu v-if="view && models.length" name="project-model" location="bottom start"
-        :title="`本机模型：${modelLabel}`" :width="320" :disabled="!canWrite">
-        <template #activator="{ props }">
-          <button v-bind="props" type="button" class="model-btn runner-model" :disabled="!canWrite"
-            :title="`本机模型：${modelLabel}`" :aria-label="`本机模型：${modelLabel}`">
-            <span class="model-btn-label">{{ modelLabel }}</span>
-            <span class="model-caret" aria-hidden="true">▾</span>
-          </button>
-        </template>
-        <VListItem v-for="item in models" :key="item.id" role="option" :active="item.id === model"
-          :aria-selected="item.id === model" :title="item.name" @click="changeModel(item.id)" />
-      </ToolbarMenu>
-      <div class="runner-heading">
-        <h1 class="runner-title" :title="title">{{ title }}</h1>
-        <p v-if="target" class="runner-meta" :title="locationLabel">{{ locationLabel }}</p>
+      <span v-if="target" class="model-anchor">
+        <ToolbarMenu name="project-model" location="bottom start" :title="`本机模型：${modelLabel}`" :width="320"
+          :disabled="!canWrite || !models.length">
+          <template #activator="{ props }">
+            <button v-bind="props" type="button" class="model-btn" :class="{ loading: loadingHistory }"
+              :disabled="!canWrite || !models.length" :title="`本机模型：${modelLabel}`" :aria-label="`本机模型：${modelLabel}`">
+              <span v-if="loadingHistory" class="model-loading" aria-hidden="true" />
+              <span v-else class="model-btn-label">{{ modelLabel }}</span>
+              <svg class="model-caret" viewBox="0 0 10 6" aria-hidden="true"><path d="M0 0h10L5 6z" /></svg>
+            </button>
+          </template>
+          <VListItem v-for="item in models" :key="item.id" role="option" :active="item.id === model"
+            :aria-selected="item.id === model" :title="item.name" @click="changeModel(item.id)" />
+        </ToolbarMenu>
+      </span>
+      <div class="workspace-summary runner-summary">
+        <div class="runner-heading">
+          <h1 class="runner-title" :title="title">{{ title }}</h1>
+          <p v-if="target" class="runner-meta" :title="locationLabel">{{ locationLabel }}</p>
+        </div>
+        <VMenu v-if="target" location="bottom end" :offset="6">
+          <template #activator="{ props }">
+            <button v-bind="props" type="button" class="icon-btn runner-menu" aria-label="项目会话选项"
+              title="项目会话选项" v-html="ICONS.more" />
+          </template>
+          <VList density="compact" bg-color="surface-container" role="menu" aria-label="项目会话选项">
+            <VListItem role="menuitem" :title="reloadLabel" :disabled="!canReload" @click="load" />
+            <VListItem role="menuitem" title="重命名" :disabled="!canWrite" @click="openRename" />
+          </VList>
+        </VMenu>
       </div>
-      <VMenu v-if="target" location="bottom end" :offset="6">
-        <template #activator="{ props }">
-          <VBtn v-bind="props" type="button" icon rounded="circle" class="runner-menu"
-            variant="tonal" aria-label="项目会话选项" title="项目会话选项">
-            <span aria-hidden="true" v-html="ICONS.more" />
-          </VBtn>
-        </template>
-        <VList density="compact" bg-color="surface-container" role="menu" aria-label="项目会话选项">
-          <VListItem role="menuitem" :title="reloadLabel" :disabled="!canReload" @click="load" />
-          <VListItem role="menuitem" title="重命名" :disabled="!canWrite" @click="openRename" />
-        </VList>
-      </VMenu>
     </header>
     <RunnerTranscript :messages="history.messages" :agent-name="target?.agentName" :loaded="!!view"
       :before="history.before" :disabled="!canOperate" :loading="loading?.action === 'history'" :initial-loading="loadingHistory"
@@ -154,23 +157,21 @@ function openRename(): void {
 </template>
 
 <style scoped>
-.runner-header { flex: none; padding-block: var(--chat-space); }
-.runner-heading { flex: 1 1 auto; min-width: 0; text-align: end; }
-.runner-title, .runner-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.runner-title { font-size: var(--md-type-title-medium); font-weight: 500; line-height: 1.35; }
+.runner-header { flex: none; }
+.runner-summary { display: flex; align-items: center; height: var(--chat-nav-size); max-width: 55%; min-width: 0; }
+.runner-heading { min-width: 0; padding-inline: var(--chat-space); }
+.runner-title, .runner-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.2; }
+.runner-title { font-size: var(--md-type-title-small); font-weight: 500; }
 .runner-role { font-size: var(--md-type-title-small); }
-.runner-meta, .runner-note { font-size: var(--md-type-body-medium); color: var(--md-on-surface-variant); }
-.runner-model { max-width: 44%; }
-.runner-model:disabled { opacity: 0.65; cursor: default; }
-#app .runner-menu { flex: none; width: var(--chat-nav-size); height: var(--chat-nav-size); }
+.runner-meta { font-size: var(--md-type-label-small); color: var(--md-on-surface-variant); }
+.runner-note { font-size: var(--md-type-body-medium); color: var(--md-on-surface-variant); }
+.runner-menu { flex: none; width: var(--chat-nav-size); height: var(--chat-nav-size); padding: calc(var(--chat-nav-size) / 5); border-radius: var(--md-shape-full); }
+.runner-menu :deep(svg) { width: 100%; height: 100%; }
+.runner-menu:focus-visible { outline: 2px solid var(--md-primary); outline-offset: -2px; }
 .runner-dock { flex: none; display: grid; gap: calc(var(--chat-space) / 2); width: var(--chat-column); margin-inline: auto;
   padding-block-end: calc(var(--chat-space) / 2 + env(safe-area-inset-bottom, 0px)); }
 .runner-dock > :is(.runner-note, .runner-error) { padding-inline: var(--chat-inset); overflow-wrap: anywhere; }
 .runner-retry { justify-self: center; }
-@media (max-width: 700px) {
-  .runner-title { font-size: var(--md-type-title-small); }
-  .runner-meta { font-size: var(--md-type-label-small); }
-}
 .runner-actions { display: flex; flex-wrap: wrap; gap: calc(var(--chat-space) / 2); }
 .runner-approval { padding: var(--chat-space) var(--chat-inset); background: var(--md-surface-container-low);
   border: 1px solid var(--md-outline-variant); border-radius: var(--md-shape-md); max-block-size: 36dvh; overflow: auto; }

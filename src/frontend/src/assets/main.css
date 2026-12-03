@@ -34,6 +34,9 @@ body { -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; 
 ::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--tg-text) 28%, transparent); background-clip: content-box; }
 ::-webkit-scrollbar-corner { background: transparent; }
 
+/* 只在操作控件上防误选，不限制正文、表单和可复制的详情。 */
+:where(button, [role="tab"], [role="menuitem"], .vue-flow__handle) { -webkit-user-select: none; user-select: none; }
+
 /* —— 输入框统一基线（TG 味 = 无边框底色块 + focus 下蓝线；select 自绘箭头 ▾） —— */
 input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not(.v-field__input), select:not(.v-field__input), textarea:not(.v-field__input) { background: transparent; color: var(--md-on-surface); border: 1px solid var(--md-outline); border-radius: var(--md-shape-xs); padding: 0.55em 0.8em; font: inherit; box-sizing: border-box; outline: none; transition: border-color var(--md-dur-150) var(--md-ease-standard), box-shadow var(--md-dur-150) var(--md-ease-standard), background-color var(--md-dur-150) var(--md-ease-standard); }
 input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not(.v-field__input):hover, select:not(.v-field__input):hover, textarea:not(.v-field__input):hover { background-color: color-mix(in srgb, var(--md-on-surface) 4%, transparent); border-color: var(--md-on-surface); }
@@ -76,7 +79,8 @@ code, pre, kbd, samp { font-family: var(--app-font-mono, ui-monospace, SFMono-Re
  * （命令面板/picker/确认框/toast/门板都以它为准 ⇒ 自动钉在键盘上沿）。没有 JS/var 时回落 100dvh→100vh。 */
 #app { display: flex; flex-direction: column; height: 100vh; height: var(--vvh, 100dvh); transform: translateY(var(--vvt, 0px)); gap: 0; padding: 0; box-sizing: border-box; position: relative; z-index: 1; }
 /* 主界面留白随文字缩放；重复操作与主控件各有一档命中尺寸。 */
-#app { --chat-space: calc(8px * var(--app-text-scale, 1)); --chat-action: 28px; --chat-control: 32px; --chat-nav-size: 40px; }
+#app { --chat-space: calc(8px * var(--app-text-scale, 1)); --chat-action: 28px; --chat-control: 32px; --chat-nav-size: 40px;
+  --chat-action-inset: calc(var(--chat-action) / 5); }
 @media (pointer: coarse) {
   #app { --chat-action: 36px; --chat-control: 40px; --chat-nav-size: 44px; }
 }
@@ -213,8 +217,9 @@ code, pre, kbd, samp { font-family: var(--app-font-mono, ui-monospace, SFMono-Re
 /* 已结束的队列那格显示结局（成功 / 取消 / 失败）—— 与原子任务的时长同一列。 */
 .task-queue.done { opacity: 0.7; }
 /* 工作区切换共用一个胶囊表面，保留 Vuetify 的键盘交互与选中指示器。 */
-.workspace-tabs { flex: none; margin-inline-start: auto; border-radius: var(--md-shape-full);
-  background: var(--md-surface-container); box-shadow: var(--md-elev-1); overflow: hidden; }
+:is(.workspace-tabs, .workspace-summary) { flex: none; margin-inline-start: auto; border-radius: var(--md-shape-full);
+  background: var(--md-surface-container); box-shadow: var(--md-elev-1); }
+.workspace-tabs { overflow: hidden; }
 #app .workspace-controls .workspace-tabs .v-tab {
   min-width: calc(var(--md-touch-target) + 1.5 * var(--chat-space));
   padding-inline: var(--chat-space);
@@ -1537,7 +1542,7 @@ button.danger:hover { background: color-mix(in srgb, var(--md-error) 8%, transpa
 #sessions-bar .session-main .title { overflow: hidden; text-overflow: ellipsis; line-height: 1.35; }
 /* 保留盒子以固定标题宽度，并让键盘仍能聚焦藏起的菜单键。 */
 #sessions-bar .session-item .item-btn {
-  position: relative; z-index: 1; flex: none; width: var(--chat-action); height: var(--chat-action); padding: 0;
+  position: relative; z-index: 1; flex: none; width: var(--chat-action); height: var(--chat-action); padding: var(--chat-action-inset);
   display: inline-flex; align-items: center; justify-content: center;
   color: var(--md-on-surface-variant); border-radius: var(--md-shape-full); opacity: 0; pointer-events: none;
   transition: opacity var(--md-dur-150) var(--md-ease-standard), background-color var(--md-dur-150) var(--md-ease-standard), color var(--md-dur-150) var(--md-ease-standard);
@@ -1546,7 +1551,7 @@ button.danger:hover { background: color-mix(in srgb, var(--md-error) 8%, transpa
 #sessions-bar .session-item .item-btn:is(:hover, :focus-visible) { background: var(--mix-8); color: inherit; }
 #sessions-bar .session-item .item-btn:focus-visible { outline: 2px solid var(--md-primary); outline-offset: -2px; }
 #sessions-bar .session-item .item-btn:active { background: var(--mix-10); }
-#sessions-bar .session-item .item-btn svg { width: 1.1em; height: 1.1em; }
+#sessions-bar .session-item .item-btn > svg { width: 100%; height: 100%; }
 #sessions-bar .session-item.sel .item-btn,
 #sessions-bar .session-item .item-btn:focus-visible,
 #sessions-bar .session-item .item-btn[aria-expanded="true"] { opacity: 1; pointer-events: auto; }
@@ -2551,7 +2556,7 @@ body.theme-changing *::after {
 }
 
 /* Miuix 页签共用轨道，只有轨道上的指示器移动。 */
-.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) :is(.workspace-tabs, .context-tabs, .compact-subtabs) {
+.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) :is(.workspace-tabs, .context-tabs, .compact-subtabs, .session-mode-tabs) {
   --tab-count: 2;
   --tab-index: 0;
   --tab-indicator-inset: 3px;
@@ -2561,9 +2566,24 @@ body.theme-changing *::after {
   background: var(--md-surface-container);
   overflow: hidden;
 }
-.v-application.v-theme--miuix-dark :is(.workspace-tabs, .context-tabs, .compact-subtabs) {
+.v-application.v-theme--miuix-dark :is(.workspace-tabs, .context-tabs, .compact-subtabs, .session-mode-tabs) {
   --tab-indicator-bg: var(--md-surface-container-highest);
 }
+.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) #sessions-bar .session-mode-tabs {
+  --tab-count: 3;
+  position: relative;
+  isolation: isolate;
+  gap: 0;
+  outline: 1px solid var(--md-outline-variant);
+  outline-offset: -1px;
+}
+.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) #sessions-bar .session-mode-tabs .v-btn {
+  border-radius: var(--md-shape-full);
+  background: transparent;
+  color: var(--md-on-surface-variant);
+}
+.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) #sessions-bar .session-mode-tabs .v-btn--active { color: var(--md-on-surface); }
+.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) #sessions-bar .session-mode-tabs :is(.v-btn--active > .v-btn__overlay, .v-ripple__container) { display: none; }
 .v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) #context-workspace :is(.context-tabs, .compact-subtabs) {
   width: calc(100% - 2 * var(--chat-inset));
   max-width: calc(var(--tab-count) * 9em);
@@ -2609,9 +2629,9 @@ body.theme-changing *::after {
     color: var(--md-on-surface) !important;
   }
   .v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) :is(.workspace-tabs, .context-tabs, .compact-subtabs) .v-tab__slider { display: none; }
-  .v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) :is(.workspace-tabs, .context-tabs, .compact-subtabs) .v-slide-group__content {
-    &:has(> .v-tab:nth-child(2)[aria-selected="true"]) { --tab-index: 1; }
-    &:has(> .v-tab:nth-child(3)[aria-selected="true"]) { --tab-index: 2; }
+  .v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) :is(:is(.workspace-tabs, .context-tabs, .compact-subtabs) .v-slide-group__content, .session-mode-tabs) {
+    &:has(> :nth-child(2):is(.v-tab[aria-selected="true"], .v-btn[aria-pressed="true"])) { --tab-index: 1; }
+    &:has(> :nth-child(3):is(.v-tab[aria-selected="true"], .v-btn[aria-pressed="true"])) { --tab-index: 2; }
     &:has(> .v-tab:nth-child(4)[aria-selected="true"]) { --tab-index: 3; }
     &::before {
       content: "";
@@ -2628,6 +2648,9 @@ body.theme-changing *::after {
       }
     }
   }
+}
+@media (forced-colors: active) {
+  .session-mode-tabs .v-btn[aria-pressed="true"] { outline: 1px solid Highlight; outline-offset: -2px; }
 }
 
 /* Miuix：outlined 字段使用独立中性填充底与圆角；
