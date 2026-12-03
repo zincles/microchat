@@ -22,11 +22,20 @@ import (
 func main() {
 	flag.Usage = func() {
 		fmt.Fprintln(flag.CommandLine.Output(), "用法: agent-runner <MicroChat 的 HTTP 或 HTTPS 地址>")
+		fmt.Fprintln(flag.CommandLine.Output(), "      agent-runner omp-check")
 	}
 	flag.Parse()
 	if flag.NArg() != 1 {
 		flag.Usage()
 		os.Exit(2)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if flag.Arg(0) == "omp-check" {
+		if err := checkOMP(ctx, os.Stdout); err != nil {
+			log.Fatal(err)
+		}
+		return
 	}
 	serverURL, err := parseServerURL(flag.Arg(0))
 	if err != nil {
@@ -47,8 +56,6 @@ func main() {
 	if cookie := os.Getenv("MICROCHAT_RUNNER_COOKIE"); cookie != "" {
 		options.HTTPHeader.Set("Cookie", cookie)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	for {
 		err := connect(ctx, serverURL.JoinPath(connectPath).String(), options, device)
 		if ctx.Err() != nil {
