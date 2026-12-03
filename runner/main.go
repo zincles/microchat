@@ -28,7 +28,7 @@ func main() {
 		flag.Usage()
 		os.Exit(2)
 	}
-	endpoint, err := runnerEndpoint(flag.Arg(0))
+	serverURL, err := parseServerURL(flag.Arg(0))
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -50,7 +50,12 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	for {
-		err := connect(ctx, endpoint, options, device)
+		err := connect(ctx, serverURL.JoinPath(connectPath).String(), options, device)
+		if ctx.Err() != nil {
+			return
+		}
+		log.Printf("WebSocket 连接中断: %v，尝试 HTTP 心跳", err)
+		err = runHTTP(ctx, serverURL, options.HTTPClient, options.HTTPHeader, device)
 		if ctx.Err() != nil {
 			return
 		}
@@ -63,13 +68,13 @@ func main() {
 	}
 }
 
-func runnerEndpoint(raw string) (string, error) {
+func parseServerURL(raw string) (*url.URL, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") ||
 		u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-		return "", fmt.Errorf("请提供 MicroChat 的 HTTP 或 HTTPS 部署地址")
+		return nil, fmt.Errorf("请提供 MicroChat 的 HTTP 或 HTTPS 部署地址")
 	}
-	return u.JoinPath(connectPath).String(), nil
+	return u, nil
 }
 
 func connect(ctx context.Context, endpoint string, options *websocket.DialOptions, device deviceInfo) error {

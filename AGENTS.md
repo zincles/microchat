@@ -748,7 +748,8 @@ Mermaid chunk 在首次渲染时向已通过 Cookie 校验的网页入口请求�
 ### Runner 设备
 
 - `GET /api/v1/runners/connect` 升级为 WebSocket。Runner 发一条 `{id, name, os, arch}`，服务器回登记成功的设备 ID。两端定期通过 WebSocket Ping/Pong 检查连通性。
-- `GET /api/v1/runners` 返回同一结构的在线设备数组，按设备名、ID 排序。登记只驻留进程内，连接关闭后移除。Runner 进程启动时铸 UUID，同一进程重连时沿用；新连接替换同 ID 的旧连接。两个入口均经过现有安全入口。
+- WebSocket 连接失败或断开时，Runner 改用 `POST /api/v1/runners/heartbeat`，每 15 秒发送同一设备信息，收到 `204` 即登记或续期。停止时 `DELETE /api/v1/runners/{runner_id}` 释放 HTTP 登记，返回 `204`。最后一次心跳 45 秒后自动移除。只有设备列表变更时才发送 `runners_changed`；全局 SSE 通过 `X-Accel-Buffering: no` 请求 NGINX 逐帧转发。
+- `GET /api/v1/runners` 返回同一结构的在线设备数组，按设备名、ID 排序。登记只驻留进程内。Runner 进程启动时铸 UUID，同一进程重连时沿用。同一个 ID 只显示一项，WebSocket 和心跳共享在线列表。所有入口均经过现有安全入口。
 
 ### 会话与消息
 

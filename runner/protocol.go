@@ -16,7 +16,7 @@ const (
 	messageLimit     = 1024
 )
 
-// deviceInfo 是 /api/v1/runners/connect 登记时发送的设备信息。
+// deviceInfo 是连接登记和 HTTP 心跳共用的设备信息。
 type deviceInfo struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`

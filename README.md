@@ -40,9 +40,9 @@ CGO_ENABLED=0 go -C runner build -trimpath -ldflags='-s -w' -o ../agent-runner .
 ./agent-runner http://127.0.0.1:8788
 ```
 
-工作机与 MicroChat 不在同一台机器时，传入工作机能访问的部署地址。可在构建时用 `GOOS` 和 `GOARCH` 指定目标平台。Runner 主动建立 WebSocket 连接，断开后自动重连；反向代理需支持 WebSocket 转发。
+工作机与 MicroChat 不在同一台机器时，传入工作机能访问的部署地址。可在构建时用 `GOOS` 和 `GOARCH` 指定目标平台。Runner 优先尝试 WebSocket。NGINX 等反向代理没有配置 WebSocket 转发时，Runner 自动改用普通 HTTP 心跳，每 15 秒上报一次。
 
-启用 MicroChat 安全入口时，通过环境变量 `MICROCHAT_RUNNER_COOKIE` 提供已签发的 `mc_access=…` Cookie；远程连接使用 HTTPS。设备连上后出现在「项目」左栏，断开后移除。Runner 当前只上报设备名称、操作系统和架构。
+启用 MicroChat 安全入口时，通过环境变量 `MICROCHAT_RUNNER_COOKIE` 提供已签发的 `mc_access=…` Cookie；远程连接使用 HTTPS。设备连上后出现在「项目」左栏。通过 HTTP 心跳连接的 Runner 正常退出时会通知服务器下线，异常断开时在最后一次心跳后约 45 秒下线。Runner 当前只上报设备名称、操作系统和架构。
 
 ## 内置更新
 

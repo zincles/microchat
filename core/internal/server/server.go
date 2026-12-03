@@ -57,6 +57,8 @@ func New(st *store.Store, cfg config.Config, paths config.Paths, chatService *ch
 	s.mux.HandleFunc("POST /api/v1/live/heartbeat", s.liveHeartbeat)
 	s.mux.HandleFunc("GET /api/v1/live/events", s.live.ServeEvents)
 	s.mux.HandleFunc("GET /api/v1/runners", s.listRunners)
+	s.mux.HandleFunc("POST /api/v1/runners/heartbeat", s.runnerHeartbeat)
+	s.mux.HandleFunc("DELETE /api/v1/runners/{runner_id}", s.releaseRunner)
 	s.mux.HandleFunc("GET "+runner.ConnectPath, s.connectRunner)
 	s.mux.HandleFunc("GET /api/v1/images", s.listImages)
 	s.mux.HandleFunc("POST /api/v1/images", s.createImage)
