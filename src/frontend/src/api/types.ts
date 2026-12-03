@@ -262,7 +262,7 @@ export interface RunnerApproval {
 }
 
 export type RunnerConversationJob =
-  | { state: "pending"; approval?: RunnerApproval }
+  | { state: "pending"; approval?: RunnerApproval; stream?: { from: number; next: number; text: string } }
   | { state: "done"; result: RunnerConversationView }
   | { state: "failed"; error?: string };
 

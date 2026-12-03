@@ -44,6 +44,7 @@ type runnerConversationStatus struct {
 	Result   *runnerConversationResult   `json:"result,omitempty"`
 	Error    string                      `json:"error,omitempty"`
 	Approval *runnerConversationApproval `json:"approval,omitempty"`
+	Stream   *runnerConversationStream   `json:"stream,omitempty"`
 }
 
 type runnerConversationJob struct {
@@ -57,6 +58,7 @@ type runnerConversationJob struct {
 	approval   *runnerConversationApproval
 	decision   string
 	seen       map[string]struct{}
+	stream     strings.Builder
 }
 
 type runnerConversationReply struct {
@@ -80,6 +82,7 @@ func (s *Server) registerRunnerConversationRoutes() {
 	s.mux.HandleFunc("POST "+runnerConversationBase+"/{job_id}/approval", s.decideRunnerApproval)
 	s.mux.HandleFunc("GET "+runnerConversationBase+"/next", s.claimRunnerConversation)
 	s.mux.HandleFunc("PUT "+runnerConversationBase+"/{job_id}/result", s.completeRunnerConversation)
+	s.mux.HandleFunc("PUT "+runnerConversationBase+"/{job_id}/stream", s.putRunnerConversationStream)
 	s.mux.HandleFunc("PUT "+runnerConversationBase+"/{job_id}/approval", s.putRunnerApproval)
 	s.mux.HandleFunc("GET "+runnerConversationBase+"/{job_id}/approval", s.takeRunnerApproval)
 }
@@ -87,6 +90,7 @@ func (s *Server) registerRunnerConversationRoutes() {
 func (s *Server) removeRunnerJobLocked(job *runnerConversationJob) {
 	job.timer.Stop()
 	delete(s.runners.conversation, job.id)
+	job.stream.Reset()
 	if job.connection.active == job {
 		job.connection.active = nil
 	}
@@ -245,6 +249,14 @@ func (s *Server) getRunnerConversation(w http.ResponseWriter, r *http.Request) {
 		if job.decision == "" {
 			status.Approval = job.approval
 		}
+		from, valid := runnerConversationStreamCursor(r.URL.RawQuery)
+		if !valid {
+			return conversationError(http.StatusUnprocessableEntity, "invalid", "from 要是非负整数（字节偏移）")
+		}
+		status.Stream, valid = job.streamSince(from)
+		if !valid {
+			return conversationError(http.StatusConflict, "conflict", "Runner 会话预览偏移不匹配")
+		}
 		return runnerConversationReply{status: http.StatusOK, body: status}
 	})
 }
@@ -313,6 +325,7 @@ func (s *Server) completeRunnerConversation(w http.ResponseWriter, r *http.Reque
 		job.request.Prompt, job.request.Model, job.request.Thinking = "", "", ""
 		job.request.Title, job.request.Before, job.request.Directory = "", "", ""
 		job.approval, job.decision, job.seen = nil, "", nil
+		job.stream.Reset()
 		entry.active = nil
 		job.expiresAt = time.Now().Add(runnerConversationResultTTL)
 		job.timer.Reset(runnerConversationResultTTL)

@@ -17,6 +17,9 @@ import ActionOverflow, { type OverflowAction } from "./ActionOverflow.vue";
 import { issueLabel, type BubblePresentation } from "../utils/answerTranscript.ts";
 import { copyMarkdownBody, writeClipboard } from "../utils/answerCopy.ts";
 import { vPatchRenderedHtml } from "../utils/patchRenderedHtml.ts";
+import { markdownTypeOn } from "../utils/prefs.ts";
+
+const externalMarkdown = new Set(["link", "autolink", "image", "mermaid", "katex"]);
 
 const props = withDefaults(defineProps<BubblePresentation & {
   compactActions?: boolean;
@@ -33,6 +36,7 @@ const props = withDefaults(defineProps<BubblePresentation & {
   deleting?: boolean;
   promptId?: string | null; // 最新 AI 回复对应的用户输入（仅尾条 assistant 有）
   isLast?: boolean;
+  passive?: boolean; // 原生项目历史不解释世界状态，也不激活外部链接、资源和图表。
   streaming?: boolean; // 生成中（还没落库的那条）：发送与等待阶段显示星芒。
   streamEffect?: StreamEffect;
   // phase：sending = 正在向后端发送请求；waiting = 202 已受理、等 Provider 首字节。
@@ -98,7 +102,8 @@ const showToolDetails = computed(() => props.answerView === "full" && !props.can
 
 const typingHint = computed(() => {
   if (props.progressShown || !props.streaming || props.content || props.reasoning || toolHint.value || props.tools.length) return "";
-  return props.phase === "sending" ? "正在向后端发送请求…" : "等待 Provider 响应…";
+  if (props.phase === "sending") return "正在向后端发送请求…";
+  return props.passive ? "等待工作机回复…" : "等待 Provider 响应…";
 });
 const toolHint = computed(() => props.candidate ? "" : toolRunHint(props.tool));
 // 流式期间还没正文 ⇒ 标签说"思考中…"；落库后才是"思考过程（2.1s）"。
@@ -150,8 +155,13 @@ const replyActions = computed(() => {
 // 正文拆说话/状态：说话走 markdown，状态块进独立容器。
 const inlineTools = computed(() => props.candidate ? [] : props.tools.filter(showToolDetails.value ? hasToolPosition : inlineHostedTool));
 const legacyTools = computed(() => showToolDetails.value ? props.tools.filter((tool) => !hasToolPosition(tool)) : []);
-const parts = computed(() => splitState(props.content, inlineTools.value.some((tool) => tool.body_offset !== undefined)));
-const markdownOptions = computed(() => ({ macros: props.macros, highlightCode: !props.streaming }));
+const parts = computed(() => props.passive
+  ? { cleaned: props.content, blocks: [], projection: undefined }
+  : splitState(props.content, inlineTools.value.some((tool) => tool.body_offset !== undefined)));
+const markdownOptions = computed(() => ({
+  macros: props.macros, highlightCode: !props.streaming,
+  typeOn: props.passive ? (id: string) => !externalMarkdown.has(id) && markdownTypeOn(id) : undefined,
+}));
 const toolTimeline = computed(() => buildToolTimeline(parts.value.cleaned, inlineTools.value, parts.value.projection, props.streaming));
 const bodyParts = computed(() => {
   const timeline = toolTimeline.value;
@@ -196,7 +206,7 @@ function settleMathOverflow(): void {
 }
 // Mermaid：流式期间不画（代码块每帧都在长，画一次废一次）；收流/挂载后再交给延迟加载的 mermaid。
 function paintMermaid(): void {
-  if (props.streaming || !textEl.value) return;
+  if (props.passive || props.streaming || !textEl.value) return;
   void renderMermaidIn(textEl.value);
 }
 // 终端光标跟着最后一个正文字符走，坐标由实际排版测得。

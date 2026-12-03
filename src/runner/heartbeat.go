@@ -57,7 +57,9 @@ func requestHTTP(ctx context.Context, client *http.Client, header http.Header, m
 	if err != nil {
 		return err
 	}
-	req.Header = header.Clone()
+	if header != nil {
+		req.Header = header.Clone()
+	}
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}

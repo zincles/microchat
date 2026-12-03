@@ -1907,9 +1907,9 @@ onUnmounted(() => {
         </template>
       </ImageWorkspace>
       <RunnerConversation v-if="projectVisible || runnerTarget" v-show="projectVisible" :key="runnerTargetKey" :target="runnerTarget"
-        :initial="runnerInitial" :active="projectVisible">
+        :initial="runnerInitial" :active="projectVisible" :stream-effect="streamEffect">
         <template #sidebar-toggle>
-          <SidebarToggle v-if="leftHidden || leftDrawerMode" id="sidebar-open" @click="toggleLeftFromButton" />
+          <SidebarToggle v-if="projectVisible && (leftHidden || leftDrawerMode)" id="sidebar-open" @click="toggleLeftFromButton" />
         </template>
       </RunnerConversation>
       <RunnerProjectDialog v-if="projectVisible && runnerProjectTask" :task="runnerProjectTask"

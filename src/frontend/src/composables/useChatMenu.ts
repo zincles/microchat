@@ -1,6 +1,7 @@
 import { computed, inject, onScopeDispose, provide, shallowRef, type InjectionKey, type ShallowRef } from "vue";
 
 export type ChatMenu = "model" | "context" | "agent" | "thinking" | "tools"
+  | "project-model" | "project-thinking"
   | "image-model" | "image-size" | "image-ratio" | "image-resolution" | "image-quality";
 const activeKey: InjectionKey<ShallowRef<ChatMenu | null>> = Symbol("chat-menu");
 

@@ -21,7 +21,7 @@ func TestRemoteCodexReadProjectsLegacyTranscript(t *testing.T) {
 {"id":3,"result":{"data":[{"id":"decorative-id","model":"local-model","displayName":"Local Model"}],"nextCursor":"next"}}
 {"id":4,"result":{"data":[{"id":"another","model":"other","displayName":"Other"}]}}`, path)
 	rpc, outbound := fakeRemoteCodex(t, frames)
-	view, err := readOrSendCodex(rpc, "/work", remoteRequest{SessionID: "thread"}, nil)
+	view, err := readOrSendCodex(rpc, "/work", remoteRequest{SessionID: "thread"}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +50,7 @@ func TestRemoteCodexReadsPaginatedTranscript(t *testing.T) {
 {"id":4,"result":{"data":[{"turnId":"turn","item":{"id":"answer","type":"agentMessage","text":"second"}}],"nextCursor":"older"}}
 {"id":5,"result":{"data":[{"turnId":"turn","item":{"id":"question","type":"userMessage","content":[{"type":"text","text":"first"}]}}]}}`
 	rpc, outbound := fakeRemoteCodex(t, frames)
-	view, err := readOrSendCodex(rpc, "/work", remoteRequest{SessionID: "thread"}, nil)
+	view, err := readOrSendCodex(rpc, "/work", remoteRequest{SessionID: "thread"}, nil, nil)
 	if err != nil || len(view.Messages) != 2 || view.Messages[0].Role != "user" || view.Messages[0].Text != "first" || view.Messages[1].Role != "assistant" || view.Messages[1].Text != "second" || view.Messages[0].ID == view.Messages[1].ID || !strings.Contains(outbound.String(), `"sortDirection":"desc","limit":1`) || strings.Contains(outbound.String(), `"includeTurns":true`) {
 		t.Fatalf("view = %+v, err = %v, requests = %s", view, err, outbound)
 	}
@@ -68,7 +68,7 @@ func TestRemoteCodexRejectsWrongWorkspaceOrModel(t *testing.T) {
 	} {
 		t.Run(tc.Name, func(t *testing.T) {
 			rpc, outbound := fakeRemoteCodex(t, "{\"id\":1,\"result\":{}}\n"+tc.Frames)
-			view, err := readOrSendCodex(rpc, "/work", remoteRequest{SessionID: "thread", Model: "unlisted", Prompt: "hello"}, nil)
+			view, err := readOrSendCodex(rpc, "/work", remoteRequest{SessionID: "thread", Model: "unlisted", Prompt: "hello"}, nil, nil)
 			if err == nil || !strings.Contains(err.Error(), tc.Error) || len(view.Messages) != 0 || strings.Contains(outbound.String(), "thread/resume") {
 				t.Fatalf("view = %+v, err = %v, requests = %s", view, err, outbound)
 			}
@@ -80,25 +80,41 @@ func TestRemoteCodexSendsToExistingThreadWithNativeApproval(t *testing.T) {
 	const frames = `{"id":1,"result":{}}
 {"id":2,"result":{"thread":{"id":"thread","cwd":"/work","modelProvider":"gateway"}}}
 {"id":3,"result":{"data":[{"id":"picker-id","model":"local-model","supportedReasoningEfforts":[{"reasoningEffort":"xhigh"}]}]}}
+{"method":"item/agentMessage/delta","params":{"threadId":"thread","turnId":"previous","itemId":"saved","delta":"replayed on resume"}}
 {"id":4,"result":{"thread":{"id":"thread","cwd":"/work"},"cwd":"/work","modelProvider":"gateway"}}
+{"method":"item/agentMessage/delta","params":{"threadId":"thread","turnId":"previous","itemId":"saved","delta":"replayed before confirmation"}}
+{"method":"item/agentMessage/delta","params":{"threadId":"thread","turnId":"turn","itemId":"first","delta":"进度\n"}}
+{"method":"turn/started","params":{"threadId":"thread","turn":{"id":"turn","status":"inProgress"}}}
 {"id":5,"result":{"turn":{"id":"turn","status":"inProgress"}}}
+{"method":"item/agentMessage/delta","params":{"threadId":"other-thread","turnId":"turn","itemId":"first","delta":"foreign thread"}}
+{"method":"item/agentMessage/delta","params":{"threadId":"thread","turnId":"previous","itemId":"first","delta":"foreign turn"}}
+{"method":"item/reasoning/textDelta","params":{"threadId":"thread","turnId":"turn","itemId":"first","delta":"private reasoning"}}
+{"method":"item/commandExecution/outputDelta","params":{"threadId":"thread","turnId":"turn","itemId":"first","delta":"private tool output"}}
+{"method":"item/agentMessage/delta","params":{"threadId":"thread","turnId":"turn","itemId":"second","delta":"\n答"}}
+{"method":"item/agentMessage/delta","params":{"threadId":"thread","turnId":"turn","itemId":"second","delta":"案"}}
+{"method":"item/agentMessage/delta","params":{"threadId":"thread","turnId":"turn","itemId":"third","delta":"完"}}
 {"method":"turn/completed","params":{"threadId":"other-thread","turn":{"id":"turn","status":"completed"}}}
 {"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"other-turn","status":"completed"}}}
 {"id":"native/1","method":"item/commandExecution/requestApproval","params":{"threadId":"thread","turnId":"turn","networkApprovalContext":{"host":"example.test","protocol":"https"},"availableDecisions":["cancel",{"applyNetworkPolicyAmendment":{"network_policy_amendment":{"host":"example.test","action":"allow"}}}]}}
 {"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"turn","status":"completed"}}}
+{"method":"item/agentMessage/delta","params":{"threadId":"thread","turnId":"turn","itemId":"second","delta":"late"}}
 {"id":6,"result":{"thread":{"id":"thread","cwd":"/work","historyMode":"paginated","model":"local-model","reasoningEffort":"xhigh"}}}
 {"id":7,"result":{"data":[{"turnId":"turn","item":{"id":"reply","type":"agentMessage","text":"latest native reply"}}]}}`
 	rpc, outbound := fakeRemoteCodex(t, frames)
 	calls := 0
+	var preview strings.Builder
 	view, err := readOrSendCodex(rpc, "/work", remoteRequest{SessionID: "thread", Model: "local-model", Thinking: "xhigh", Prompt: "Hello"}, func(approval remoteApproval) (string, error) {
 		calls++
 		if approval.ID == "" || len(approval.Options) != 2 || approval.Options[0].Label != "取消" || !strings.Contains(approval.Options[1].Label, "example.test") || !strings.Contains(approval.Detail, "https") {
 			t.Fatalf("native approval not relayed exactly: %+v", approval)
 		}
 		return approval.Options[1].ID, nil
-	})
+	}, func(text string) { preview.WriteString(text) })
 	if err != nil || calls != 1 || view.Thinking != "xhigh" || len(view.Messages) != 1 || view.Messages[0].Role != "assistant" || view.Messages[0].Text != "latest native reply" || !reflect.DeepEqual(view.ThinkingLevels, []remoteOption{{ID: "xhigh", Label: "xhigh"}}) {
 		t.Fatalf("view = %+v, err = %v, approvals = %d", view, err, calls)
+	}
+	if preview.String() != "进度\n\n答案\n\n完" {
+		t.Fatalf("unexpected live preview: %q", preview.String())
 	}
 	for _, frame := range []string{
 		`{"id":4,"method":"thread/resume","params":{"threadId":"thread","excludeTurns":true}}`,
@@ -111,11 +127,23 @@ func TestRemoteCodexSendsToExistingThreadWithNativeApproval(t *testing.T) {
 	}
 }
 
+func TestRemoteCodexDoesNotPublishBeforeTurnConfirmation(t *testing.T) {
+	const frames = `{"method":"turn/started","params":{"threadId":"thread","turn":{"id":"previous","status":"inProgress"}}}
+{"method":"item/agentMessage/delta","params":{"threadId":"thread","turnId":"previous","itemId":"reply","delta":"not this send"}}
+{"id":1,"result":{"turn":{"id":"current","status":"inProgress"}}}`
+	rpc, _ := fakeRemoteCodex(t, frames)
+	published := false
+	err := sendCodexTurn(rpc, remoteRequest{SessionID: "thread", Prompt: "Hello"}, nil, func(string) { published = true })
+	if err == nil || published {
+		t.Fatalf("unconfirmed turn published = %t, err = %v", published, err)
+	}
+}
+
 func TestRemoteCodexKeepsProviderDiagnosticsLocal(t *testing.T) {
 	const frames = `{"id":1,"result":{"turn":{"id":"turn","status":"inProgress"}}}
 {"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"turn","status":"failed","error":{"message":"private provider response"}}}}`
 	rpc, _ := fakeRemoteCodex(t, frames)
-	err := sendCodexTurn(rpc, remoteRequest{SessionID: "thread", Prompt: "Hello"}, nil)
+	err := sendCodexTurn(rpc, remoteRequest{SessionID: "thread", Prompt: "Hello"}, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "工作机") || strings.Contains(err.Error(), "private provider response") {
 		t.Fatalf("remote error = %v", err)
 	}

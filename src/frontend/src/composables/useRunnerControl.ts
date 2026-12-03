@@ -2,7 +2,7 @@ import { inject, onScopeDispose, provide, shallowReactive, type InjectionKey } f
 import type { ApiError, RunnerApproval, RunnerConversationRequest, RunnerConversationView } from "../api/types.ts";
 import { sharedApi } from "../utils/prefs.ts";
 
-function pollDelay(signal: AbortSignal): Promise<void> {
+function pollDelay(signal: AbortSignal, ms: number): Promise<void> {
   if (signal.aborted) return Promise.resolve();
   // 前端仍以 ES2022 类型库为准，不能依赖较新的 Promise.withResolvers。
   return new Promise<void>((resolve) => {
@@ -11,7 +11,7 @@ function pollDelay(signal: AbortSignal): Promise<void> {
       signal.removeEventListener("abort", finish);
       resolve();
     };
-    const timer = setTimeout(finish, 800);
+    const timer = setTimeout(finish, ms);
     signal.addEventListener("abort", finish, { once: true });
   });
 }
@@ -39,6 +39,7 @@ type PendingJob = {
   promise?: Promise<RunnerConversationView>;
   approval?: RunnerApproval;
   answeredApprovalId?: string;
+  stream?: { text: string; next: number };
 };
 
 type OnRunnerJobDone = (runnerId: string, request: RunnerConversationRequest, result: RunnerConversationView) => void;
@@ -77,6 +78,7 @@ function createRunnerControl(onDone: OnRunnerJobDone): RunnerControl {
       jobs.set(device, job);
     }
     const current = job;
+    const sendsPrompt = request.action === undefined && !!request.prompt;
     current.promise = (async () => {
       let terminal = false;
       try {
@@ -86,10 +88,15 @@ function createRunnerControl(onDone: OnRunnerJobDone): RunnerControl {
           onAccepted?.();
         }
         while (!lifetime.signal.aborted) {
-          const status = await api.getRunnerConversation(runnerId, current.id, requestSignal());
+          const from = sendsPrompt ? current.stream?.next ?? 0 : undefined;
+          const status = await api.getRunnerConversation(runnerId, current.id, requestSignal(), from);
           if (status.state === "pending") {
             current.approval = status.approval?.id === current.answeredApprovalId ? undefined : status.approval;
-            await pollDelay(lifetime.signal);
+            const slice = status.stream;
+            if (from !== undefined && slice?.from === from && slice.next > from) {
+              current.stream = { text: (current.stream?.text ?? "") + slice.text, next: slice.next };
+            }
+            await pollDelay(lifetime.signal, sendsPrompt ? 300 : 800);
             continue;
           }
           terminal = true;

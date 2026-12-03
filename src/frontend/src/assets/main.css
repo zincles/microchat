@@ -542,7 +542,7 @@ code, pre, kbd, samp { font-family: var(--app-font-mono, ui-monospace, SFMono-Re
 .ctree-undo:focus-visible { outline: 2px solid var(--md-primary); outline-offset: 1px; }
 .ctree-undo svg { display: block; }
 /* 聊天、输入和上下文共用阅读列。 */
-#chat-col {
+#chat-col, .runner-pane {
   --chat-inset: calc(3 * var(--chat-space));
   --chat-column: min(calc(100% - 2 * var(--chat-space)), var(--read-col, 840px));
   --chat-content-top: calc(var(--chat-controls-h, var(--chat-nav-size)) + var(--chat-space));
@@ -621,7 +621,7 @@ code, pre, kbd, samp { font-family: var(--app-font-mono, ui-monospace, SFMono-Re
   #sessions-bar:not(.collapsed) ~ #content { transform: translateX(var(--left-drawer-width)); }
   #scrim-left { display: block; position: fixed; inset: 0; z-index: 15; background: transparent; opacity: 0; pointer-events: none; transition: left var(--md-dur-250) var(--md-ease-standard), opacity var(--md-dur-200) var(--md-ease-standard); }
   #sessions-bar:not(.collapsed) ~ #scrim-left { left: var(--left-drawer-width); opacity: 1; pointer-events: none; }
-  #chat-col { --chat-inset: calc(2 * var(--chat-space)); }
+  #chat-col, .runner-pane { --chat-inset: calc(2 * var(--chat-space)); }
   .workspace-controls { padding-inline: var(--chat-space); gap: calc(var(--chat-space) / 2); }
   /* Vuetify VTab 默认 min-width 90 ⇒ 四个 tab 在 390px 下会溢出、show-arrows 吃掉 104px。
    * 窄屏压到内容宽度；再窄也还是 Vuetify 的 slide group 横滚。 */

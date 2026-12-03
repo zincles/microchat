@@ -17,7 +17,7 @@ import (
 
 var errOMPLeaseHeld = errors.New("此 OMP 会话正被本机进程占用，请先在本机关闭会话")
 
-func remoteOMP(ctx context.Context, binary, cwd string, req remoteRequest, ask askRemote) (remoteView, error) {
+func remoteOMP(ctx context.Context, binary, cwd string, req remoteRequest, ask askRemote, publish func(string)) (remoteView, error) {
 	if resolved, err := resolveProject(cwd); err != nil || resolved != cwd {
 		return remoteView{}, errors.New("OMP 工作区目录不再可用")
 	}
@@ -95,7 +95,7 @@ func remoteOMP(ctx context.Context, binary, cwd string, req remoteRequest, ask a
 		if err := checkOMPLease(ctx, binary, dir, req.SessionID); err != nil {
 			return err
 		}
-		return updateOMP(acp, &state, dir, cwd, req)
+		return updateOMP(acp, &state, dir, cwd, req, publish)
 	})
 	if errors.Is(err, errOMPLeaseHeld) && req.Action == "" && req.Prompt == "" && req.Model == "" && req.Thinking == "" {
 		page, err := readOMPRemotePage(ctx, dir, cwd, req.SessionID, "")
@@ -126,7 +126,7 @@ func readOMPRemotePage(ctx context.Context, dir, cwd, sessionID, before string) 
 	return remoteView{Title: journal.title, Messages: messages, Before: next}, nil
 }
 
-func updateOMP(acp *stdioRPC, state *ompRemoteState, dir, cwd string, req remoteRequest) error {
+func updateOMP(acp *stdioRPC, state *ompRemoteState, dir, cwd string, req remoteRequest, publish func(string)) error {
 	original, err := findOMPTarget(acp, cwd, req.SessionID, state.notify)
 	if err != nil {
 		return err
@@ -185,10 +185,13 @@ func updateOMP(acp *stdioRPC, state *ompRemoteState, dir, cwd string, req remote
 	var turn struct {
 		StopReason string `json:"stopReason"`
 	}
+	// ACP 消息分片只有会话身份；仅 prompt 调用期间允许转发。
 	if err := acp.call("session/prompt", map[string]any{
 		"sessionId": req.SessionID,
 		"prompt":    []map[string]string{{"type": "text", "text": req.Prompt}},
-	}, &turn, state.notify); err != nil {
+	}, &turn, func(method string, params json.RawMessage) error {
+		return state.notifyPrompt(method, params, publish)
+	}); err != nil {
 		return err
 	}
 	if turn.StopReason == "" || turn.StopReason == "cancelled" {
@@ -317,6 +320,10 @@ func (s *ompRemoteState) setConfig(options []ompConfigOption) {
 }
 
 func (s *ompRemoteState) notify(method string, params json.RawMessage) error {
+	return s.notifyPrompt(method, params, nil)
+}
+
+func (s *ompRemoteState) notifyPrompt(method string, params json.RawMessage, publish func(string)) error {
 	if method != "session/update" {
 		return nil
 	}
@@ -335,6 +342,18 @@ func (s *ompRemoteState) notify(method string, params json.RawMessage) error {
 	}
 	if n.Update.Kind == "config_option_update" {
 		s.setConfig(n.Update.ConfigOptions)
+	} else if n.Update.Kind == "agent_message_chunk" && publish != nil {
+		var chunk struct {
+			Update struct {
+				Content struct {
+					Type string `json:"type"`
+					Text string `json:"text"`
+				} `json:"content"`
+			} `json:"update"`
+		}
+		if json.Unmarshal(params, &chunk) == nil && chunk.Update.Content.Type == "text" && chunk.Update.Content.Text != "" {
+			publish(chunk.Update.Content.Text)
+		}
 	}
 	return nil
 }

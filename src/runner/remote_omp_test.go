@@ -41,10 +41,37 @@ func TestOMPRemoteConfig(t *testing.T) {
 	}
 }
 
+func TestOMPRemotePreviewOnlyPublishesAssistantText(t *testing.T) {
+	state := ompRemoteState{view: remoteView{SessionID: "saved"}}
+	update := func(kind, content string) json.RawMessage {
+		return json.RawMessage(`{"sessionId":"saved","update":{"sessionUpdate":"` + kind + `","content":` + content + `}}`)
+	}
+	if err := state.notify("session/update", update("agent_message_chunk", `{"type":"text","text":"replayed"}`)); err != nil {
+		t.Fatal(err)
+	}
+	var preview strings.Builder
+	for _, event := range []json.RawMessage{
+		update("user_message_chunk", `{"type":"text","text":"prompt"}`),
+		update("agent_thought_chunk", `{"type":"text","text":"private reasoning"}`),
+		update("tool_call_update", `{"type":"text","text":"tool output"}`),
+		update("agent_message_chunk", `{"type":"image","text":"not text"}`),
+		update("agent_message_chunk", `{"type":"text","text":42}`),
+		update("agent_message_chunk", `{"type":"text","text":"回"}`),
+		update("agent_message_chunk", `{"type":"text","text":"答"}`),
+	} {
+		if err := state.notifyPrompt("session/update", event, func(text string) { preview.WriteString(text) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if preview.String() != "回答" || len(state.view.Messages) != 0 {
+		t.Fatalf("unexpected ACP preview %q or stored messages %+v", preview.String(), state.view.Messages)
+	}
+}
+
 func TestOMPRemoteRejectsNativeCommands(t *testing.T) {
 	cwd := t.TempDir()
 	for _, text := range []string{"/new", "　!local command", "\uFEFF /rename"} {
-		if _, err := remoteOMP(t.Context(), "", cwd, remoteRequest{Prompt: text}, nil); err == nil || !strings.Contains(err.Error(), "不接受 OMP 命令") {
+		if _, err := remoteOMP(t.Context(), "", cwd, remoteRequest{Prompt: text}, nil, nil); err == nil || !strings.Contains(err.Error(), "不接受 OMP 命令") {
 			t.Fatalf("native command was not rejected: %v", err)
 		}
 	}
@@ -95,7 +122,7 @@ func TestOMPRemoteNative(t *testing.T) {
 	ctx := t.Context()
 	call := func(req remoteRequest) remoteView {
 		t.Helper()
-		view, err := remoteOMP(ctx, binary, cwd, req, nil)
+		view, err := remoteOMP(ctx, binary, cwd, req, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -117,7 +144,7 @@ func TestOMPRemoteNative(t *testing.T) {
 		t.Fatalf("OMP thinking config returned %q", state.Thinking)
 	}
 	req.Thinking = "not-an-omp-effort"
-	if _, err := remoteOMP(ctx, binary, cwd, req, nil); err == nil {
+	if _, err := remoteOMP(ctx, binary, cwd, req, nil, nil); err == nil {
 		t.Fatal("accepted unadvertised effort")
 	}
 	// 原生保留完整标题，ACP 目录和网页采用该存档的短标题槽。
@@ -142,7 +169,7 @@ func TestOMPRemoteNative(t *testing.T) {
 			return err
 		}
 		call(remoteRequest{Action: "history", SessionID: held.SessionID})
-		if _, err := remoteOMP(ctx, binary, cwd, remoteRequest{Action: "rename", SessionID: held.SessionID, Title: "不得改名"}, nil); err == nil || !strings.Contains(err.Error(), "占用") {
+		if _, err := remoteOMP(ctx, binary, cwd, remoteRequest{Action: "rename", SessionID: held.SessionID, Title: "不得改名"}, nil, nil); err == nil || !strings.Contains(err.Error(), "占用") {
 			t.Fatalf("rename while natively owned: %v", err)
 		}
 		return nil

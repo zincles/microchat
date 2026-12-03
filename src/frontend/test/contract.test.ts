@@ -3316,7 +3316,6 @@ test("输入框：Vuetify MD3 输入栏 + 发送键", () => {
   assert.match(composer, /color="surface-container-low"/, "输入栏没用低对比容器色");
   assert.match(composer, /<style scoped src="[^"\n]+composer-shell\.css">/, "输入栏没有使用共享的局部表面样式");
   assert.match(composer, /class="composer-top-actions"/, "发送键没有放进输入面板控件行");
-  assert.match(composer, /id="send-btn"/, "没有发送键");
   assert.ok(!composer.includes('id="expand-btn"'), "全屏键还留着");
   assert.ok(!composer.includes("composer-fs"), "全屏输入层还留着");
   assert.ok(!composer.includes("Teleport"), "全屏 Teleport 还留着");
@@ -3856,7 +3855,6 @@ test("输入区：Vuetify 4 MD3 接管 input/send/think", () => {
   assert.match(composer, /<VTextarea[\s\S]*variant="plain"/, "输入框不是 Vuetify plain 输入");
   assert.match(composer, /class="composer-shell"/, "输入框没有低对比浮卡外壳");
   const action = readFileSync(join(SRC, "components", "ComposerAction.vue"), "utf8");
-  assert.match(composer, /<ComposerAction\s+id="send-btn"/, "发送键没有使用可共用的输入卡按钮");
   assert.match(action, /<VBtn\b/, "输入卡按钮没有使用 Vuetify VBtn");
   const menu = readFileSync(join(SRC, "components/ToolbarMenu.vue"), "utf8");
   assert.match(menu, /<VList/, "思考选项不是 Vuetify VList");

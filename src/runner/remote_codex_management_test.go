@@ -17,7 +17,7 @@ func TestRemoteCodexCreatesAndRenamesWithoutStartingTurn(t *testing.T) {
 {"id":4,"result":{}}
 {"id":5,"result":{"thread":{"id":"thread","cwd":"/work","path":%q,"name":"新会话"}}}`, path)
 	rpc, outbound := fakeRemoteCodex(t, frames)
-	view, err := readOrSendCodex(rpc, "/work", remoteRequest{Action: "create"}, nil)
+	view, err := readOrSendCodex(rpc, "/work", remoteRequest{Action: "create"}, nil, nil)
 	if err != nil || view.SessionID != "thread" || view.Title != "新会话" || view.Model != "native" || view.Thinking != "high" || len(view.Messages) != 0 {
 		t.Fatalf("create view = %+v, err = %v", view, err)
 	}
@@ -31,7 +31,7 @@ func TestRemoteCodexCreatesAndRenamesWithoutStartingTurn(t *testing.T) {
 {"id":2,"result":{"thread":{"id":"thread","cwd":"/work","name":"新会话"}}}
 {"id":3,"result":{}}
 {"id":4,"result":{"thread":{"id":"thread","cwd":"/work","name":"新名称"}}}`)
-	view, err = readOrSendCodex(rpc, "/work", remoteRequest{Action: "rename", SessionID: "thread", Title: "新名称"}, nil)
+	view, err = readOrSendCodex(rpc, "/work", remoteRequest{Action: "rename", SessionID: "thread", Title: "新名称"}, nil, nil)
 	if err != nil || view.SessionID != "thread" || view.Title != "新名称" ||
 		!strings.Contains(outbound.String(), `"method":"thread/name/set","params":{"threadId":"thread","name":"新名称"}`) || strings.Contains(outbound.String(), `"method":"thread/resume"`) {
 		t.Fatalf("rename view = %+v, requests = %s, err = %v", view, outbound, err)
@@ -52,7 +52,7 @@ func TestRemoteCodexSettingsUseNativeEffortCatalog(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rpc, outbound := fakeRemoteCodex(t, fmt.Sprintf(frames, tc.response, tc.model, tc.effort))
-			view, err := readOrSendCodex(rpc, "/work", remoteRequest{SessionID: "thread", Model: "new", Thinking: "high"}, nil)
+			view, err := readOrSendCodex(rpc, "/work", remoteRequest{SessionID: "thread", Model: "new", Thinking: "high"}, nil, nil)
 			if err != nil || view.Model != "new" || view.Thinking != "high" || len(view.ThinkingLevels) != 1 ||
 				!strings.Contains(outbound.String(), `"method":"thread/settings/update","params":{"threadId":"thread","model":"new","effort":"high"}`) || strings.Contains(outbound.String(), `"method":"turn/start"`) {
 				t.Fatalf("view = %+v, err = %v, requests = %s", view, err, outbound)
@@ -60,7 +60,7 @@ func TestRemoteCodexSettingsUseNativeEffortCatalog(t *testing.T) {
 		})
 	}
 	rpc, outbound := fakeRemoteCodex(t, fmt.Sprintf(frames, `"result":{}`, "new", "high"))
-	if _, err := readOrSendCodex(rpc, "/work", remoteRequest{SessionID: "thread", Model: "new", Thinking: "unsupported"}, nil); err == nil || strings.Contains(outbound.String(), `"method":"thread/resume"`) {
+	if _, err := readOrSendCodex(rpc, "/work", remoteRequest{SessionID: "thread", Model: "new", Thinking: "unsupported"}, nil, nil); err == nil || strings.Contains(outbound.String(), `"method":"thread/resume"`) {
 		t.Fatalf("unsupported native effort: err = %v, requests = %s", err, outbound)
 	}
 }

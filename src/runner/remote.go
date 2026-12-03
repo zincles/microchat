@@ -138,12 +138,14 @@ func handleRemote(ctx context.Context, client *http.Client, header http.Header, 
 	jobCtx, cancel := context.WithTimeout(ctx, remoteJobTimeout)
 	defer cancel()
 	var ask askRemote
+	var publish func(string)
 	if req.Action == "" && req.Prompt != "" {
 		ask = func(approval remoteApproval) (string, error) {
 			return askForRemoteApproval(jobCtx, client, header, job.JoinPath("approval").String(), approval)
 		}
+		publish = newRemoteStream(jobCtx, client, header, job.JoinPath("stream").String())
 	}
-	view, err := executeRemoteJob(jobCtx, catalog, workspaces, req, ask)
+	view, err := executeRemoteJob(jobCtx, catalog, workspaces, req, ask, publish)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -222,7 +224,7 @@ func publishCatalogNow(ctx context.Context, refresh chan<- catalogRefresh, w *ru
 	}
 }
 
-func executeRemoteJob(ctx context.Context, catalog *localCatalog, workspaces *runnerWorkspaces, req remoteRequest, ask askRemote) (remoteView, error) {
+func executeRemoteJob(ctx context.Context, catalog *localCatalog, workspaces *runnerWorkspaces, req remoteRequest, ask askRemote, publish func(string)) (remoteView, error) {
 	switch req.Action {
 	case "browse":
 		directory, err := workspaces.browse(ctx, req.Directory, req.Before)
@@ -230,18 +232,18 @@ func executeRemoteJob(ctx context.Context, catalog *localCatalog, workspaces *ru
 	case "add_workspace", "remove_workspace":
 		return remoteView{}, workspaces.change(catalog, req)
 	case "", "create", "rename", "history":
-		return runNativeConversation(ctx, catalog, req, ask)
+		return runNativeConversation(ctx, catalog, req, ask, publish)
 	default:
 		return remoteView{}, errors.New("不支持的 Runner 操作")
 	}
 }
 
-func runNativeConversation(ctx context.Context, catalog *localCatalog, req remoteRequest, ask askRemote) (remoteView, error) {
+func runNativeConversation(ctx context.Context, catalog *localCatalog, req remoteRequest, ask askRemote, publish func(string)) (remoteView, error) {
 	dir, err := catalog.locate(req)
 	if err != nil {
 		return remoteView{}, err
 	}
-	var run func(context.Context, string, string, remoteRequest, askRemote) (remoteView, error)
+	var run func(context.Context, string, string, remoteRequest, askRemote, func(string)) (remoteView, error)
 	switch req.AgentID {
 	case "omp":
 		run = remoteOMP
@@ -258,7 +260,7 @@ func runNativeConversation(ctx context.Context, catalog *localCatalog, req remot
 	if err != nil {
 		return remoteView{}, errors.New("无法确定工作机上的 Agent 路径")
 	}
-	return run(ctx, binary, dir, req, ask)
+	return run(ctx, binary, dir, req, ask, publish)
 }
 
 func askForRemoteApproval(ctx context.Context, client *http.Client, header http.Header, endpoint string, approval remoteApproval) (string, error) {

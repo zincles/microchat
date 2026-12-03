@@ -19,6 +19,9 @@ const emit = defineEmits<{
 }>();
 
 const props = withDefaults(defineProps<{
+  id?: string;
+  disabled?: boolean;
+  submitting?: boolean;
   menuOn?: boolean;
   thinking?: string;
   thinkingOptions?: ThinkingOption[];
@@ -32,6 +35,7 @@ const props = withDefaults(defineProps<{
   // flow：FlowAgent 暂不支持推理档位与工具选择 —— 底部小面板里直接藏起来。
   flow?: boolean;
 }>(), {
+  id: "composer",
   menuOn: false,
   thinking: "",
   thinkingOptions: () => [],
@@ -59,7 +63,7 @@ function onKeydown(e: KeyboardEvent): void {
   emit("keydown", e, text.value);
 }
 function submit(): void {
-  if (running.value || props.stopping) return;
+  if (running.value || props.stopping || props.disabled || props.submitting) return;
   const content = text.value.trim();
   if (content || props.canContinue) emit("submit", content);
 }
@@ -74,10 +78,12 @@ defineExpose({ submit, setRunning });
 </script>
 
 <template>
-  <form id="composer" class="composer-vuetify" @submit.prevent="submit">
+  <form :id="id" class="composer-vuetify" @submit.prevent="submit">
     <VSheet class="composer-shell" color="surface-container-low">
       <VTextarea
-        id="composer-input"
+        :id="`${id}-input`"
+        aria-label="消息"
+        :readonly="disabled"
         class="composer-input"
         :model-value="text"
         variant="plain"
@@ -93,6 +99,7 @@ defineExpose({ submit, setRunning });
       <div class="composer-toolbar">
         <slot name="toolbar" />
         <div class="composer-options">
+          <slot name="options">
           <ThinkingMenu
             v-if="!flow && thinkingOptions.length"
             :model-value="thinking"
@@ -107,6 +114,7 @@ defineExpose({ submit, setRunning });
             :pending="toolsPending"
             @toggle="(id, on) => $emit('toggle-native-tool', id, on)"
           />
+          </slot>
         </div>
         <div class="composer-top-actions">
           <VBtn
@@ -124,12 +132,12 @@ defineExpose({ submit, setRunning });
           </VBtn>
           <slot name="status" />
           <ComposerAction
-            id="send-btn"
+            :id="id === 'composer' ? 'send-btn' : `${id}-send`"
             :label="actionLabel"
             :symbol="running ? 'stop' : continueMode ? 'down' : 'send'"
             :color="running ? 'error' : hasText || canContinue ? 'primary' : undefined"
-            :loading="stopping"
-            :disabled="stopping || (!running && !hasText && !canContinue)"
+            :loading="stopping || submitting"
+            :disabled="disabled || stopping || submitting || (!running && !hasText && !canContinue)"
             @click="running ? stop() : submit()"
           />
         </div>

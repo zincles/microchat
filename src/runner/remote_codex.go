@@ -36,7 +36,7 @@ type codexThread struct {
 // 原生历史按单项读取；单项工具输出也可能超过通用 RPC 帧上限。
 const codexRemoteFrameLimit = 256 << 20
 
-func remoteCodex(ctx context.Context, binary, cwd string, req remoteRequest, ask askRemote) (view remoteView, err error) {
+func remoteCodex(ctx context.Context, binary, cwd string, req remoteRequest, ask askRemote, publish func(string)) (view remoteView, err error) {
 	dir := cwd
 	if req.Prompt == "" && req.Action != "create" {
 		// 已移动的工作区仍能通过原生目录读取其历史；发消息必须使用现存目录。
@@ -50,7 +50,7 @@ func remoteCodex(ctx context.Context, binary, cwd string, req remoteRequest, ask
 	}
 	err = runStdioRPC(ctx, "Codex", binary, dir, []string{"app-server", "--stdio"}, false, func(rpc *stdioRPC) error {
 		rpc.frames.Buffer(nil, codexRemoteFrameLimit)
-		view, err = readOrSendCodex(rpc, cwd, req, ask)
+		view, err = readOrSendCodex(rpc, cwd, req, ask, publish)
 		return err
 	})
 	return view, err
@@ -66,7 +66,7 @@ type codexLoadedThread struct {
 
 const codexNewThreadTitle = "新会话"
 
-func readOrSendCodex(rpc *stdioRPC, cwd string, req remoteRequest, ask askRemote) (remoteView, error) {
+func readOrSendCodex(rpc *stdioRPC, cwd string, req remoteRequest, ask askRemote, publish func(string)) (remoteView, error) {
 	if err := initializeCodexClient(rpc, &codexCapabilities{ExperimentalAPI: true, RequiredHumanApproval: true}); err != nil {
 		return remoteView{}, err
 	}
@@ -128,7 +128,7 @@ func readOrSendCodex(rpc *stdioRPC, cwd string, req remoteRequest, ask askRemote
 		}
 		deferred := false
 		if req.Prompt != "" {
-			if err := sendCodexTurn(rpc, req, ask); err != nil {
+			if err := sendCodexTurn(rpc, req, ask, publish); err != nil {
 				return remoteView{}, err
 			}
 		} else {
@@ -372,11 +372,18 @@ type codexTurnStatus struct {
 	Status string `json:"status"`
 }
 
-func sendCodexTurn(rpc *stdioRPC, req remoteRequest, ask askRemote) error {
+func sendCodexTurn(rpc *stdioRPC, req remoteRequest, ask askRemote, publish func(string)) error {
 	confirmed := false
 	var turnID string
 	var completed *codexTurnStatus
+	preview := codexTurnPreview{publish: publish}
 	notify := func(method string, params json.RawMessage) (bool, error) {
+		if method == "item/agentMessage/delta" {
+			if publish != nil {
+				preview.receive(params, req.SessionID, turnID, confirmed, completed)
+			}
+			return false, nil
+		}
 		if method != "turn/started" && method != "turn/completed" {
 			return false, nil
 		}
@@ -430,6 +437,7 @@ func sendCodexTurn(rpc *stdioRPC, req remoteRequest, ask askRemote) error {
 	}
 	turnID = response.Turn.ID
 	confirmed = true
+	preview.confirm(turnID)
 	if completed == nil || completed.ID != turnID {
 		if err := rpc.waitForNotification(notify); err != nil {
 			return fmt.Errorf("Codex 已接收消息，但未能确认此轮完成，请先重新打开会话: %w", err)

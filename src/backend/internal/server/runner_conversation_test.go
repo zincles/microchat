@@ -177,6 +177,7 @@ func TestRunnerOperationsRejectCrossOrigin(t *testing.T) {
 		{http.MethodGet, d.jobPath()+"/next", ""},
 		{http.MethodHead, d.jobPath()+"/next", ""},
 		{http.MethodPut, d.jobPath()+job+"/result", conversationResult},
+		{http.MethodPut, d.jobPath()+job+"/stream", `{"from":0,"text":"回复"}`},
 		{http.MethodPut, d.jobPath()+job+"/approval", conversationAsk},
 		{http.MethodPost, d.jobPath()+job+"/approval", conversationVote},
 		{http.MethodGet, d.jobPath()+job+"/approval", ""},
@@ -362,11 +363,17 @@ func TestRunnerRegistrationReplacementRejectsInFlightBodies(t *testing.T) {
 		}
 	}
 	staleCatalog := start(http.MethodPut, d.devicePath()+"/catalog", `{"agents":[]}`)
+	job := runnerConversationTestJob(t, d.conversation(http.MethodPost, "", conversationPrompt))
+	wantRunnerConversationCode(t, d.conversation(http.MethodGet, "/next", ""), http.StatusOK)
+	wantRunnerConversationCode(t, d.conversation(http.MethodPut, job+"/stream", `{"from":0,"text":"预览"}`), http.StatusNoContent)
+	staleStream := start(http.MethodPut, d.jobPath()+job+"/stream", `{"from":6,"text":"继续"}`)
 	staleJob := start(http.MethodPost, d.jobPath(), conversationTuple)
 	d.release(t)
 	d.register(t)
 	staleCatalog()
 	staleJob()
+	staleStream()
+	wantRunnerConversationCode(t, d.conversation(http.MethodGet, job+"?from=6", ""), http.StatusNotFound)
 	wantRunnerConversationCode(t, d.conversation(http.MethodGet, "/next", ""), http.StatusNoContent)
 	runnerConversationTestJob(t, d.conversation(http.MethodPost, "", conversationTuple))
 }
@@ -404,11 +411,12 @@ func TestRunnerConversationLeaseAndExpiry(t *testing.T) {
 		wantRunnerConversationCode(t, d.conversation(http.MethodGet, old, ""), http.StatusNotFound)
 		wantRunnerConversationCode(t, d.conversation(http.MethodGet, "/next", ""), http.StatusNoContent)
 
-		job := runnerConversationTestJob(t, d.conversation(http.MethodPost, "", conversationTuple))
+		job := runnerConversationTestJob(t, d.conversation(http.MethodPost, "", conversationPrompt))
 		advance(runnerConversationQueueTTL - time.Second)
 		wantRunnerConversationCode(t, d.conversation(http.MethodGet, "/next", ""), http.StatusOK)
 		advance(11 * time.Minute)
 		wantRunnerConversationCode(t, d.conversation(http.MethodGet, job, ""), http.StatusOK)
+		wantRunnerConversationCode(t, d.conversation(http.MethodPut, job+"/stream", `{"from":0,"text":"预览"}`), http.StatusNoContent)
 		advance(runnerConversationActiveTTL - 11*time.Minute)
 		wantRunnerConversationCode(t, d.conversation(http.MethodPut, job+"/result", conversationResult), http.StatusNotFound)
 
@@ -428,4 +436,120 @@ func TestRunnerConversationLeaseAndExpiry(t *testing.T) {
 		wantRunnerConversationCode(t, d.conversation(http.MethodGet, job, ""), http.StatusNotFound)
 		d.release(t)
 	})
+}
+
+func TestRunnerConversationStream(t *testing.T) {
+	api := newDummySandboxWith(t, true).server.Handler()
+	d, other := newConversationTestDevice(api), newConversationTestDevice(api)
+	d.register(t)
+	defer d.release(t)
+	other.register(t)
+	defer other.release(t)
+
+	job := runnerConversationTestJob(t, d.conversation(http.MethodPost, "", conversationPrompt))
+	put := func(body string, want int) {
+		t.Helper()
+		wantRunnerConversationCode(t, d.conversation(http.MethodPut, job+"/stream", body), want)
+	}
+	appendText := func(from int, text string, want int) {
+		t.Helper()
+		body, err := json.Marshal(struct {
+			From int    `json:"from"`
+			Text string `json:"text"`
+		}{from, text})
+		if err != nil {
+			t.Fatal(err)
+		}
+		put(string(body), want)
+	}
+	get := func(query string, want int) runnerConversationStatus {
+		t.Helper()
+		response := d.conversation(http.MethodGet, job+query, "")
+		wantRunnerConversationCode(t, response, want)
+		if want != http.StatusOK {
+			return runnerConversationStatus{}
+		}
+		return decodeBody[runnerConversationStatus](t, response)
+	}
+	wantStream := func(query string, from int, text string) {
+		t.Helper()
+		status := get(query, http.StatusOK)
+		if want := (runnerConversationStream{From: from, Next: from + len(text), Text: text}); status.Stream == nil || *status.Stream != want {
+			t.Fatalf("%s：预览游标或字节内容不符，期望起点 %d 和 %d 字节", query, from, len(text))
+		}
+	}
+	const firstBody = `{"from":0,"text":"甲\uD83D\uDE42\uFFFD"}`
+	const first = "甲🙂�"
+	put(firstBody, http.StatusConflict)
+	wantRunnerConversationCode(t, d.conversation(http.MethodGet, "/next", ""), http.StatusOK)
+	wantRunnerConversationCode(t, other.conversation(http.MethodPut, job+"/stream", firstBody), http.StatusNotFound)
+	if got := get("", http.StatusOK); got.State != "pending" || got.Stream != nil {
+		t.Fatalf("空预览不应返回增量：%+v", got)
+	}
+	for _, body := range []string{`{"from":0,"text":"\ud800"}`, `{"from":0,"text":"` + "\xff" + `"}`, `{"from":0,"text":"x","next":1}`, `{"from":0,"text":"x"} {}`} {
+		put(body, http.StatusBadRequest)
+	}
+	for _, body := range []string{`{"text":"x"}`, `{"from":null,"text":"x"}`, `{"from":-1,"text":"x"}`, `{"from":0,"text":""}`} {
+		put(body, http.StatusUnprocessableEntity)
+	}
+	for _, query := range []string{"?from=", "?from=-1", "?from=1.5", "?from=0&from=1", "?from=%ff"} {
+		get(query, http.StatusUnprocessableEntity)
+	}
+	appendText(0, strings.Repeat("a", runnerConversationStreamChunkMax+1), http.StatusUnprocessableEntity)
+	put(firstBody, http.StatusNoContent)
+	wantStream("", 0, first)
+	wantStream("?from=3", 3, "🙂�")
+	get("?from=4", http.StatusConflict)
+	get("?from=11", http.StatusConflict)
+	if got := get("?from=10", http.StatusOK); got.Stream != nil {
+		t.Fatalf("已读到末尾时不应返回增量：%+v", got)
+	}
+	appendText(11, "x", http.StatusConflict)
+	appendText(4, "x", http.StatusConflict)
+	appendText(3, "🙂�x", http.StatusConflict)
+	appendText(0, "乙", http.StatusConflict)
+
+	a := strings.Repeat("a", runnerConversationStreamChunkMax)
+	appendText(len(first), a, http.StatusNoContent)
+	firstPage := first + a + strings.Repeat("b", runnerConversationStreamDeltaMax-1-len(first)-len(a))
+	appendText(len(first)+len(a), firstPage[len(first)+len(a):]+"界!", http.StatusNoContent)
+	put(firstBody, http.StatusNoContent)
+	wantStream("?from=0", 0, firstPage)
+	wantStream("?from=65535", len(firstPage), "界!")
+	end := len(firstPage) + len("界!")
+	// JSON 转义不会提前耗尽正文限额。
+	appendText(end, strings.Repeat("\x00", runnerConversationStreamChunkMax), http.StatusNoContent)
+	for end += runnerConversationStreamChunkMax; end < runnerConversationStreamMax; {
+		text := a[:min(len(a), runnerConversationStreamMax-end)]
+		appendText(end, text, http.StatusNoContent)
+		end += len(text)
+	}
+	appendText(end, "x", http.StatusUnprocessableEntity)
+	put(firstBody, http.StatusNoContent)
+	if got := get("?from=524288", http.StatusOK); got.Stream != nil {
+		t.Fatalf("达到大小限制时不应重复返回增量：%+v", got)
+	}
+
+	wantRunnerConversationCode(t, d.conversation(http.MethodPut, job+"/result", conversationResult), http.StatusNoContent)
+	put(firstBody, http.StatusConflict)
+	if got := get("?from=524288", http.StatusOK); got.State != "done" || got.Stream != nil || got.Result == nil ||
+		len(got.Result.Messages) != 2 || got.Result.Messages[1].Text != "回复" {
+		t.Fatalf("完成后应返回原生结果而非预览：%+v", got)
+	}
+
+	job = runnerConversationTestJob(t, d.conversation(http.MethodPost, "", conversationPrompt))
+	wantRunnerConversationCode(t, d.conversation(http.MethodGet, "/next", ""), http.StatusOK)
+	put(firstBody, http.StatusNoContent)
+	wantRunnerConversationCode(t, d.conversation(http.MethodPut, job+"/result", `{"error":"原生会话失败"}`), http.StatusNoContent)
+	put(firstBody, http.StatusConflict)
+	if got := get("?from=10", http.StatusOK); got.State != "failed" || got.Stream != nil || got.Error != "原生会话失败" {
+		t.Fatalf("失败后不应保留预览：%+v", got)
+	}
+
+	job = runnerConversationTestJob(t, d.conversation(http.MethodPost, "", conversationTuple))
+	wantRunnerConversationCode(t, d.conversation(http.MethodGet, "/next", ""), http.StatusOK)
+	put(firstBody, http.StatusConflict)
+	if got := get("", http.StatusOK); got.Stream != nil {
+		t.Fatalf("非发送任务不应产生预览：%+v", got)
+	}
 }

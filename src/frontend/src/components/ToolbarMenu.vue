@@ -9,6 +9,8 @@ const props = withDefaults(defineProps<{
   title: string;
   label?: string;
   pending?: boolean;
+  disabled?: boolean;
+  location?: "top end" | "top start" | "bottom start";
   width?: number;
   buttonClass?: string;
   labelClass?: string;
@@ -19,7 +21,7 @@ const props = withDefaults(defineProps<{
 });
 const open = useChatMenu(props.name);
 function setOpen(value: boolean): void {
-  if (!value || !props.pending) open.value = value;
+  if (!value || (!props.pending && !props.disabled)) open.value = value;
 }
 const listId = `${useId()}-choices`;
 const menu = useTemplateRef<{ activatorEl?: HTMLElement }>("menu");
@@ -58,7 +60,7 @@ function onEscape(event: KeyboardEvent): void {
     :model-value="open"
     @update:model-value="setOpen"
     :activator-props="{ 'aria-haspopup': 'listbox', 'aria-controls': listId, 'aria-owns': listId, onKeydown: onEscape }"
-    :location="name === 'agent' ? 'top start' : 'top end'"
+    :location="location ?? (name === 'agent' ? 'top start' : 'top end')"
     :offset="8"
     :width="width"
     max-height="50vh"
@@ -78,6 +80,7 @@ function onEscape(event: KeyboardEvent): void {
           :title="title"
           :aria-label="title"
           :loading="pending"
+          :disabled="disabled"
           :aria-disabled="pending || undefined"
         >
           <span class="toolbar-option-label" :class="labelClass">{{ label }}</span>

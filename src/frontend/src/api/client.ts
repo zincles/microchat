@@ -334,8 +334,10 @@ export function createApi({ base, token = "", fetchFn = fetch }: CreateApiOption
     listRunners: (signal: AbortSignal) => call<RunnerDevice[]>("GET", "/runners", undefined, { signal, cache: "no-store" }),
     startRunnerConversation: (runnerId: string, body: RunnerConversationRequest, signal: AbortSignal) =>
       call<{ id: string }>("POST", runnerConversationPath(runnerId), body, runnerOptions(signal)),
-    getRunnerConversation: (runnerId: string, jobId: string, signal: AbortSignal) =>
-      call<RunnerConversationJob>("GET", `${runnerConversationPath(runnerId)}/${enc(jobId)}`, undefined, runnerOptions(signal)),
+    getRunnerConversation: (runnerId: string, jobId: string, signal: AbortSignal, from?: number) => {
+      const cursor = from === undefined ? "" : `?from=${from}`;
+      return call<RunnerConversationJob>("GET", `${runnerConversationPath(runnerId)}/${enc(jobId)}${cursor}`, undefined, runnerOptions(signal));
+    },
     answerRunnerApproval: (runnerId: string, jobId: string, id: string, optionId: string, signal: AbortSignal) =>
       call<null>("POST", `${runnerConversationPath(runnerId)}/${enc(jobId)}/approval`, { id, option_id: optionId }, runnerOptions(signal)),
     createSession: (body: CreateSessionRequest = {}) => call<Session>("POST", "/sessions", body),
