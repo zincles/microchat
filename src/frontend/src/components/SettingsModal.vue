@@ -48,6 +48,7 @@ const emit = defineEmits<{
   "models-changed": [];
   "goto-session": [id: string];
   "prefs-saved": [];
+  "restart-ready": [];
   "chat-saved": [];
 }>();
 // ask：全局确认框（App 的 Overlays.confirmAsk）—— 设置里的删除（会话/渠道/Agent）也必须先摊开再点头。
@@ -1192,7 +1193,8 @@ defineExpose({ handleAppBack });
         </section>
         <SecurityPane v-if="visited.has('security')" v-show="tab === 'security'" />
         <ServerStatusPane v-if="tab === 'server'" />
-        <UpdatePane v-if="visited.has('update')" v-show="tab === 'update'" :ask="ask" @prefs-saved="emit('prefs-saved')" />
+        <UpdatePane v-if="visited.has('update')" v-show="tab === 'update'" :ask="ask"
+          @prefs-saved="emit('prefs-saved')" @restart-ready="emit('restart-ready')" />
         <section v-if="visited.has('tavern')" v-show="tab === 'tavern'" id="panel-tavern" class="panel">
           <h3>酒馆</h3>
           <p class="hint">专门处理 SillyTavern 的预设、角色卡与聊天记录：预设可以解析并导入提示词片段，聊天记录可以导入成会话；角色卡转换还没接。</p>

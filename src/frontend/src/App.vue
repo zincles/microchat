@@ -153,8 +153,8 @@ function onPickAction(action: (item: PickerItem) => unknown, item: PickerItem): 
 }
 // 更新生命周期（PWA 壳 + 后端 git）搬进 composable；App 只留模板绑定。
 const {
-  updateRef, updateReady, backendUpdate, backendUpdateMessage, backendUpdating,
-  applyUpdate, startUpdatePolling, runBackendUpdate,
+  reloadSeconds, backendUpdate, backendUpdateMessage, backendUpdating,
+  scheduleReload, startUpdatePolling, runBackendUpdate,
 } = useAppUpdate({ api, toast, askConfirm });
 
 // 服务器是**偏好的权威**：先用本地镜像铺第一帧，再问服务器；失败只 toast。
@@ -1847,13 +1847,10 @@ onUnmounted(() => {
 <template>
   <VApp>
     <UpdateBar
-      v-if="updateReady || backendUpdate || backendUpdating"
-      ref="updateRef"
-      :pwa="updateReady"
-      :backend="backendUpdate || backendUpdating"
+      v-if="reloadSeconds !== null || backendUpdate || backendUpdating"
+      :reload-seconds="reloadSeconds"
       :backend-message="backendUpdateMessage"
       :busy="backendUpdating"
-      @update="applyUpdate"
       @update-backend="runBackendUpdate"
     />
     <div id="columns">
@@ -2135,6 +2132,7 @@ onUnmounted(() => {
         @models-changed="fillModelSelect"
         @chat-saved="onChatSaved"
         @prefs-saved="onPrefsSaved"
+        @restart-ready="scheduleReload"
         @goto-session="(id) => { sidebarMode = 'chat'; closeSettings(); enterSession(id).catch((err) => toast(`进会话失败：${errText(err)}`, 'error')); }"
       >
         <template #sidebar-toggle>

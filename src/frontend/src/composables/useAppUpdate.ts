@@ -1,9 +1,8 @@
 // 应用更新（PWA 壳 + 后端 git）：从 App.vue 抽出来的独立生命周期。
 //
-// 三件事都在这里：新 SW 提示、每 5 分钟问一次 GitHub、用户点“更新”或后台自动 pull。
-// App 只保留 UI 绑定；判定与定时器不散在组装根里。
-import { ref, nextTick, onUnmounted } from "vue";
-import { registerPWA, onUpdateReady, startUpdate } from "../utils/pwa.ts";
+// 探测已部署的版本、统一安排页面刷新，和每 5 分钟检查 GitHub 是独立的两件事。
+import { onMounted, onUnmounted, ref } from "vue";
+import { fetchLatestBuild, registerPWA } from "../utils/pwa.ts";
 import { waitForRestart } from "../utils/update.ts";
 import { updateAutoCheckOn, sharedApi } from "../utils/prefs.ts";
 
@@ -15,14 +14,17 @@ export interface AppUpdateDeps {
   askConfirm: (text: string) => Promise<boolean>;
 }
 
-/** UpdateBar 的公开方法：新版本出现时把它从“用户手动收起”状态放回来。 */
-export interface UpdateBarHandle {
-  show(): void;
-}
+const DEPLOYMENT_CHECK_MS = 10_000;
+const RELOAD_DELAY_MS = 5000;
 
 export function useAppUpdate({ api, toast, askConfirm }: AppUpdateDeps) {
-  const updateRef = ref<UpdateBarHandle | null>(null);
-  const updateReady = ref(false);
+  const reloadSeconds = ref<number | null>(null);
+  let deploymentPoll: number | undefined;
+  let reloadTimer: number | undefined;
+  let reloadDeadline = 0;
+  let serverStartedAt = "";
+  let deploymentCheckInFlight = false;
+  let disposed = false;
   const backendUpdate = ref(false);
   const backendUpdating = ref(false);
   let updatePollTimer: ReturnType<typeof setInterval> | null = null;
@@ -41,23 +43,64 @@ export function useAppUpdate({ api, toast, askConfirm }: AppUpdateDeps) {
     backendUpdateMessage.value = "";
   }
 
-  onUpdateReady(() => {
-    updateReady.value = true;
-    // 如果之前把更新条点 × 收起来过，新一次更新要重新放出来。
-    nextTick(() => updateRef.value?.show());
-  });
-  registerPWA();
-
-  function applyUpdate(): void {
-    startUpdate();
+  function tickReload(): void {
+    const seconds = Math.ceil((reloadDeadline - Date.now()) / 1000);
+    if (seconds > 0) {
+      reloadSeconds.value = seconds;
+      return;
+    }
+    window.clearInterval(reloadTimer);
+    reloadSeconds.value = 0;
+    location.reload();
   }
+
+  function scheduleReload(): void {
+    if (disposed || reloadDeadline || typeof window === "undefined") return;
+    reloadDeadline = Date.now() + RELOAD_DELAY_MS;
+    reloadSeconds.value = RELOAD_DELAY_MS / 1000;
+    reloadTimer = window.setInterval(tickReload, 1000);
+  }
+
+  async function checkDeployment(): Promise<void> {
+    if (!import.meta.env.PROD || disposed || deploymentCheckInFlight || reloadDeadline) return;
+    deploymentCheckInFlight = true;
+    try {
+      const build = await fetchLatestBuild();
+      if (disposed) return;
+      // 第一份启动标记只作基准，避免打开一张新页面后又重载一遍。
+      const next = build.server_started_at;
+      const serverChanged = !!next && !!serverStartedAt && next !== serverStartedAt;
+      if (next) serverStartedAt = next;
+      if (serverChanged || build.build_id !== __BUILD_ID__) scheduleReload();
+    } catch {
+      // 重建过程中服务可能还没回到线上；只在能读取新版本时倒计时。
+    } finally {
+      deploymentCheckInFlight = false;
+    }
+  }
+
+  function recheckOnForeground(): void {
+    if (document.visibilityState !== "visible") return;
+    if (reloadSeconds.value) tickReload();
+    else void checkDeployment();
+  }
+
+  onMounted(() => {
+    registerPWA(() => { void checkDeployment(); });
+    if (import.meta.env.PROD) {
+      void checkDeployment();
+      deploymentPoll = window.setInterval(() => { void checkDeployment(); }, DEPLOYMENT_CHECK_MS);
+      document.addEventListener("visibilitychange", recheckOnForeground);
+      window.addEventListener("online", recheckOnForeground);
+    }
+  });
 
   // 自动更新：每 5 分钟检查一次 GitHub；远端状态不明时只提示手动处理。
   async function refreshBackendUpdate(): Promise<void> {
     if (!updateAutoCheckOn()) { clearBackendUpdateNotice(); return; }
     // 后台标签页不自动检查或更新：避免用户没看着时应用重启。
     if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
-    if (backendUpdating.value) return;
+    if (backendUpdating.value || reloadDeadline) return;
     if (statusCheckInFlight) {
       refreshAfterCurrentCheck = true;
       return;
@@ -108,12 +151,12 @@ export function useAppUpdate({ api, toast, askConfirm }: AppUpdateDeps) {
   }
 
   async function autoBackendUpdate(generation: number): Promise<void> {
-    if (backendUpdating.value || generation !== autoCheckGeneration || !updateAutoCheckOn()) return;
+    if (backendUpdating.value || reloadDeadline || generation !== autoCheckGeneration || !updateAutoCheckOn()) return;
     backendUpdating.value = true;
     try {
       const result = await api.pullUpdate();
       await waitForRestart(result.before.started_at, api);
-      location.reload();
+      scheduleReload();
     } catch (error: unknown) {
       backendUpdating.value = false;
       if (updateAutoCheckOn()) {
@@ -152,15 +195,15 @@ export function useAppUpdate({ api, toast, askConfirm }: AppUpdateDeps) {
   }
 
   async function runBackendUpdate(): Promise<void> {
-    if (backendUpdating.value) return;
+    if (backendUpdating.value || reloadDeadline) return;
     if (!(await askConfirm("会拉取远程最新代码并重启前后端，期间约 10–20 秒不可用。继续吗？"))) return;
-    if (backendUpdating.value) return;
+    if (backendUpdating.value || reloadDeadline) return;
     backendUpdating.value = true;
     try {
       const result = await api.pullUpdate();
       clearBackendUpdateNotice();
       await waitForRestart(result.before.started_at, api);
-      location.reload();
+      scheduleReload();
     } catch (error: unknown) {
       backendUpdating.value = false;
       const message = error instanceof Error ? error.message : String(error);
@@ -172,14 +215,19 @@ export function useAppUpdate({ api, toast, askConfirm }: AppUpdateDeps) {
     window.addEventListener("mc-update-auto-check", onAutoCheckChanged);
   }
   onUnmounted(() => {
+    disposed = true;
     if (typeof window !== "undefined") {
       window.removeEventListener("mc-update-auto-check", onAutoCheckChanged);
+      window.removeEventListener("online", recheckOnForeground);
+      document.removeEventListener("visibilitychange", recheckOnForeground);
+      window.clearInterval(deploymentPoll);
+      window.clearInterval(reloadTimer);
     }
     stopUpdatePolling();
   });
 
   return {
-    updateRef, updateReady, backendUpdate, backendUpdateMessage, backendUpdating,
-    applyUpdate, startUpdatePolling, stopUpdatePolling, runBackendUpdate,
+    reloadSeconds, backendUpdate, backendUpdateMessage, backendUpdating,
+    scheduleReload, startUpdatePolling, runBackendUpdate,
   };
 }

@@ -1,11 +1,6 @@
 // PWA 的 Service Worker 注册（**唯一一处**）。
 //
-// 2026-11-12 用户定：**自动更新 SW，但不自动 reload**。
-// 新 SW 自动接管缓存；`registerSW` 的 `onNeedReload` 回调只弹顶部更新条，
-// 由用户点「刷新」才 reload。这样页面一直开着也能拿到新版本，又不会在
-// 看消息/编辑时被静默刷新打断。
-//
-// 旧版 prompt 模式要求用户主动触发 SW 更新；autoUpdate 模式由浏览器自动完成安装/激活。
+// Service Worker 自动安装；由应用核对服务器版本并倒计时，而不是让插件立即刷新。
 //
 // ⚠ 这段只在 **build/preview** 有意义（dev 不开 SW —— 见 vite.config.ts；那时
 // `registerSW` 拿到的是 dev 的 stub，回调永不触发，真跑也无害）。
@@ -17,17 +12,6 @@
 // 那会跟它的自动检测打架。
 import { registerSW } from "virtual:pwa-register";
 
-// 更新条的状态：`onUpdateReady` 由调用方（App.vue）挂进来 —— 这里只管"何时该弹"。
-//
-// 回调在**页面加载后异步**触发（SW 装完才回调），所以调用方得在启动时就把钩子挂好。
-let notify: () => void = () => {};
-export function onUpdateReady(handler: () => void): void { notify = handler; }
-
-// updateSW：点了更新条 ⇒ 切到新版本。
-//   1. 先把"正在切"喊出去（更新条自己改成"更新中…"、按钮禁用）—— 别让你重复点；
-//   2. `updateServiceWorker(true)` 发 skipWaiting ⇒ 新 SW 接管 ⇒ controlling ⇒
-//      回调里 `window.location.reload()`（这是 vite-plugin-pwa 内建行为，不是我们写的）。
-// 参数 `true` 是"要 reload"（0.13.2+ 起这个参数虽不再参与判断，但传着与官方示例一致）。
 let swRegistration: ServiceWorkerRegistration | null = null;
 let updateCheckTimer: number | null = null;
 let lastUpdateCheckAt = 0;
@@ -59,22 +43,13 @@ function startPeriodicUpdateChecks(): void {
   });
   window.addEventListener("online", () => { void checkForUpdate(); });
 }
-export function startUpdate(): Promise<void> {
-  // autoUpdate 模式下新 SW 已经接管，updateServiceWorker(true) 已经没有 waiting
-  // 可以 skip；点刷新就是普通 reload。
-  if (typeof location !== "undefined") location.reload();
-  return Promise.resolve();
-}
 
-// ── 手动核对 / 切换（2026-11-09 用户定：更新面板里的 PWA 小工具）─────────────
-//
-// 顶部更新条只在 SW **已经**把新版本装到 waiting 时出现；如果用户想主动核对
-// "我现在看到的壳是不是旧的"，就得自己调 registration.update() 并看 waiting。
-// 这里只做三件事：读状态、检查、切换；UI 在 UpdatePane。
+// ── 更新面板：检查构建和 Service Worker 状态 ────────────────────
 
 export interface PwaBuild {
   build_id: string;
   built_at?: string;
+  server_started_at?: string;
 }
 
 export interface PwaSnapshot {
@@ -98,6 +73,7 @@ export async function fetchLatestBuild(): Promise<PwaBuild> {
   const base = import.meta.env.BASE_URL || "/";
   const res = await fetch(`${base}build.json?t=${Date.now()}`, {
     cache: "no-store",
+    signal: typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(5000) : undefined,
     headers: { Accept: "application/json" },
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -105,7 +81,11 @@ export async function fetchLatestBuild(): Promise<PwaBuild> {
   if (!data || typeof data.build_id !== "string" || !data.build_id) {
     throw new Error("build.json 缺少 build_id");
   }
-  return { build_id: data.build_id, built_at: typeof data.built_at === "string" ? data.built_at : "" };
+  return {
+    build_id: data.build_id,
+    built_at: typeof data.built_at === "string" ? data.built_at : "",
+    server_started_at: res.headers.get("X-Microchat-Started-At") ?? undefined,
+  };
 }
 
 async function snapshot(reg?: ServiceWorkerRegistration | null): Promise<PwaSnapshot> {
@@ -178,33 +158,6 @@ export async function checkPwaUpdate(): Promise<PwaSnapshot> {
   }
 }
 
-// applyPwaUpdate：优先让 waiting 的 SW skipWaiting（updateSW 会自己 reload）；
-// 没有 waiting 就再 update 一次；仍然没有（或根本没有 SW）⇒ 普通 reload。
-export async function applyPwaUpdate(): Promise<void> {
-  if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) {
-    location.reload();
-    return;
-  }
-  const reg = await navigator.serviceWorker.getRegistration().catch(() => null);
-  if (!reg) {
-    location.reload();
-    return;
-  }
-  if (!reg.waiting) {
-    try { await reg.update(); } catch { /* 同上 */ }
-    await waitForWaiting(reg);
-  }
-  if (reg.waiting) {
-    const p = startUpdate();
-    if (p) {
-      await p;
-      return;
-    }
-    reg.waiting.postMessage({ type: "SKIP_WAITING" });
-  }
-  location.reload();
-}
-
 // forceReloadPwa：最后手段 —— 注销 SW、清掉这个 origin 的 Cache Storage，再重载。
 // 会丢掉离线壳缓存（下次打开会重新装）；localStorage / IndexedDB 不动。
 export async function forceReloadPwa(): Promise<void> {
@@ -219,15 +172,11 @@ export async function forceReloadPwa(): Promise<void> {
   location.reload();
 }
 
-// registerPWA：开机调一次 —— 装下 `onNeedRefresh` 回调，拿到 `updateSW`。
-export function registerPWA(): void {
+// Service Worker 激活只触发一次版本核对，与定期探测共用同一刷新入口。
+export function registerPWA(checkDeployment: () => void): void {
   registerSW({
-    // 检测到新版本（新 SW 装好、在等）⇒ 弹条。**不自动切**：切换由用户点。
-    onNeedRefresh() { notify(); },
-    // 首次装好（离线可用）⇒ 不打扰：那是正常状态，报了反而像出事了。
-    onOfflineReady() {},
-    // autoUpdate：新 SW activated 时插件本来会自己 reload；给回调后改成弹条。
-    onNeedReload() { notify(); },
+    onNeedRefresh: checkDeployment,
+    onNeedReload: checkDeployment,
     // registration 一拿到就开始周期检查；这是"页面一直开着也能看到更新条"的关键。
     onRegisteredSW(_swUrl, registration) {
       swRegistration = registration ?? null;

@@ -25,6 +25,9 @@ import (
 // —— 只看 /health 会被还没被 entrypoint 收掉的旧进程骗过去。
 var processStartedAt = time.Now().UTC().Format(time.RFC3339Nano)
 
+// ProcessStartedAt 同时用于版本面板和网页的轻量部署探针。
+func ProcessStartedAt() string { return processStartedAt }
+
 // Status 是 GET /update 的响应。
 type Status struct {
 	Commit       string `json:"commit"`

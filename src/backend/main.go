@@ -31,6 +31,7 @@ import (
 	"microchat/internal/task"
 	"microchat/internal/title"
 	"microchat/internal/turn"
+	"microchat/internal/update"
 )
 
 func main() {
@@ -162,7 +163,13 @@ func main() {
 		}
 		logx.Infof("网页入口起在 http://%s", webListener.Addr())
 		web := http.FileServer(http.Dir(*webDir))
-		webEntry := &http.Server{Handler: server.WithAllowedHosts(gate.Handler(api, web)), DisableGeneralOptionsHandler: true}
+		webEntry := &http.Server{Handler: server.WithAllowedHosts(gate.Handler(api, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// build.json 随网页提供；即使沿用原前端产物，也能认出新的后端进程。
+			if r.URL.Path == "/build.json" {
+				w.Header().Set("X-Microchat-Started-At", update.ProcessStartedAt())
+			}
+			web.ServeHTTP(w, r)
+		}))), DisableGeneralOptionsHandler: true}
 		go func() {
 			if err := webEntry.Serve(webListener); err != nil {
 				fatal("网页服务退出: %v", err)

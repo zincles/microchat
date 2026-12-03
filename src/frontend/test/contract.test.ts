@@ -583,7 +583,6 @@ test("FlowAgent：新建菜单两种类型，流程编辑器有输入/LLM/拼接
   assert.match(vite, /registerType:\s*"autoUpdate"/, "PWA 没有自动更新 SW");
   assert.match(pwa, /UPDATE_CHECK_INTERVAL_MS/, "PWA 没有周期性更新检查");
   assert.match(pwa, /visibilitychange/, "PWA 回前台没有补查更新");
-  assert.match(readFileSync(join(SRC, "composables", "useAppUpdate.ts"), "utf8"), /updateRef\.value\?\.show\(\)/, "新更新没有重新放出更新条");
 
   const flowEditor = readFileSync(join(SRC, "components", "FlowEditor.vue"), "utf8");
   assert.match(flowEditor, /:nodes-draggable="editable"/, "运行中仍允许拖节点");
@@ -3431,7 +3430,6 @@ test("更新面板：显示提交 + 拉取并重启（由 entrypoint 接手）",
   assert.match(autoCheckHandler, /stopUpdatePolling\(\)/, "关闭自动检查时没有停止轮询");
   assert.match(autoCheckHandler, /startUpdatePolling\(\)/, "开启自动检查时没有启动轮询");
   assert.match(updateSrc, /removeEventListener\("mc-update-auto-check", onAutoCheckChanged\)/, "更新 composable 卸载时没有移除自动检查事件");
-  assert.match(app, /:backend="backendUpdate \|\| backendUpdating"/, "顶部更新条没接后端更新及更新中状态");
   assert.match(pane, /restart_supported/, "没区分容器部署与宿主二进制");
   assert.match(pane, /needsRebase/, "没识别分叉需要变基");
   assert.match(pane, /rebaseUpdate/, "没有变基动作");
@@ -3531,8 +3529,8 @@ test("模型规则：内置只读规则 + 用户规则，支持 match_protocol �
   assert.ok(!/xai-grok-4-native/.test(go), "工具规则不该再写死在 Go 默认规则里");
 });
 
-// PWA 小工具（2026-11-09 用户定）：更新面板里核对当前壳是否最新，并能直接切换。
-test("更新面板：PWA 前端壳核对与切换", () => {
+// 更新面板保留手动检查和故障恢复，正常部署由应用统一刷新。
+test("更新面板：PWA 前端壳核对与恢复", () => {
   const pane = readFileSync(join(SRC, "components", "UpdatePane.vue"), "utf8");
   const pwa = readFileSync(join(SRC, "utils", "pwa.ts"), "utf8");
   const vite = readFileSync(join(SRC, "..", "vite.config.ts"), "utf8");
@@ -3541,14 +3539,11 @@ test("更新面板：PWA 前端壳核对与切换", () => {
   assert.match(pane, /__BUILD_ID__/, "没有读当前页面的构建身份");
   assert.match(pane, /fetchLatestBuild/, "没有读服务器上的 build.json");
   assert.match(pane, /checkPwaUpdate/, "没有手动检查 Service Worker 更新");
-  assert.match(pane, /applyPwaUpdate/, "没有切换 PWA 的动作");
   assert.match(pane, /forceReloadPwa/, "没有强制重新加载的兜底");
-  assert.match(pane, /v-if="pwaUpdateAvailable"/, "发现更新时没有「更新并刷新」入口");
   assert.match(pane, /Service Worker/, "没有显示 Service Worker 状态");
   assert.match(pwa, /getRegistration/, "没有读当前 Service Worker 注册");
   assert.match(pwa, /\.update\(\)/, "检查更新没有调用 registration.update()");
   assert.match(pwa, /waiting/, "没有识别等待切换的新版本");
-  assert.match(pwa, /startUpdate/, "切换 PWA 没走既有的 skipWaiting 路径");
   assert.match(pwa, /caches\.delete/, "强制重新加载没有清 Cache Storage");
   assert.match(vite, /buildInfoPlugin/, "Vite 没生成前端构建身份");
   assert.match(vite, /fileName:\s*"build\.json"/, "没有写出 dist/build.json");

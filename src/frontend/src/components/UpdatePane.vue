@@ -9,7 +9,6 @@ import { VBtn, VSwitch, VTextField } from "vuetify/components";
 import { sharedApi, saveBrandPrefs, prefsSnapshot, refreshPrefs, saveUpdateAutoCheck, updateAutoCheckOn } from "../utils/prefs.ts";
 import { waitForRestart } from "../utils/update.ts";
 import {
-  applyPwaUpdate,
   checkPwaUpdate,
   fetchLatestBuild,
   forceReloadPwa,
@@ -23,7 +22,7 @@ import { ICONS } from "../assets/icons.ts";
 const props = withDefaults(defineProps<{
   ask?: ((text: string) => Promise<boolean>) | null;
 }>(), { ask: null });
-const emit = defineEmits<{ "prefs-saved": [] }>();
+const emit = defineEmits<{ "prefs-saved": []; "restart-ready": [] }>();
 const api = sharedApi();
 const brandName = ref("MicroChat");
 const brandIcon = ref<"spark" | "chat" | "bot" | "messagePlus">("spark");
@@ -66,7 +65,7 @@ const autoCheck = ref(updateAutoCheckOn());
 const pageBuildId = typeof __BUILD_ID__ !== "undefined" ? __BUILD_ID__ : "";
 const pwaSnapshot = ref<PwaSnapshot | null>(null);
 const latestBuild = ref<PwaBuild | null>(null);
-const pwaAction = shallowRef<"initial" | "check" | "apply" | "reload" | null>("initial");
+const pwaAction = shallowRef<"initial" | "check" | "reload" | null>("initial");
 const pwaError = ref("");
 
 const supported = computed(() => !!status.value?.restart_supported);
@@ -95,12 +94,11 @@ const pwaSwLabel = computed(() => {
 const pwaStatus = computed(() => {
   const s = pwaSnapshot.value;
   if (!s) return "读取 PWA 状态失败。";
+  if (latestBuild.value && pageBuildId && latestBuild.value.build_id !== pageBuildId) return "服务器前端已有新版本，页面会自动刷新。";
   if (s.error) return "读取 PWA 状态失败。";
   if (!s.supported) return "此浏览器不支持 Service Worker；只能核对构建版本。";
   if (!s.secure) return "非安全上下文：PWA 不会注册（需要 HTTPS 或 localhost）。";
-  if (pwaUpdateAvailable.value) {
-    return s.waiting ? "发现新版本，可以立即切换。" : "服务器前端已有新版本，点「更新并刷新」。";
-  }
+  if (s.waiting) return "Service Worker 正在切换版本。";
   if (pwaBuildMatch.value) return "当前页面与服务器构建一致。";
   return "无法确认服务器前端版本（可能不是构建产物）。";
 });
@@ -125,8 +123,6 @@ function setAutoCheck(value: boolean | null): void {
   saveUpdateAutoCheck(autoCheck.value);
   window.dispatchEvent(new Event("mc-update-auto-check"));
 }
-
-const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function load(): Promise<void> {
   if (loading.value || busy.value) return;
@@ -154,19 +150,6 @@ async function loadPwa(forceCheck = false): Promise<void> {
     pwaSnapshot.value = forceCheck ? await checkPwaUpdate() : await readPwaSnapshot();
   } catch (e) {
     pwaError.value = `PWA 状态读取失败：${errText(e)}`;
-  } finally {
-    pwaAction.value = null;
-  }
-}
-
-async function applyPwa(): Promise<void> {
-  if (pwaAction.value) return;
-  pwaAction.value = "apply";
-  pwaError.value = "";
-  try {
-    await applyPwaUpdate();
-  } catch (e) {
-    pwaError.value = `PWA 更新失败：${errText(e)}`;
   } finally {
     pwaAction.value = null;
   }
@@ -211,9 +194,8 @@ async function pullAndRestart(rebase = false): Promise<void> {
       : "已经是最新提交，正在重启前后端…";
     phase.value = "restarting";
     await waitForRestart(result.before.started_at, api);
-    message.value = "前后端已重启，正在刷新…";
-    await sleep(600);
-    location.reload();
+    message.value = "前后端已重启，页面即将自动刷新。";
+    emit("restart-ready");
   } catch (e) {
     phase.value = "idle";
     error.value = `更新失败：${errText(e)}`;
@@ -329,10 +311,6 @@ onMounted(() => {
               <VBtn color="primary" variant="flat" size="small" type="button"
                 :loading="pwaAction === 'check'" :disabled="!!pwaAction" @click="loadPwa(true)">
                 检查 PWA 更新
-              </VBtn>
-              <VBtn v-if="pwaUpdateAvailable" color="primary" variant="tonal" size="small" type="button"
-                :loading="pwaAction === 'apply'" :disabled="!!pwaAction" @click="applyPwa">
-                更新并刷新
               </VBtn>
               <VBtn variant="text" size="small" type="button" :loading="pwaAction === 'reload'" :disabled="!!pwaAction" @click="forceReload">
                 强制重新加载

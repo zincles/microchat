@@ -170,10 +170,7 @@ export default defineConfig({
     //     云端形态（Cloudflare 一类）天然满足。详见 README。
     //   · 只在 build/preview 生效（dev 不开 SW：免得开发时吃到旧缓存）。
     VitePWA({
-      // **autoUpdate**（2026-11-12 用户定）：新 SW 自动装好并接管缓存，但**不自动 reload**——
-      // `registerPWA` 给了 `onNeedReload`，插件在 activated 时走回调而不是刷新页面。
-      // 顶部更新条告诉用户「新版本已就绪」，点刷新才真正 reload。
-      // 这样页面一直开着也能拿到新版本；同时不会在看消息/编辑时被静默刷新打断。
+      // SW 自动接管；应用从版本清单确认服务已上线，再提示五秒倒计时。
       registerType: "autoUpdate",
       includeManifestIcons: false,
       integration: {
