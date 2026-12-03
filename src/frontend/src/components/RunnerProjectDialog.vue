@@ -73,7 +73,6 @@ function confirm(): void {
 }
 
 function start(): void {
-  if (!control.transportReady()) return;
   if (ownPending.value) void run(ownPending.value);
   else if (task.action === "add_workspace" && !directory.value) browse();
 }
@@ -86,35 +85,32 @@ onMounted(start);
     <div class="runner-project-body">
       <p class="runner-project-meta">{{ task.runnerName }} · {{ task.agentName }}<template v-if="'workspaceName' in task"> · {{ task.workspaceName }}</template></p>
       <p v-if="error" class="runner-project-error" role="alert">{{ error }}</p>
-      <p v-if="!control.transportReady()" class="runner-project-error" role="status">Runner 控制要求 API 与网页同源，并使用本机回环地址或通过可信的 HTTPS 反向代理登录。</p>
+      <p v-if="requestInView || pending?.promise" class="runner-project-meta" role="status">
+        {{ requestInView?.action === 'browse' ? '正在读取 Runner 目录…' : '正在等待 Runner 完成请求…' }}
+      </p>
+      <p v-else-if="pending && !ownPending" role="status">设备还有一项请求需要继续等待，请返回原操作。</p>
+      <p v-if="task.action === 'remove_workspace'">从 {{ task.agentName }} 的项目列表中移除此工作区。不会删除设备上的目录、文件或原生会话。</p>
+      <p v-else-if="task.action === 'create'">在此工作区新建原生会话，不会发送消息。</p>
       <template v-else>
-        <p v-if="requestInView || pending?.promise" class="runner-project-meta" role="status">
-          {{ requestInView?.action === 'browse' ? '正在读取 Runner 目录…' : '正在等待 Runner 完成请求…' }}
-        </p>
-        <p v-else-if="pending && !ownPending" role="status">设备还有一项请求需要继续等待，请返回原操作。</p>
-        <p v-if="task.action === 'remove_workspace'">从 {{ task.agentName }} 的项目列表中移除此工作区。不会删除设备上的目录、文件或原生会话。</p>
-        <p v-else-if="task.action === 'create'">在此工作区新建原生会话，不会发送消息。</p>
-        <template v-else>
-          <p v-if="!directory && !requestInView && !pending && !failedBrowse">请读取设备允许浏览的目录。</p>
-          <VBtn v-if="!directory && !requestInView && !pending && !failedBrowse" type="button" variant="tonal" @click="browse()">读取目录</VBtn>
-          <template v-if="directory">
-            <h3 class="runner-directory-name">{{ directory.name }}</h3>
-            <VBtn v-if="directory.parent" type="button" variant="text" :disabled="!!requestInView || !!pending" @click="browse(directory.parent)">返回上一级</VBtn>
-            <p v-if="!directory.entries.length" class="runner-project-meta">没有可浏览的子目录。</p>
-            <ul v-else ref="directoryList" class="runner-directories" aria-label="子目录">
-              <li v-for="entry in directory.entries" :key="entry.id">
-                <button type="button" class="runner-directory" :disabled="!!requestInView || !!pending" @click="browse(entry.id)">{{ entry.name }}</button>
-              </li>
-            </ul>
-            <VBtn v-if="directory.next" type="button" variant="text" :disabled="!!requestInView || !!pending" @click="browse(directory.id, directory.next)">加载更多目录</VBtn>
-          </template>
-          <VBtn v-if="failedBrowse && !pending" type="button" variant="text" :disabled="!!requestInView" @click="run(failedBrowse)">重试读取目录</VBtn>
+        <p v-if="!directory && !requestInView && !pending && !failedBrowse">请读取设备允许浏览的目录。</p>
+        <VBtn v-if="!directory && !requestInView && !pending && !failedBrowse" type="button" variant="tonal" @click="browse()">读取目录</VBtn>
+        <template v-if="directory">
+          <h3 class="runner-directory-name">{{ directory.name }}</h3>
+          <VBtn v-if="directory.parent" type="button" variant="text" :disabled="!!requestInView || !!pending" @click="browse(directory.parent)">返回上一级</VBtn>
+          <p v-if="!directory.entries.length" class="runner-project-meta">没有可浏览的子目录。</p>
+          <ul v-else ref="directoryList" class="runner-directories" aria-label="子目录">
+            <li v-for="entry in directory.entries" :key="entry.id">
+              <button type="button" class="runner-directory" :disabled="!!requestInView || !!pending" @click="browse(entry.id)">{{ entry.name }}</button>
+            </li>
+          </ul>
+          <VBtn v-if="directory.next" type="button" variant="text" :disabled="!!requestInView || !!pending" @click="browse(directory.id, directory.next)">加载更多目录</VBtn>
         </template>
+        <VBtn v-if="failedBrowse && !pending" type="button" variant="text" :disabled="!!requestInView" @click="run(failedBrowse)">重试读取目录</VBtn>
       </template>
     </div>
     <template #actions>
       <VBtn type="button" variant="text" @click="emit('close')">{{ requestInView || pending ? '关闭' : '取消' }}</VBtn>
-      <VBtn v-if="control.transportReady() && (ownPending || task.action !== 'add_workspace' || directory && directory.id !== 'roots')"
+      <VBtn v-if="ownPending || task.action !== 'add_workspace' || directory && directory.id !== 'roots'"
         type="button" variant="flat" :color="task.action === 'remove_workspace' ? 'error' : 'primary'"
         :loading="!!requestInView && requestInView.action !== 'browse'" :disabled="!!requestInView || !!pending && (!ownPending || !!pending.promise)" @click="confirm">
         {{ ownPending && !pending?.promise ? '继续等待结果' : task.action === 'add_workspace' ? '添加此目录' : title }}

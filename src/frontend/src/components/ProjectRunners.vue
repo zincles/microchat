@@ -2,13 +2,11 @@
 import { shallowRef, watch } from "vue";
 import { VBtn } from "vuetify/components";
 import RequestLoading from "./RequestLoading.vue";
-import { useRunnerControl } from "../composables/useRunnerControl.ts";
 import { sharedApi } from "../utils/prefs.ts";
 import type { RunnerConversationTarget, RunnerDevice, RunnerProjectAction } from "../api/types.ts";
 
 const props = defineProps<{ revision: number; selected?: RunnerConversationTarget | null }>();
 const emit = defineEmits<{ select: [target: RunnerConversationTarget]; manage: [task: RunnerProjectAction] }>();
-const { transportReady } = useRunnerControl();
 const devices = shallowRef<RunnerDevice[] | null>(null);
 const failed = shallowRef(false);
 const retry = shallowRef(0);
@@ -62,15 +60,12 @@ watch([() => props.revision, retry], async (_current, _previous, onCleanup) => {
         <dt>架构</dt><dd>{{ device.arch }}</dd>
       </dl>
       <div class="runner-catalog">
-        <p v-if="!transportReady() || !device.remote_control" class="catalog-note">
-          此设备仅供查看。要使用远程控制，请确认 Runner 已启用该功能，并使用与 API 同源的本机回环地址，或登录可信的 HTTPS 反向代理。
-        </p>
         <p v-if="device.agents == null" class="catalog-note">暂无可显示的 Agent 列表</p>
         <p v-else-if="device.agents.length === 0" class="catalog-note">设备未发现受支持的 Agent</p>
         <template v-else>
           <details v-for="agent in device.agents" :key="agent.id" class="runner-agent">
             <summary>{{ agent.name }}</summary>
-            <VBtn v-if="transportReady() && device.remote_control && device.workspace_management && ['omp', 'codex'].includes(agent.id) && agent.status !== 'unavailable'"
+            <VBtn v-if="device.workspace_management && ['omp', 'codex'].includes(agent.id) && agent.status !== 'unavailable'"
               type="button" variant="text" size="small" @click="emit('manage', {
                 action: 'add_workspace', runner_id: device.id, runnerName: device.name, agent_id: agent.id, agentName: agent.name,
               })">添加工作区</VBtn>
@@ -81,7 +76,7 @@ watch([() => props.revision, retry], async (_current, _previous, onCleanup) => {
               <template v-else>
                 <details v-for="workspace in agent.workspaces" :key="workspace.id" class="runner-workspace">
                   <summary>{{ workspace.name }}</summary>
-                  <div v-if="transportReady() && device.remote_control && ['omp', 'codex'].includes(agent.id)" class="workspace-actions">
+                  <div v-if="['omp', 'codex'].includes(agent.id)" class="workspace-actions">
                     <VBtn type="button" variant="text" size="small" @click="emit('manage', {
                       action: 'create', runner_id: device.id, runnerName: device.name, agent_id: agent.id, agentName: agent.name,
                       workspace_id: workspace.id, workspaceName: workspace.name,
@@ -95,7 +90,7 @@ watch([() => props.revision, retry], async (_current, _previous, onCleanup) => {
                   <p v-else-if="workspace.sessions.length === 0" class="catalog-note">暂无已保存的会话</p>
                   <ul v-else class="runner-sessions" aria-label="已保存的会话">
                     <li v-for="session in workspace.sessions" :key="session.id">
-                      <button v-if="transportReady() && device.remote_control" type="button" class="runner-session"
+                      <button type="button" class="runner-session"
                         :aria-current="isSelected(device.id, agent.id, workspace.id, session.id) ? 'true' : undefined"
                         @click="emit('select', {
                           runner_id: device.id, agent_id: agent.id, workspace_id: workspace.id, session_id: session.id,
@@ -107,12 +102,6 @@ watch([() => props.revision, retry], async (_current, _previous, onCleanup) => {
                           更新于 {{ sessionTime(session.updated_at) }}
                         </time>
                       </button>
-                      <div v-else class="runner-session">
-                        {{ session.title?.trim() || '未命名会话' }}
-                        <time v-if="session.updated_at" :datetime="session.updated_at" class="session-time">
-                          更新于 {{ sessionTime(session.updated_at) }}
-                        </time>
-                      </div>
                     </li>
                   </ul>
                 </details>
@@ -172,7 +161,7 @@ watch([() => props.revision, retry], async (_current, _previous, onCleanup) => {
   border-radius: var(--md-shape-sm);
   overflow-wrap: anywhere;
 }
-button.runner-session:hover, .runner-session[aria-current="true"] { background: var(--hover); }
+.runner-session:hover, .runner-session[aria-current="true"] { background: var(--hover); }
 .runner-session:focus-visible { outline: 2px solid var(--md-primary); outline-offset: -2px; }
 .catalog-note, .session-time { color: var(--md-on-surface-variant); }
 .session-time { display: block; }

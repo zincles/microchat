@@ -16,14 +16,21 @@ function pollDelay(signal: AbortSignal): Promise<void> {
   });
 }
 
-const transportError = "Runner 控制要求 API 与网页同源，并使用本机回环地址或通过可信的 HTTPS 反向代理登录。";
+function requireSameOrigin(base: string): void {
+  try {
+    if (new URL(base, location.href).origin === location.origin) return;
+  } catch {
+    // A malformed API address cannot be same-origin.
+  }
+  throw new Error("Runner 操作要求 API 与网页同源（协议、主机和端口一致）。");
+}
 
 function requestError(status?: number): string {
-  if (status === 401 || status === 403) return "当前无法控制此设备。请确认 Runner 已启用远程控制，并通过本机回环地址访问，或登录可信的 HTTPS 反向代理。";
+  if (status === 401 || status === 403) return "当前访问被拒绝，无法操作 Runner。";
   if (status === 409) return "设备正忙，或该请求已结束。请稍后重试。";
   if (status === 404) return "设备、会话或请求已不可用。请确认 Runner 在线，并刷新项目列表。";
   if (status === 413 || status === 422) return "请求内容不受支持或过长，请检查输入或重新读取会话。";
-  return "无法访问 Runner。请检查连接；如通过可信的 HTTPS 反向代理访问，请确认已登录。";
+  return "无法访问 Runner。请检查与服务器的连接。";
 }
 
 type PendingJob = {
@@ -37,7 +44,6 @@ type PendingJob = {
 type OnRunnerJobDone = (runnerId: string, request: RunnerConversationRequest, result: RunnerConversationView) => void;
 
 export interface RunnerControl {
-  transportReady(): boolean;
   pending(runnerId: string): Readonly<PendingJob> | undefined;
   run(runnerId: string, request: RunnerConversationRequest, onAccepted?: () => void): Promise<RunnerConversationView>;
   answer(runnerId: string, request: RunnerApproval, optionId: string): Promise<void>;
@@ -51,7 +57,6 @@ function createRunnerControl(onDone: OnRunnerJobDone): RunnerControl {
   const jobs = shallowReactive(new Map<string, PendingJob>());
   const deviceKey = (base: string, id: string) => JSON.stringify([base, id]);
   const keyFor = (id: string) => deviceKey(sharedApi().base, id);
-  const transportReady = () => window.isSecureContext && sharedApi().base.startsWith(`${location.origin}/`);
 
   function pending(runnerId: string): PendingJob | undefined {
     return jobs.get(keyFor(runnerId));
@@ -59,8 +64,8 @@ function createRunnerControl(onDone: OnRunnerJobDone): RunnerControl {
 
   async function run(runnerId: string, request: RunnerConversationRequest, onAccepted?: () => void): Promise<RunnerConversationView> {
     const api = sharedApi();
+    requireSameOrigin(api.base);
     const device = deviceKey(api.base, runnerId);
-    if (!transportReady()) throw new Error(transportError);
     let job = jobs.get(device);
     if (job) {
       if (job.request !== request && JSON.stringify(job.request) !== JSON.stringify(request)) {
@@ -109,7 +114,7 @@ function createRunnerControl(onDone: OnRunnerJobDone): RunnerControl {
 
   async function answer(runnerId: string, request: RunnerApproval, optionId: string): Promise<void> {
     const api = sharedApi();
-    if (!transportReady()) throw new Error(transportError);
+    requireSameOrigin(api.base);
     const job = pending(runnerId);
     if (!job?.id || job.approval?.id !== request.id
       || !request.options.some((option) => option.id === optionId)) return;
@@ -122,7 +127,7 @@ function createRunnerControl(onDone: OnRunnerJobDone): RunnerControl {
     }
   }
 
-  return { transportReady, pending, run, answer };
+  return { pending, run, answer };
 }
 
 const runnerControlKey: InjectionKey<RunnerControl> = Symbol("runner-control");

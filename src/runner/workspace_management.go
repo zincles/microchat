@@ -73,11 +73,11 @@ type runnerWorkspaces struct {
 	state     workspaceState
 }
 
-func openRunnerWorkspaces(server, file string, roots []string, authorized bool) (_ *runnerWorkspaces, err error) {
-	w := &runnerWorkspaces{enabled: authorized && runtime.GOOS == "linux", namespace: uuid.New()}
+func openRunnerWorkspaces(server, file string, roots []string) (_ *runnerWorkspaces, err error) {
+	w := &runnerWorkspaces{enabled: runtime.GOOS == "linux", namespace: uuid.New()}
 	if !w.enabled {
 		if file != "" || len(roots) != 0 {
-			return nil, errors.New("目录浏览和工作区管理仅支持已授权的 Linux Runner")
+			return nil, errors.New("目录浏览和工作区管理仅支持 Linux Runner")
 		}
 		return w, nil
 	}
@@ -86,6 +86,13 @@ func openRunnerWorkspaces(server, file string, roots []string, authorized bool) 
 			w.close()
 		}
 	}()
+	if len(roots) == 0 {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return nil, fmt.Errorf("确定默认工作区浏览根：%w", err)
+		}
+		roots = []string{home}
+	}
 	if len(roots) > 10 {
 		return nil, errors.New("最多配置 10 个目录浏览根")
 	}
@@ -243,8 +250,8 @@ func (w *runnerWorkspaces) openDirectory(loc directoryLocation) (*os.File, strin
 }
 
 func (w *runnerWorkspaces) browse(ctx context.Context, directory, before string) (*remoteDirectory, error) {
-	if !w.enabled || len(w.roots) == 0 {
-		return nil, errors.New("请在 Linux 工作机启动 Runner 时用 -browse-root 指定允许浏览的目录")
+	if !w.enabled {
+		return nil, errors.New("目录浏览仅支持 Linux Runner")
 	}
 	if directory == "" || directory == directoryRoots {
 		if before != "" {
@@ -321,8 +328,11 @@ func (w *runnerWorkspaces) browse(ctx context.Context, directory, before string)
 }
 
 func (w *runnerWorkspaces) change(catalog *localCatalog, req remoteRequest) error {
-	if !w.enabled || catalog == nil || (req.AgentID != "omp" && req.AgentID != "codex") {
-		return errors.New("工作机未开启工作区管理")
+	if !w.enabled {
+		return errors.New("工作区管理仅支持 Linux Runner")
+	}
+	if catalog == nil || (req.AgentID != "omp" && req.AgentID != "codex") {
+		return errors.New("工作区或本机 Agent 已不可用")
 	}
 	var path string
 	add := req.Action == "add_workspace"

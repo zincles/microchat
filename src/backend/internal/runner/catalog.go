@@ -5,15 +5,11 @@ import (
 	"time"
 )
 
-const (
-	CatalogKeyHeader = "X-MicroChat-Runner-Key"
-	CatalogLimit     = 4 << 20
-)
+const CatalogLimit = 4 << 20
 
 type Catalog struct {
 	Agents              []Agent `json:"agents"`
 	WorkspaceManagement bool    `json:"workspace_management,omitempty"`
-	RemoteControl       bool    `json:"remote_control,omitempty"`
 }
 
 type Agent struct {

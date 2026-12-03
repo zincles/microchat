@@ -3,9 +3,7 @@ package server
 import (
 	"cmp"
 	"context"
-	"crypto/subtle"
 	"net/http"
-	"net/netip"
 	"slices"
 	"sync"
 	"time"
@@ -20,13 +18,16 @@ const runnerLease = 45 * time.Second
 
 type runnerConnection struct {
 	device              runner.Device
-	key                 string
 	agents              []runner.Agent
 	workspaceManagement bool
 	cancel              context.CancelFunc
 	expiresAt           time.Time
 	timer               *time.Timer
-	control             *runnerControl
+	active              *runnerConversationJob
+}
+
+func (entry *runnerConnection) onlineAt(now time.Time) bool {
+	return entry.expiresAt.IsZero() || now.Before(entry.expiresAt)
 }
 
 func (entry *runnerConnection) canManageWorkspaces() bool {
@@ -34,19 +35,21 @@ func (entry *runnerConnection) canManageWorkspaces() bool {
 }
 
 type runnerConnections struct {
-	mu             sync.Mutex
-	byID           map[string]*runnerConnection
-	conversation   map[string]*runnerConversationJob
-	trustedProxies []netip.Prefix
+	mu           sync.Mutex
+	byID         map[string]*runnerConnection
+	conversation map[string]*runnerConversationJob
 }
 
-func (entry *runnerConnection) owns(key string) bool {
-	return subtle.ConstantTimeCompare([]byte(entry.key), []byte(key)) == 1
+func runnerSameOrigin(w http.ResponseWriter, r *http.Request) bool {
+	if localRequest(r) {
+		return true
+	}
+	writeError(w, http.StatusForbidden, "unauthorized", "Runner 操作需要同源请求")
+	return false
 }
 
 func (s *Server) connectRunner(w http.ResponseWriter, r *http.Request) {
-	key, ok := runnerKey(w, r)
-	if !ok {
+	if !runnerSameOrigin(w, r) {
 		return
 	}
 	conn, err := websocket.Accept(w, r, nil)
@@ -65,25 +68,19 @@ func (s *Server) connectRunner(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	entry := &runnerConnection{device: device, key: key, cancel: cancel}
+	entry := &runnerConnection{device: device, cancel: cancel}
 	s.runners.mu.Lock()
 	if s.runners.byID == nil {
 		s.runners.byID = make(map[string]*runnerConnection)
 	}
 	previous := s.runners.byID[device.ID]
 	if previous != nil {
-		if !previous.owns(key) {
-			s.runners.mu.Unlock()
-			_ = conn.Close(websocket.StatusPolicyViolation, "runner registration key mismatch")
-			return
+		s.clearRunnerJobsLocked(previous)
+		if previous.timer != nil {
+			previous.timer.Stop()
 		}
-		entry.agents = previous.agents
-		s.clearRunnerControlLocked(previous)
 	}
 	s.runners.byID[device.ID] = entry
-	if previous != nil && previous.timer != nil {
-		previous.timer.Stop()
-	}
 	s.runners.mu.Unlock()
 	if previous != nil && previous.cancel != nil {
 		previous.cancel()
@@ -104,7 +101,7 @@ func (s *Server) disconnectRunner(entry *runnerConnection) {
 	// 重连替换旧连接后，旧连接的收尾不能把新连接摘掉。
 	removed := s.runners.byID[id] == entry
 	if removed {
-		s.clearRunnerControlLocked(entry)
+		s.clearRunnerJobsLocked(entry)
 		delete(s.runners.byID, id)
 	}
 	s.runners.mu.Unlock()
@@ -114,12 +111,7 @@ func (s *Server) disconnectRunner(entry *runnerConnection) {
 }
 
 func (s *Server) runnerHeartbeat(w http.ResponseWriter, r *http.Request) {
-	if !localRequest(r) {
-		writeError(w, http.StatusForbidden, "unauthorized", "Runner 心跳须为同源请求")
-		return
-	}
-	key, ok := runnerKey(w, r)
-	if !ok {
+	if !runnerSameOrigin(w, r) {
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, runner.MessageLimit)
@@ -138,25 +130,18 @@ func (s *Server) runnerHeartbeat(w http.ResponseWriter, r *http.Request) {
 	}
 	entry := s.runners.byID[device.ID]
 	now := time.Now()
-	if entry != nil && !entry.owns(key) {
-		s.runners.mu.Unlock()
-		writeError(w, http.StatusForbidden, "unauthorized", "Runner 登记密钥不匹配")
-		return
-	}
 	var cancel context.CancelFunc
-	changed := entry == nil || entry.device != device
+	changed := entry != nil && entry.device != device
 	if entry == nil || entry.cancel != nil || !entry.onlineAt(now) {
-		next := &runnerConnection{key: key}
+		changed = true
 		if entry != nil {
 			cancel = entry.cancel
-			changed = changed || entry.workspaceManagement || entry.control != nil
-			next.agents = entry.agents
-			s.clearRunnerControlLocked(entry)
+			s.clearRunnerJobsLocked(entry)
 			if entry.timer != nil {
 				entry.timer.Stop()
 			}
 		}
-		entry = next
+		entry = &runnerConnection{}
 		s.runners.byID[device.ID] = entry
 		entry.timer = time.AfterFunc(runnerLease, func() { s.expireRunner(device.ID, entry) })
 	}
@@ -187,28 +172,22 @@ func (s *Server) expireRunner(id string, entry *runnerConnection) {
 		s.runners.mu.Unlock()
 		return
 	}
-	s.clearRunnerControlLocked(entry)
+	s.clearRunnerJobsLocked(entry)
 	delete(s.runners.byID, id)
 	s.runners.mu.Unlock()
 	s.live.PublishRunnersChanged()
 }
 
 func (s *Server) releaseRunner(w http.ResponseWriter, r *http.Request) {
-	if !localRequest(r) {
-		writeError(w, http.StatusForbidden, "unauthorized", "Runner 下线须为同源请求")
+	if !runnerSameOrigin(w, r) {
 		return
 	}
 	id := r.PathValue("runner_id")
 	s.runners.mu.Lock()
 	entry := s.runners.byID[id]
-	if entry != nil && !entry.owns(r.Header.Get(runner.CatalogKeyHeader)) {
-		s.runners.mu.Unlock()
-		writeError(w, http.StatusForbidden, "unauthorized", "Runner 登记密钥不匹配")
-		return
-	}
 	removed := entry != nil && entry.timer != nil
 	if removed {
-		s.clearRunnerControlLocked(entry)
+		s.clearRunnerJobsLocked(entry)
 		entry.timer.Stop()
 		delete(s.runners.byID, id)
 	}
@@ -223,21 +202,20 @@ type runnerView struct {
 	runner.Device
 	Agents              []runner.Agent `json:"agents"`
 	WorkspaceManagement bool           `json:"workspace_management,omitempty"`
-	RemoteControl       bool           `json:"remote_control,omitempty"`
 }
 
 func (s *Server) listRunners(w http.ResponseWriter, r *http.Request) {
-	browserAccess := s.browserRunnerAccess(r)
+	if !runnerSameOrigin(w, r) {
+		return
+	}
 	s.runners.mu.Lock()
 	now := time.Now()
 	devices := make([]runnerView, 0, len(s.runners.byID))
 	for _, entry := range s.runners.byID {
-		available := browserAccess && entry.control != nil && entry.onlineAt(now)
 		devices = append(devices, runnerView{
 			Device:              entry.device,
 			Agents:              entry.agents,
-			WorkspaceManagement: available && entry.canManageWorkspaces(),
-			RemoteControl:       available,
+			WorkspaceManagement: entry.onlineAt(now) && entry.canManageWorkspaces(),
 		})
 	}
 	s.runners.mu.Unlock()

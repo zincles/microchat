@@ -10,6 +10,31 @@ import (
 	"testing"
 )
 
+func TestRemoteDirectoryDefaultsToHome(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("仅 Linux 支持目录浏览")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	if err := os.Mkdir(filepath.Join(home, "projects"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	w, err := openRunnerWorkspaces("http://server.test", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(w.close)
+	roots, err := w.browse(t.Context(), "", "")
+	if err != nil || len(roots.Entries) != 1 {
+		t.Fatalf("读取默认浏览根：%+v, %v", roots, err)
+	}
+	page, err := w.browse(t.Context(), roots.Entries[0].ID, "")
+	if err != nil || len(page.Entries) != 1 || page.Entries[0].Name != "projects" {
+		t.Fatalf("无启动选项时未列出主目录：%+v, %v", page, err)
+	}
+}
+
 func TestRemoteDirectoryPagesAndConfinement(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("仅 Linux 支持目录浏览")
@@ -29,7 +54,7 @@ func TestRemoteDirectoryPagesAndConfinement(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(root, "outside")); err != nil {
 		t.Fatal(err)
 	}
-	w, err := openRunnerWorkspaces("https://server.test", filepath.Join(t.TempDir(), "state.json"), []string{root}, true)
+	w, err := openRunnerWorkspaces("http://server.test", filepath.Join(t.TempDir(), "state.json"), []string{root})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +119,7 @@ func TestRemoteWorkspacesPersistWithoutDeletingLocalData(t *testing.T) {
 	}
 	config := filepath.Join(t.TempDir(), "state.json")
 	open := func() *runnerWorkspaces {
-		w, err := openRunnerWorkspaces("https://server.test", config, []string{root}, true)
+		w, err := openRunnerWorkspaces("https://server.test", config, []string{root})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -102,7 +127,7 @@ func TestRemoteWorkspacesPersistWithoutDeletingLocalData(t *testing.T) {
 	}
 	w := open()
 	defer func() { w.close() }()
-	if duplicate, err := openRunnerWorkspaces("https://server.test", config, nil, true); err == nil {
+	if duplicate, err := openRunnerWorkspaces("https://server.test", config, []string{root}); err == nil {
 		duplicate.close()
 		t.Fatal("第二个进程也获准写同一配置")
 	}

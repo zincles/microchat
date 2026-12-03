@@ -1,8 +1,9 @@
 package server
 
 import (
+	"encoding/json"
+	"io"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 	"unicode"
@@ -46,16 +47,16 @@ type runnerConversationStatus struct {
 }
 
 type runnerConversationJob struct {
-	id        string
-	owner     *runnerControl
-	request   runnerConversationRequest
-	status    runnerConversationStatus
-	claimed   bool
-	expiresAt time.Time
-	timer     *time.Timer
-	approval  *runnerConversationApproval
-	decision  string
-	seen      map[string]struct{}
+	id         string
+	connection *runnerConnection
+	request    runnerConversationRequest
+	status     runnerConversationStatus
+	claimed    bool
+	expiresAt  time.Time
+	timer      *time.Timer
+	approval   *runnerConversationApproval
+	decision   string
+	seen       map[string]struct{}
 }
 
 type runnerConversationReply struct {
@@ -74,7 +75,6 @@ func unknownRunnerJob() runnerConversationReply {
 }
 
 func (s *Server) registerRunnerConversationRoutes() {
-	s.runners.trustedProxies = runnerTrustedProxies(os.Getenv("MICROCHAT_RUNNER_TRUSTED_PROXIES"))
 	s.mux.HandleFunc("POST "+runnerConversationBase, s.queueRunnerConversation)
 	s.mux.HandleFunc("GET "+runnerConversationBase+"/{job_id}", s.getRunnerConversation)
 	s.mux.HandleFunc("POST "+runnerConversationBase+"/{job_id}/approval", s.decideRunnerApproval)
@@ -87,14 +87,37 @@ func (s *Server) registerRunnerConversationRoutes() {
 func (s *Server) removeRunnerJobLocked(job *runnerConversationJob) {
 	job.timer.Stop()
 	delete(s.runners.conversation, job.id)
-	if job.owner.active == job {
-		job.owner.active = nil
+	if job.connection.active == job {
+		job.connection.active = nil
+	}
+}
+
+// 登记换代或下线时，旧任务不能再被领取、批准或读取。
+func (s *Server) clearRunnerJobsLocked(entry *runnerConnection) {
+	for _, job := range s.runners.conversation {
+		if job.connection == entry {
+			s.removeRunnerJobLocked(job)
+		}
+	}
+}
+
+func (s *Server) pruneRunnerJobsLocked(entry *runnerConnection) {
+	for _, job := range s.runners.conversation {
+		if job.connection != entry || job.request.sharedBy(entry) {
+			continue
+		}
+		// 取消共享的快照可能先于回执到达。只保留已领取的移除任务及其无正文的成功回执。
+		if job.request.Action == "remove_workspace" && job.claimed && job.status.State != "failed" &&
+			entry.canManageWorkspaces() && job.request.canManageAgent(entry.agents) {
+			continue
+		}
+		s.removeRunnerJobLocked(job)
 	}
 }
 
 func (s *Server) runnerJobLocked(entry *runnerConnection, id string) *runnerConversationJob {
 	job := s.runners.conversation[id]
-	if job == nil || job.owner != entry.control {
+	if job == nil || job.connection != entry {
 		return nil
 	}
 	if !time.Now().Before(job.expiresAt) {
@@ -123,7 +146,7 @@ func (s *Server) reserveRunnerJobLocked() bool {
 			s.removeRunnerJobLocked(job)
 			return true
 		}
-		if job.owner.active != job && (oldest == nil || job.expiresAt.Before(oldest.expiresAt)) {
+		if job.connection.active != job && (oldest == nil || job.expiresAt.Before(oldest.expiresAt)) {
 			oldest = job
 		}
 	}
@@ -134,16 +157,60 @@ func (s *Server) reserveRunnerJobLocked() bool {
 	return true
 }
 
+// 在锁外读有界请求体，提交前确认仍是同一次在线登记；响应也在解锁后写出。
+func (s *Server) handleRunnerConversation(w http.ResponseWriter, r *http.Request, into any, limit int64,
+	apply func(*runnerConnection) runnerConversationReply) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !runnerSameOrigin(w, r) {
+		return
+	}
+
+	id := r.PathValue("runner_id")
+	s.runners.mu.Lock()
+	entry := s.runners.byID[id]
+	if entry == nil || !entry.onlineAt(time.Now()) {
+		s.runners.mu.Unlock()
+		writeError(w, http.StatusNotFound, "not_found", "Runner 不在线")
+		return
+	}
+	if into != nil {
+		s.runners.mu.Unlock()
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
+		dec.DisallowUnknownFields()
+		var trailing json.RawMessage
+		if err := dec.Decode(into); err != nil || dec.Decode(&trailing) != io.EOF {
+			writeError(w, http.StatusBadRequest, "invalid", "无效的 Runner 远程控制请求")
+			return
+		}
+		s.runners.mu.Lock()
+		if s.runners.byID[id] != entry || !entry.onlineAt(time.Now()) {
+			s.runners.mu.Unlock()
+			writeError(w, http.StatusNotFound, "not_found", "Runner 登记已变更")
+			return
+		}
+	}
+	reply := apply(entry)
+	s.runners.mu.Unlock()
+	switch {
+	case reply.code != "":
+		writeError(w, reply.status, reply.code, reply.message)
+	case reply.status == http.StatusNoContent:
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		writeJSON(w, reply.status, reply.body)
+	}
+}
+
 func (s *Server) queueRunnerConversation(w http.ResponseWriter, r *http.Request) {
 	var req runnerConversationRequest
-	s.handleRunnerConversation(w, r, false, &req, 6*runnerConversationPromptMax+4096, func(entry *runnerConnection) runnerConversationReply {
+	s.handleRunnerConversation(w, r, &req, 6*runnerConversationPromptMax+4096, func(entry *runnerConnection) runnerConversationReply {
 		if !req.valid() {
 			return conversationError(http.StatusUnprocessableEntity, "invalid", "无效的 Runner 操作参数")
 		}
 		if !req.sharedBy(entry) {
 			return conversationError(http.StatusNotFound, "not_found", "该 Runner 操作未共享或已不可用")
 		}
-		if active := entry.control.active; active != nil && s.runnerJobLocked(entry, active.id) != nil {
+		if active := entry.active; active != nil && s.runnerJobLocked(entry, active.id) != nil {
 			return conversationError(http.StatusConflict, "conflict", "该 Runner 已有待处理的会话任务")
 		}
 		if !s.reserveRunnerJobLocked() {
@@ -153,14 +220,14 @@ func (s *Server) queueRunnerConversation(w http.ResponseWriter, r *http.Request)
 			s.runners.conversation = make(map[string]*runnerConversationJob)
 		}
 		job := &runnerConversationJob{
-			id:        uuid.NewString(),
-			owner:     entry.control,
-			request:   req,
-			status:    runnerConversationStatus{State: "pending"},
-			expiresAt: time.Now().Add(runnerConversationQueueTTL),
+			id:         uuid.NewString(),
+			connection: entry,
+			request:    req,
+			status:     runnerConversationStatus{State: "pending"},
+			expiresAt:  time.Now().Add(runnerConversationQueueTTL),
 		}
 		s.runners.conversation[job.id] = job
-		entry.control.active = job
+		entry.active = job
 		job.timer = time.AfterFunc(runnerConversationQueueTTL, func() { s.expireRunnerJob(job) })
 		return runnerConversationReply{status: http.StatusAccepted, body: struct {
 			ID string `json:"id"`
@@ -169,7 +236,7 @@ func (s *Server) queueRunnerConversation(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) getRunnerConversation(w http.ResponseWriter, r *http.Request) {
-	s.handleRunnerConversation(w, r, false, nil, 0, func(entry *runnerConnection) runnerConversationReply {
+	s.handleRunnerConversation(w, r, nil, 0, func(entry *runnerConnection) runnerConversationReply {
 		job := s.runnerJobLocked(entry, r.PathValue("job_id"))
 		if job == nil {
 			return unknownRunnerJob()
@@ -187,8 +254,11 @@ func runnerConsumptiveGET(w http.ResponseWriter, r *http.Request) bool {
 	if r.Method == http.MethodGet {
 		return true
 	}
-	w.Header().Set("Allow", http.MethodGet)
 	w.Header().Set("Cache-Control", "no-store")
+	if !runnerSameOrigin(w, r) {
+		return false
+	}
+	w.Header().Set("Allow", http.MethodGet)
 	writeError(w, http.StatusMethodNotAllowed, "invalid", "该接口仅支持 GET")
 	return false
 }
@@ -197,8 +267,8 @@ func (s *Server) claimRunnerConversation(w http.ResponseWriter, r *http.Request)
 	if !runnerConsumptiveGET(w, r) {
 		return
 	}
-	s.handleRunnerConversation(w, r, true, nil, 0, func(entry *runnerConnection) runnerConversationReply {
-		job := entry.control.active
+	s.handleRunnerConversation(w, r, nil, 0, func(entry *runnerConnection) runnerConversationReply {
+		job := entry.active
 		if job == nil || s.runnerJobLocked(entry, job.id) == nil || job.claimed {
 			return runnerConversationReply{status: http.StatusNoContent}
 		}
@@ -217,12 +287,12 @@ func (s *Server) completeRunnerConversation(w http.ResponseWriter, r *http.Reque
 		Result *runnerConversationResult `json:"result"`
 		Error  string                    `json:"error"`
 	}
-	s.handleRunnerConversation(w, r, true, &req, runnerConversationResultMax, func(entry *runnerConnection) runnerConversationReply {
+	s.handleRunnerConversation(w, r, &req, runnerConversationResultMax, func(entry *runnerConnection) runnerConversationReply {
 		job := s.runnerJobLocked(entry, r.PathValue("job_id"))
 		if job == nil {
 			return unknownRunnerJob()
 		}
-		if job != entry.control.active || !job.claimed || (req.Result != nil && job.approval != nil) {
+		if job != entry.active || !job.claimed || (req.Result != nil && job.approval != nil) {
 			return conversationError(http.StatusConflict, "conflict", "当前任务不能提交结果")
 		}
 		if (req.Result == nil) == (req.Error == "") || len(req.Error) > 4096 ||
@@ -243,7 +313,7 @@ func (s *Server) completeRunnerConversation(w http.ResponseWriter, r *http.Reque
 		job.request.Prompt, job.request.Model, job.request.Thinking = "", "", ""
 		job.request.Title, job.request.Before, job.request.Directory = "", "", ""
 		job.approval, job.decision, job.seen = nil, "", nil
-		entry.control.active = nil
+		entry.active = nil
 		job.expiresAt = time.Now().Add(runnerConversationResultTTL)
 		job.timer.Reset(runnerConversationResultTTL)
 		return runnerConversationReply{status: http.StatusNoContent}
@@ -273,12 +343,12 @@ func (a runnerConversationApproval) valid() bool {
 
 func (s *Server) putRunnerApproval(w http.ResponseWriter, r *http.Request) {
 	var req runnerConversationApproval
-	s.handleRunnerConversation(w, r, true, &req, 64<<10, func(entry *runnerConnection) runnerConversationReply {
+	s.handleRunnerConversation(w, r, &req, 64<<10, func(entry *runnerConnection) runnerConversationReply {
 		job := s.runnerJobLocked(entry, r.PathValue("job_id"))
 		if job == nil {
 			return unknownRunnerJob()
 		}
-		if job != entry.control.active || !job.claimed || !job.request.sendsPrompt() || job.approval != nil {
+		if job != entry.active || !job.claimed || !job.request.sendsPrompt() || job.approval != nil {
 			return conversationError(http.StatusConflict, "conflict", "当前任务不能发起审批")
 		}
 		if !req.valid() {
@@ -298,7 +368,7 @@ func (s *Server) putRunnerApproval(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) decideRunnerApproval(w http.ResponseWriter, r *http.Request) {
 	var req runnerApprovalDecision
-	s.handleRunnerConversation(w, r, false, &req, 4096, func(entry *runnerConnection) runnerConversationReply {
+	s.handleRunnerConversation(w, r, &req, 4096, func(entry *runnerConnection) runnerConversationReply {
 		job := s.runnerJobLocked(entry, r.PathValue("job_id"))
 		if job == nil {
 			return unknownRunnerJob()
@@ -320,9 +390,9 @@ func (s *Server) takeRunnerApproval(w http.ResponseWriter, r *http.Request) {
 	if !runnerConsumptiveGET(w, r) {
 		return
 	}
-	s.handleRunnerConversation(w, r, true, nil, 0, func(entry *runnerConnection) runnerConversationReply {
+	s.handleRunnerConversation(w, r, nil, 0, func(entry *runnerConnection) runnerConversationReply {
 		job := s.runnerJobLocked(entry, r.PathValue("job_id"))
-		if job == nil || job != entry.control.active || !job.request.sendsPrompt() {
+		if job == nil || job != entry.active || !job.request.sendsPrompt() {
 			return unknownRunnerJob()
 		}
 		if job.decision == "" {

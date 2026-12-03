@@ -9,7 +9,7 @@ import RunnerTranscript from "./RunnerTranscript.vue";
 const { target, initial, active } = defineProps<{ target: RunnerConversationTarget | null; initial?: RunnerConversationView; active: boolean }>();
 defineSlots<{ "sidebar-toggle"?: () => unknown }>();
 // 按目标 ID 挂载；请求在 App 内独立于会话视图继续，切换不会重复提交。
-const { transportReady, view, history, deviceJob, sessionJob, approval, approvalError,
+const { view, history, deviceJob, sessionJob, approval, approvalError,
   loading, answering, error, canOperate, address, submit, load, answer, send } = useRunnerConversation(target, initial);
 const draft = shallowRef("");
 const renaming = shallowRef(false);
@@ -84,47 +84,44 @@ async function rename(): Promise<void> {
         <h1 class="runner-title">{{ title }}</h1>
         <p v-if="target" class="runner-meta">{{ target.runnerName }} · {{ target.agentName }} · {{ target.workspaceName }}</p>
       </div>
-      <VBtn v-if="view && transportReady()" class="runner-rename" type="button" size="small" variant="text" :disabled="!canWrite" @click="openRename">重命名</VBtn>
+      <VBtn v-if="view" class="runner-rename" type="button" size="small" variant="text" :disabled="!canWrite" @click="openRename">重命名</VBtn>
     </header>
     <RunnerTranscript :messages="history.messages" :agent-name="target?.agentName" :loaded="!!view"
-      :before="transportReady() ? history.before : undefined" :disabled="!canOperate" :loading="loading?.action === 'history'" @older="loadOlder" />
+      :before="history.before" :disabled="!canOperate" :loading="loading?.action === 'history'" @older="loadOlder" />
     <footer v-if="target" class="runner-footer runner-column">
       <p v-if="error && !renaming" class="runner-error" role="alert">{{ error }}</p>
-      <p v-if="!transportReady()" class="runner-error" role="status">Runner 控制要求 API 与网页同源，并使用本机回环地址或通过可信的 HTTPS 反向代理登录。</p>
-      <template v-else>
-        <div v-if="approval" :key="approval.id" class="runner-approval" role="group" aria-labelledby="runner-approval-title">
-          <h2 id="runner-approval-title" class="runner-role" aria-live="polite">Agent 请求确认：{{ approval.title }}</h2>
-          <p v-if="approval.detail" class="runner-approval-detail" tabindex="0">{{ approval.detail }}</p>
-          <p v-if="approvalError" class="runner-error" role="alert">{{ approvalError }}</p>
-          <div class="runner-actions">
-            <VBtn v-for="option in approval.options" :key="option.id" type="button" variant="outlined"
-              class="runner-option" :disabled="answering" @click="answer(approval, option.id)">{{ option.label }}</VBtn>
-          </div>
+      <div v-if="approval" :key="approval.id" class="runner-approval" role="group" aria-labelledby="runner-approval-title">
+        <h2 id="runner-approval-title" class="runner-role" aria-live="polite">Agent 请求确认：{{ approval.title }}</h2>
+        <p v-if="approval.detail" class="runner-approval-detail" tabindex="0">{{ approval.detail }}</p>
+        <p v-if="approvalError" class="runner-error" role="alert">{{ approvalError }}</p>
+        <div class="runner-actions">
+          <VBtn v-for="option in approval.options" :key="option.id" type="button" variant="outlined"
+            class="runner-option" :disabled="answering" @click="answer(approval, option.id)">{{ option.label }}</VBtn>
         </div>
-        <p v-else-if="status" class="runner-meta" role="status">{{ status }}</p>
-        <div v-if="!loading && !deviceJob?.promise" class="runner-actions">
-          <VBtn v-if="!deviceJob || sessionJob" type="button" size="small" variant="text" @click="load()">
-            {{ sessionJob ? '继续等待结果' : view ? '刷新历史' : '读取会话' }}
-          </VBtn>
+      </div>
+      <p v-else-if="status" class="runner-meta" role="status">{{ status }}</p>
+      <div v-if="!loading && !deviceJob?.promise" class="runner-actions">
+        <VBtn v-if="!deviceJob || sessionJob" type="button" size="small" variant="text" @click="load()">
+          {{ sessionJob ? '继续等待结果' : view ? '刷新历史' : '读取会话' }}
+        </VBtn>
+      </div>
+      <form v-if="view" class="runner-form" @submit.prevent="sendDraft">
+        <div v-if="models.length || thinkingLevels.length" class="runner-settings">
+          <VSelect v-if="models.length" :model-value="model" :items="models" item-title="name" item-value="id"
+            label="本机 Agent 模型" placeholder="沿用会话模型" variant="outlined" density="compact" hide-details
+            :disabled="!canWrite" @update:model-value="changeModel" />
+          <VSelect v-if="thinkingLevels.length" :model-value="thinking" :items="thinkingLevels" item-title="label" item-value="id"
+            label="思考强度" placeholder="沿用模型默认值" variant="outlined" density="compact" hide-details
+            :disabled="!canWrite" @update:model-value="changeThinking" />
         </div>
-        <form v-if="view" class="runner-form" @submit.prevent="sendDraft">
-          <div v-if="models.length || thinkingLevels.length" class="runner-settings">
-            <VSelect v-if="models.length" :model-value="model" :items="models" item-title="name" item-value="id"
-              label="本机 Agent 模型" placeholder="沿用会话模型" variant="outlined" density="compact" hide-details
-              :disabled="!canWrite" @update:model-value="changeModel" />
-            <VSelect v-if="thinkingLevels.length" :model-value="thinking" :items="thinkingLevels" item-title="label" item-value="id"
-              label="思考强度" placeholder="沿用模型默认值" variant="outlined" density="compact" hide-details
-              :disabled="!canWrite" @update:model-value="changeThinking" />
-          </div>
-          <label class="runner-label">
-            消息
-            <textarea v-model="draft" class="runner-field runner-input" rows="2" :disabled="!canWrite" required></textarea>
-          </label>
-          <VBtn type="submit" color="primary" variant="flat" :disabled="!canWrite || !draft.trim()">发送</VBtn>
-        </form>
-      </template>
+        <label class="runner-label">
+          消息
+          <textarea v-model="draft" class="runner-field runner-input" rows="2" :disabled="!canWrite" required></textarea>
+        </label>
+        <VBtn type="submit" color="primary" variant="flat" :disabled="!canWrite || !draft.trim()">发送</VBtn>
+      </form>
     </footer>
-    <ModalShell v-if="renaming && transportReady() && active" title="重命名本机会话" @close="renaming = false">
+    <ModalShell v-if="renaming && active" title="重命名本机会话" @close="renaming = false">
       <form id="runner-rename-form" class="runner-form" @submit.prevent="rename">
         <VTextField v-model="titleDraft" label="会话名称" density="compact" variant="outlined" hide-details :readonly="!!sessionJob" />
         <p v-if="error" class="runner-error" role="alert">{{ error }}</p>

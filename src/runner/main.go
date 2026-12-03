@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
 	"flag"
 	"fmt"
 	"log"
@@ -24,7 +23,6 @@ import (
 func main() {
 	var ompProjects, codexProjects projectList
 	var browseRoots []string
-	remoteControl := flag.Bool("remote-control", false, "允许通过受信任的 MicroChat 网页管理本机 Agent 会话")
 	flag.Func("browse-root", "允许在网页浏览并添加此目录下的 Linux 工作区（可重复）", func(dir string) error {
 		browseRoots = append(browseRoots, dir)
 		return nil
@@ -46,7 +44,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if flag.Arg(0) == "omp-check" {
-		if *remoteControl || len(ompProjects)+len(codexProjects)+len(browseRoots) != 0 || *stateFile != "" {
+		if len(ompProjects)+len(codexProjects)+len(browseRoots) != 0 || *stateFile != "" {
 			log.Fatal("项目共享选项仅适用于连接 MicroChat")
 		}
 		if err := checkOMP(ctx, os.Stdout); err != nil {
@@ -58,13 +56,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	if *remoteControl && !validControlOrigin(serverURL) {
-		log.Fatal("Runner 远程控制需要使用 HTTPS 或本机回环 IP")
-	}
-	if !*remoteControl && (len(browseRoots) != 0 || *stateFile != "") {
-		log.Fatal("工作区管理需要 -remote-control")
-	}
-	workspaces, err := openRunnerWorkspaces(serverURL.String(), *stateFile, browseRoots, *remoteControl)
+	workspaces, err := openRunnerWorkspaces(serverURL.String(), *stateFile, browseRoots)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -81,30 +73,27 @@ func main() {
 		HTTPClient: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		HTTPHeader: make(http.Header),
 	}
-	options.HTTPHeader.Set("X-MicroChat-Runner-Key", rand.Text())
 	if cookie := os.Getenv("MICROCHAT_RUNNER_COOKIE"); cookie != "" {
 		options.HTTPHeader.Set("Cookie", cookie)
 	}
 	registered := make(chan struct{}, 1)
 	refreshCatalog := make(chan catalogRefresh)
 	var local atomic.Pointer[localCatalog]
-	if *remoteControl {
-		remoteDone := make(chan struct{})
-		go func() {
-			defer close(remoteDone)
-			endpoint := serverURL.JoinPath("/api/v1/runners", device.ID, "conversation")
-			runRemote(ctx, options.HTTPClient, options.HTTPHeader, endpoint, &local, workspaces, refreshCatalog)
-		}()
-		defer func() {
-			stop()
-			<-remoteDone
-		}()
-	}
+	remoteDone := make(chan struct{})
+	go func() {
+		defer close(remoteDone)
+		endpoint := serverURL.JoinPath("/api/v1/runners", device.ID, "conversation")
+		runRemote(ctx, options.HTTPClient, options.HTTPHeader, endpoint, &local, workspaces, refreshCatalog)
+	}()
+	defer func() {
+		stop()
+		<-remoteDone
+	}()
 	catalogDone := make(chan struct{})
 	go func() {
 		defer close(catalogDone)
 		endpoint := serverURL.JoinPath("/api/v1/runners", device.ID, "catalog").String()
-		runCatalog(ctx, options.HTTPClient, options.HTTPHeader, endpoint, ompProjects, codexProjects, registered, &local, *remoteControl, workspaces, refreshCatalog)
+		runCatalog(ctx, options.HTTPClient, options.HTTPHeader, endpoint, ompProjects, codexProjects, registered, &local, workspaces, refreshCatalog)
 	}()
 	defer func() {
 		stop()

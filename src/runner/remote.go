@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"os/exec"
@@ -105,13 +104,6 @@ func (c *localCatalog) locate(req remoteRequest) (string, error) {
 		}
 	}
 	return "", errors.New("会话不在本机当前分享的工作区目录中")
-}
-
-func validControlOrigin(server *url.URL) bool {
-	if server.Scheme == "https" {
-		return true
-	}
-	return net.ParseIP(server.Hostname()).IsLoopback()
 }
 
 func runRemote(ctx context.Context, client *http.Client, header http.Header, endpoint *url.URL, catalog *atomic.Pointer[localCatalog], workspaces *runnerWorkspaces, refresh chan<- catalogRefresh) {

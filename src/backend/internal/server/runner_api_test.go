@@ -52,7 +52,7 @@ func TestRunnerConnectionLifecycle(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatal("未收到设备变更事件")
 		}
-		response := authCall(box.server, http.MethodGet, "/api/v1/runners", "", testSysToken)
+		response := authCall(box.server, http.MethodGet, "/api/v1/runners", "", "")
 		var got []runner.Device
 		if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil || response.Code != http.StatusOK || got == nil || !slices.Equal(got, want) {
 			t.Fatalf("在线设备 = %s，状态 %d，预期 %v，解析错误 %v", response.Body.String(), response.Code, want, err)

@@ -9,22 +9,8 @@ import (
 	"microchat/internal/runner"
 )
 
-func runnerKey(w http.ResponseWriter, r *http.Request) (string, bool) {
-	key := r.Header.Get(runner.CatalogKeyHeader)
-	if key != "" && (len(key) < 26 || len(key) > 128) {
-		writeError(w, http.StatusBadRequest, "invalid", "无效的 Runner 登记密钥")
-		return "", false
-	}
-	return key, true
-}
-
 func (s *Server) putRunnerCatalog(w http.ResponseWriter, r *http.Request) {
-	key, ok := runnerKey(w, r)
-	if !ok {
-		return
-	}
-	if key == "" || !localRequest(r) {
-		writeError(w, http.StatusForbidden, "unauthorized", "需要 Runner 登记密钥及同源请求")
+	if !runnerSameOrigin(w, r) {
 		return
 	}
 	id := r.PathValue("runner_id")
@@ -34,10 +20,6 @@ func (s *Server) putRunnerCatalog(w http.ResponseWriter, r *http.Request) {
 	s.runners.mu.Unlock()
 	if !online {
 		writeError(w, http.StatusNotFound, "not_found", "Runner 不在线")
-		return
-	}
-	if !entry.owns(key) {
-		writeError(w, http.StatusForbidden, "unauthorized", "Runner 登记密钥不匹配")
 		return
 	}
 	var snapshot runner.Catalog
@@ -63,11 +45,10 @@ func (s *Server) putRunnerCatalog(w http.ResponseWriter, r *http.Request) {
 	if changed {
 		entry.agents = snapshot.Agents
 		entry.workspaceManagement = snapshot.WorkspaceManagement
+		s.pruneRunnerJobsLocked(entry)
 	}
-	controlChanged := (entry.control != nil) != snapshot.RemoteControl
-	s.updateRunnerControlLocked(entry, snapshot.RemoteControl, changed)
 	s.runners.mu.Unlock()
-	if changed || controlChanged {
+	if changed {
 		s.live.PublishRunnersChanged()
 	}
 	w.WriteHeader(http.StatusNoContent)

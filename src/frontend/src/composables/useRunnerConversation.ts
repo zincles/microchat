@@ -21,7 +21,7 @@ export function useRunnerConversation(target: RunnerConversationTarget | null, i
   const approvalError = shallowRef("");
   const answering = shallowRef(false);
   const loading = shallowRef<RunnerConversationRequest>();
-  const canOperate = computed(() => !!view.value && control.transportReady() && !loading.value && !deviceJob.value);
+  const canOperate = computed(() => !!view.value && !loading.value && !deviceJob.value);
   let active = true;
   let codexConfigured = false;
   onScopeDispose(() => { active = false; });
@@ -86,9 +86,9 @@ export function useRunnerConversation(target: RunnerConversationTarget | null, i
   }
 
   watch(deviceJob, (job) => {
-    if (!job && control.transportReady() && !loading.value && !view.value && !error.value) void load();
+    if (!job && !loading.value && !view.value && !error.value) void load();
   });
-  onMounted(() => { if (control.transportReady() && !initial) void load(); });
-  return { transportReady: control.transportReady, view, history, deviceJob, sessionJob, approval, approvalError,
+  onMounted(() => { if (!initial) void load(); });
+  return { view, history, deviceJob, sessionJob, approval, approvalError,
     loading, answering, error, canOperate, address, submit, load, answer, send };
 }

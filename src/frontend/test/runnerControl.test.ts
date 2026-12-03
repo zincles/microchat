@@ -4,9 +4,9 @@ import { JSDOM } from "jsdom";
 import type { RunnerControl } from "../src/composables/useRunnerControl.ts";
 import type { RunnerConversationRequest, RunnerConversationView } from "../src/api/types.ts";
 
-test("切换 Runner 视图及轮询失败后，已受理的会话创建只提交一次", async (t) => {
-  const { window } = new JSDOM('<div id="app"></div>', { url: "https://runner-control.test/" });
-  Object.defineProperty(window, "isSecureContext", { value: true });
+test("私网 HTTP 同源访问无需凭据；切换视图及轮询失败不重复提交 Runner 请求", async (t) => {
+  const { window } = new JSDOM('<div id="app"></div>', { url: "http://192.168.1.20:8787/" });
+  Object.defineProperty(window, "isSecureContext", { value: false });
   window.localStorage.setItem("mc_api", `${window.location.origin}/api/v1`);
   for (const [name, value] of Object.entries({ window, document: window.document, localStorage: window.localStorage,
     location: window.location, Element: window.Element, SVGElement: window.SVGElement })) {
@@ -21,16 +21,22 @@ test("切换 Runner 视图及轮询失败后，已受理的会话创建只提交
   let polls = 0;
   let accessDenied = false;
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    assert.equal(new URL(url).origin, window.location.origin);
     assert.equal(init.mode, "same-origin");
     assert.equal(init.redirect, "error");
     const headers = new Headers(init.headers);
+    assert.equal(headers.get("Authorization"), null);
     assert.equal(headers.get("X-MicroChat-Runner-Control"), null);
     assert.equal(headers.get("X-MicroChat-Runner-Access"), null);
     if (init.method === "POST") {
       assert.equal(new URL(url).pathname, "/api/v1/runners/device/conversation");
       if (accessDenied) return Response.json({ error: "forbidden" }, { status: 403 });
-      bodies.push(JSON.parse(String(init.body)));
-      return Response.json({ id: "created-job" }, { status: 202 });
+      const body = JSON.parse(String(init.body)) as RunnerConversationRequest;
+      bodies.push(body);
+      return Response.json({ id: "session_id" in body ? "opened-job" : "created-job" }, { status: 202 });
+    }
+    if (new URL(url).pathname === "/api/v1/runners/device/conversation/opened-job") {
+      return Response.json({ state: "done", result: session });
     }
     assert.equal(new URL(url).pathname, "/api/v1/runners/device/conversation/created-job");
     return ++polls === 1 ? firstPoll.promise : Response.json({ state: "done", result: session });
@@ -66,8 +72,12 @@ test("切换 Runner 视图及轮询失败后，已受理的会话创建只提交
   assert.equal(control.pending("device"), undefined);
   assert.deepEqual(Object.keys(window.localStorage), ["mc_api"]);
 
+  const open = { agent_id: "omp", workspace_id: "project", session_id: "new-session" };
+  assert.deepEqual(await control.run("device", open), session);
+  assert.deepEqual(bodies, [request, open]);
+
   accessDenied = true;
-  await assert.rejects(control.run("device", request), /当前无法控制此设备.*可信的 HTTPS 反向代理/);
+  await assert.rejects(control.run("device", request), /当前访问被拒绝/);
   assert.equal(control.pending("device"), undefined);
   window.localStorage.setItem("mc_api", "https://different-origin.test/api/v1");
   await assert.rejects(control.run("device", request), /API 与网页同源/);

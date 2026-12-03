@@ -132,7 +132,7 @@ func (r catalogRefresh) reflected(agents []catalogAgent) bool {
 	return false
 }
 
-func runCatalog(ctx context.Context, client *http.Client, header http.Header, endpoint string, ompProjects, codexProjects projectList, registered <-chan struct{}, local *atomic.Pointer[localCatalog], remoteControl bool, workspaces *runnerWorkspaces, refresh <-chan catalogRefresh) {
+func runCatalog(ctx context.Context, client *http.Client, header http.Header, endpoint string, ompProjects, codexProjects projectList, registered <-chan struct{}, local *atomic.Pointer[localCatalog], workspaces *runnerWorkspaces, refresh <-chan catalogRefresh) {
 	select {
 	case <-ctx.Done():
 		return
@@ -161,9 +161,8 @@ func runCatalog(ctx context.Context, client *http.Client, header http.Header, en
 		local.Store(&localCatalog{agents: agents})
 		payload, err := json.Marshal(struct {
 			Agents              []catalogAgent `json:"agents"`
-			RemoteControl       bool           `json:"remote_control,omitempty"`
 			WorkspaceManagement bool           `json:"workspace_management,omitempty"`
-		}{agents, remoteControl, workspaces.enabled})
+		}{agents, workspaces.enabled})
 		if err == nil {
 			err = requestHTTP(ctx, client, header, http.MethodPut, endpoint, payload)
 		}
