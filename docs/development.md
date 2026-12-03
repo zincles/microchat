@@ -13,7 +13,8 @@
 ```bash
 go -C src/backend test ./...
 go -C src/backend generate ./internal/flow
-go -C src/backend build -o ../../microchat .
+mkdir -p bin
+go -C src/backend build -o ../../bin/microchat .
 go -C src/runner test ./...
 npm --prefix src/frontend run typecheck
 npm --prefix src/frontend run build

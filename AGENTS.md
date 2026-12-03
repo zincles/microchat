@@ -34,6 +34,7 @@ src/
 script/                    本地启动和图标生成脚本
 docs/                      文档入口与专题参考
 docker/                    容器入口，保留路径以便旧实例原地更新
+bin/                       宿主机构建的可执行文件，不入库
 data/                      运行数据，不入库，不随源码迁移
 ```
 
@@ -126,7 +127,7 @@ data/                      运行数据，不入库，不随源码迁移
 ./script/run_frontend.sh                                   # Vite 开发服务，默认 127.0.0.1:5173
 ./script/run_runner.sh http://127.0.0.1:8788                # 构建并运行宿主 Runner
 docker compose up -d                                       # 单容器部署，网页入口 8788
-go -C src/backend build -o ../../microchat .                # 后端二进制输出到仓库根
+mkdir -p bin && go -C src/backend build -o ../../bin/microchat .
 go -C src/backend test ./...                               # 后端测试
 go -C src/runner test ./...                                # Runner 测试
 podman compose restart                                    # ← **每次提交之后都跑一次**（2026-10-28 用户定）：
@@ -134,7 +135,7 @@ podman compose restart                                    # ← **每次提交�
                                                           #   这是把改动推到 http://<本机>:8788 的唯一一步。
                                                           #   改 Dockerfile / 依赖层才要 `up -d --build`
 
-./microchat -debug <op> [参数…]                            # ← 直操模式：**同进程**调 internal/*，
+./bin/microchat -debug <op> [参数…]                        # ← 直操模式：**同进程**调 internal/*，
                                                           #   不起服务 / 不发 HTTP / 不开 TUI，打印就退出
                                                           #   （每行一条 JSON，好接管道；op 一览以 `-debug` 无参数输出为准，不在这里列全）
                                                           #   典型：new → send（同步跑完一整轮）→ outgoing / state / status
@@ -1585,7 +1586,7 @@ Flow 的 `judge` 节点吃左侧 `state` 输入，节点配置里填 `provider`/
 - **不设总超时 = 上游卡住、界面转一辈子**：超时写在 `providers.json` 的 `timeouts`（缺省 connect 15s / total 300s）。
   自动起标题和手动异步压缩各自的超时见「与上游通信」。
 - **`db.Exec("PRAGMA …")` 只管当时那一条连接** ✗：连接池后来新开的连接就漏了 —— `foreign_keys` 漏掉 = 级联**静默失效**（`ON DELETE CASCADE` 不生效，还回 204）；
-  另外 SQLite 的 `busy_timeout` 默认是 **0** ⇒ 两个进程同时开同一个库（服务在跑 + 一个 `./microchat -debug <op>`）会当场回
+  另外 SQLite 的 `busy_timeout` 默认是 **0** ⇒ 两个进程同时开同一个库（服务在跑 + 一个 `./bin/microchat -debug <op>`）会当场回
   `database is locked (5) (SQLITE_BUSY)`，而"打开库"这一步就要拿一下写锁。两条都挂到 DSN 上（`?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)`）——**每建一条连接生效一次**，池子怎么开都带得上。
 - **删消息只删后缀 ⇒ 不留洞**：所以不需要"退 leaf"这套东西（树那会儿要算"退到还活着的最新兄弟"，很绕且踩过）。
   想保住后面的内容 ⇒ **先 Copy 一条会话**再在原会话上删（线性会话里这是唯一的"从这里重新开始"）。
@@ -1632,7 +1633,7 @@ Flow 的 `judge` 节点吃左侧 `state` 输入，节点配置里填 `provider`/
 - **模板内联处理器里别用 `Promise`/`window` 这类全局** ✗（2026-10-10 实测，找了很久）：编译器把它们编成 `_ctx.Promise` / `_ctx.window`（组件实例代理上**不存在**）⇒ 点击那一刻当场 TypeError、被 Vue 吞掉，动作**永远不执行且毫无声响**（`@pick="(a,it)=>Promise.resolve(a(it))…"` 让 picker 的**鼠标点击**从写下那天起就是死的 —— 键盘路径绕开它，所以测试一直全绿）。内联处理器只用 setup 能解析的绑定；复杂/异步逻辑挪回 `<script setup>`（如 `onPickAction`）。
 - 改完跑 `go -C src/backend test ./...`；**UI 改动必须实跑**（真机或灌事件的无头验证），不要只凭代码断言。
 - **改完东西就 `podman compose restart`**（2026-10-17 用户定；2026-11-02 用户再确认：**每次会话完毕**都跑一次，默认动作，别等他问）：容器每次启动都现编译前后端（缺省 ~10–12s 就绪），他刷新 8788 就能看到；只改宿主端的东西（文档、纯纯的脚本）不用重启。容器停着时 `restart` 也会把它拉起来（实测）。
-- **后端代码一变就重启后端**：先 `go -C src/backend build -o ../../microchat .`，再重启它（`tmux kill-session -t microchat` 后重起）——不然你验的是旧二进制。自检：`ls -l /proc/<pid>/exe` 带 ` (deleted)` = 跑的是旧货。
+- **后端代码一变就重启后端**：先 `mkdir -p bin && go -C src/backend build -o ../../bin/microchat .`，再重启它（`tmux kill-session -t microchat` 后重起）——不然你验的是旧二进制。自检：`ls -l /proc/<pid>/exe` 带 ` (deleted)` = 跑的是旧货。
 - **起服务用 tmux（后台 + 日志落文件）**，别用"受监督进程"那类会一直挂着输出的方式（那样一次工具调用会被进程输出拖住，CLI 卡死）：
 
   ```bash
