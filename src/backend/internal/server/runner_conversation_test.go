@@ -21,7 +21,8 @@ import (
 )
 
 const (
-	conversationCatalog = `{"agents":[{"id":"omp","name":"OMP","status":"ready","workspaces":[{"id":"p1","name":"项目一","sessions":[{"id":"s1"}]},{"id":"p2","name":"项目二","sessions":[]}]},{"id":"codex","name":"Codex","status":"not_shared"}]}`
+	conversationAgents  = `[{"id":"omp","name":"OMP","status":"ready","workspaces":[{"id":"p1","name":"项目一","sessions":[{"id":"s1"}]},{"id":"p2","name":"项目二","sessions":[]}]},{"id":"codex","name":"Codex","status":"not_shared"}]`
+	conversationCatalog = `{"agents":` + conversationAgents + `}`
 	conversationTuple   = `{"agent_id":"omp","workspace_id":"p1","session_id":"s1"}`
 	conversationPrompt  = `{"agent_id":"omp","workspace_id":"p1","session_id":"s1","prompt":"继续聊天","model":"local/model"}`
 	conversationResult  = `{"result":{"messages":[{"role":"user","text":"继续聊天"},{"role":"assistant","text":"回复"}],"models":[{"id":"local/model","name":"Local model"}],"model":"local/model"}}`

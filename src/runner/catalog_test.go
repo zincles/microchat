@@ -110,7 +110,7 @@ func TestDiscoverAgentKeepsEmptyAndUnreadableWorkspaces(t *testing.T) {
 
 func TestListOMPSessionsFiltersAndFollowsCursor(t *testing.T) {
 	const first = `{"id":1,"result":{"sessions":[` +
-		`{"cwd":"/project","sessionId":"first","title":"Current","updatedAt":"2026-12-03T15:00:00Z","_meta":{"secret":"private"}},` +
+		`{"cwd":"/project","sessionId":"first","title":"Current ","updatedAt":"2026-12-03T15:00:00Z","_meta":{"secret":"private"}},` +
 		`{"cwd":"/project/child","sessionId":"outside","title":"Private outside title"},` +
 		`{"cwd":"/alias","sessionId":"alias"},{"sessionId":"no-cwd"}],"nextCursor":" a+/="}}`
 	const second = `{"id":2,"result":{"sessions":[` +

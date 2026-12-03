@@ -21,11 +21,10 @@
 
 ## 后续：项目绑定与本机 Agent 执行
 
-「项目」左栏可浏览 OMP／Codex 会话目录；配置独立的控制口令后，可打开已有会话、选择工作机模型并续聊。网页不提供新建、删除、分支或复制。
 
 - **执行与归属。** 项目绑定一台 Runner 与一个本机批准的目录；客户端按项目 ID 派发，不交任意路径、启动命令或凭据。原生会话与登录在工作机；聊天机只保存经授权回传的可见进度，不读或同步 Agent 的配置目录、密钥和原始诊断日志。工作会话/运行不并入现有聊天 `agents.json` 或进程内 Task。
 - **原生会话。** 正文和工具权限仍由工作机 Agent 管理，不并入普通聊天存档。后续操作须支持停止确认和按原生运行 ID 对账；断线不盲目补派。Claude Code 和 Pi 按各自适配能力补接。
-- **访问边界。** Runner 控制口令与目录共享、调试 Cookie 彼此独立。将来引入网页工作区创建和更多管理能力时，单独设计配对与撤销；选中目录本身不是沙箱。
+- **访问边界。** Runner 控制口令与目录共享、调试 Cookie 彼此独立。若引入更多管理能力，单独设计设备配对与撤销；选中工作区本身不是沙箱。
 - **参考，不引入依赖。** [HAPI](https://hapi.run/docs/guide/how-it-works) 的 Hub 拓扑接近；[T3 Code 的远程架构](https://github.com/pingdotgg/t3code/blob/79f1432a17643eb1a9a3fc91709bc85ac40f092d/docs/internals/05_remote.md) 和 [Codex App Server](https://developers.openai.com/codex/app-server) 可参考。未安装或运行 T3 Code。
 
 

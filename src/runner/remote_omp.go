@@ -15,15 +15,15 @@ import (
 	"unicode/utf8"
 )
 
-const ompHistoryBytes = 2 << 20
+var errOMPLeaseHeld = errors.New("此 OMP 会话正被本机进程占用，请先在本机关闭会话")
 
 func remoteOMP(ctx context.Context, binary, cwd string, req remoteRequest, ask askRemote) (remoteView, error) {
-	var history ompRemoteHistory
 	if resolved, err := resolveProject(cwd); err != nil || resolved != cwd {
 		return remoteView{}, errors.New("OMP 工作区目录不再可用")
 	}
-	// OMP interprets slash commands (including session operations) and shell shortcuts locally.
-	if prompt := strings.TrimSpace(req.Prompt); strings.HasPrefix(prompt, "/") || strings.HasPrefix(prompt, "!") {
+	// 网页输入永远不是本机斜线命令或 Shell 快捷方式。
+	prompt := strings.TrimLeftFunc(req.Prompt, func(r rune) bool { return unicode.IsSpace(r) || r == '\uFEFF' })
+	if strings.HasPrefix(prompt, "/") || strings.HasPrefix(prompt, "!") {
 		return remoteView{}, errors.New("远程聊天不接受 OMP 命令")
 	}
 	binary, err := filepath.Abs(binary)
@@ -36,7 +36,19 @@ func remoteOMP(ctx context.Context, binary, cwd string, req remoteRequest, ask a
 	}
 	defer os.RemoveAll(dir)
 
-	history.view = remoteView{Messages: []remoteMessage{}, Models: []remoteModel{}}
+	switch req.Action {
+	case "history":
+		view, err := readOMPRemotePage(ctx, dir, cwd, req.SessionID, req.Before)
+		view.Title = ""
+		return view, err
+	case "rename":
+		return renameOMP(ctx, binary, dir, cwd, req.SessionID, req.Title)
+	case "", "create":
+	default:
+		return remoteView{}, errors.New("不支持的 OMP 会话操作")
+	}
+
+	state := ompRemoteState{view: remoteView{SessionID: req.SessionID}}
 	err = runStdioRPC(ctx, "OMP", binary, dir, []string{"acp"}, false, func(acp *stdioRPC) error {
 		init, err := initializeOMP(acp)
 		if err != nil {
@@ -45,16 +57,26 @@ func remoteOMP(ctx context.Context, binary, cwd string, req remoteRequest, ask a
 		if init.AgentCapabilities.SessionCapabilities.List == nil {
 			return errors.New("OMP 未声明 ACP session/list 支持")
 		}
-		_, err = findOMPTarget(acp, cwd, req.SessionID, nil)
-		if err != nil {
+		var config ompRemoteConfig
+		params := map[string]any{"cwd": cwd, "mcpServers": []struct{}{}}
+		if req.Action == "create" {
+			if err := acp.call("session/new", params, &config, nil); err != nil {
+				return err
+			}
+			if !validLabel(config.SessionID, 512) {
+				return errors.New("OMP 未返回新会话 ID")
+			}
+			state.view.SessionID = config.SessionID
+			state.setConfig(config.ConfigOptions)
+			return nil
+		}
+
+		if _, err := findOMPTarget(acp, cwd, req.SessionID, nil); err != nil {
 			return err
 		}
-		// OMP may repair an interrupted turn during load, even for a history request.
+		// resume 不回放历史，但仍可能修复未完成的轮次；读取配置前也要检查占用。
 		if err := checkOMPLease(ctx, binary, dir, req.SessionID); err != nil {
 			return err
-		}
-		notify := func(method string, params json.RawMessage) error {
-			return history.notify(req.SessionID, method, params)
 		}
 		acp.onRequest = func(method string, _ json.RawMessage, params json.RawMessage) (any, error) {
 			if method != "session/request_permission" {
@@ -62,83 +84,128 @@ func remoteOMP(ctx context.Context, binary, cwd string, req remoteRequest, ask a
 			}
 			return askOMPPermission(req.SessionID, params, ask)
 		}
-		var config ompRemoteConfig
-		if err := acp.call("session/load", map[string]any{
-			"sessionId": req.SessionID, "cwd": cwd, "mcpServers": []struct{}{},
-		}, &config, notify); err != nil {
+		params["sessionId"] = req.SessionID
+		if err := acp.call("session/resume", params, &config, state.notify); err != nil {
 			return err
 		}
-		history.setConfig(config.ConfigOptions)
-		if req.Model == "" && req.Prompt == "" {
+		state.setConfig(config.ConfigOptions)
+		if req.Model == "" && req.Thinking == "" && req.Prompt == "" {
 			return nil
-		}
-		original, err := findOMPTarget(acp, cwd, req.SessionID, notify)
-		if err != nil {
-			return err
-		}
-		if original.Size <= 0 {
-			return errors.New("OMP 未提供原会话的存档状态")
 		}
 		if err := checkOMPLease(ctx, binary, dir, req.SessionID); err != nil {
 			return err
 		}
-		if req.Model != "" {
-			if !slices.ContainsFunc(history.view.Models, func(model remoteModel) bool { return model.ID == req.Model }) {
-				return errors.New("所选模型不在当前 OMP 会话的可用模型中")
-			}
-			if history.view.Model != req.Model {
-				if err := acp.call("session/set_config_option", map[string]string{
-					"sessionId": req.SessionID, "configId": history.modelConfig, "value": req.Model,
-				}, &config, notify); err != nil {
-					return err
-				}
-				history.setConfig(config.ConfigOptions)
-				if history.view.Model != req.Model {
-					return errors.New("OMP 未采用所选模型")
-				}
-				current, err := findOMPTarget(acp, cwd, req.SessionID, notify)
-				if err != nil {
-					return err
-				}
-				if current.Size <= 0 || current.Size == original.Size {
-					return errors.New("无法确认模型变更保存到原 OMP 会话")
-				}
-				original = current
-			}
-		}
-		if req.Prompt == "" {
-			return nil
-		}
-		history.add("user", "", req.Prompt)
-		history.flush()
-		var turn struct {
-			StopReason string `json:"stopReason"`
-		}
-		if err := acp.call("session/prompt", map[string]any{
-			"sessionId": req.SessionID,
-			"prompt":    []map[string]string{{"type": "text", "text": req.Prompt}},
-		}, &turn, notify); err != nil {
-			return err
-		}
-		if turn.StopReason == "" || turn.StopReason == "cancelled" {
-			return errors.New("OMP 提示未完成")
-		}
-		// OMP can keep the original ACP handle after relocating a contended journal.
-		// Check the record for the actual original saved ID rather than trusting that handle.
-		current, err := findOMPTarget(acp, cwd, req.SessionID, notify)
-		if err != nil {
-			return err
-		}
-		if current.MessageCount <= original.MessageCount {
-			return errors.New("无法确认消息保存到原 OMP 会话；请先在本机检查")
-		}
-		return nil
+		return updateOMP(acp, &state, dir, cwd, req)
 	})
+	if errors.Is(err, errOMPLeaseHeld) && req.Action == "" && req.Prompt == "" && req.Model == "" && req.Thinking == "" {
+		page, err := readOMPRemotePage(ctx, dir, cwd, req.SessionID, "")
+		page.SessionID, page.ReadOnly = req.SessionID, true
+		return page, err
+	}
 	if err != nil {
 		return remoteView{}, err
 	}
-	history.flush()
-	return history.view, nil
+	page, err := readOMPRemotePage(ctx, dir, cwd, state.view.SessionID, "")
+	if err != nil {
+		return remoteView{}, err
+	}
+	state.view.Title, state.view.Messages, state.view.Before = page.Title, page.Messages, page.Before
+	return state.view, nil
+}
+
+func readOMPRemotePage(ctx context.Context, dir, cwd, sessionID, before string) (remoteView, error) {
+	journal, err := findOMPJournal(ctx, dir, cwd, sessionID)
+	if err != nil {
+		return remoteView{}, err
+	}
+	defer journal.file.Close()
+	messages, next, err := journal.page(ctx, before)
+	if err != nil {
+		return remoteView{}, err
+	}
+	return remoteView{Title: journal.title, Messages: messages, Before: next}, nil
+}
+
+func updateOMP(acp *stdioRPC, state *ompRemoteState, dir, cwd string, req remoteRequest) error {
+	original, err := findOMPTarget(acp, cwd, req.SessionID, state.notify)
+	if err != nil {
+		return err
+	}
+	if original.Size <= 0 {
+		return errors.New("OMP 未提供原会话的存档状态")
+	}
+	setConfig := func(id, value, label string, adopted func() bool) error {
+		var config ompRemoteConfig
+		if err := acp.call("session/set_config_option", map[string]string{
+			"sessionId": req.SessionID, "configId": id, "value": value,
+		}, &config, state.notify); err != nil {
+			return err
+		}
+		state.setConfig(config.ConfigOptions)
+		if !adopted() {
+			return fmt.Errorf("OMP 未采用所选%s", label)
+		}
+		current, err := findOMPTarget(acp, cwd, req.SessionID, state.notify)
+		if err != nil {
+			return err
+		}
+		if current.Size <= 0 || current.Size == original.Size {
+			return fmt.Errorf("无法确认%s变更保存到原 OMP 会话", label)
+		}
+		original = current
+		return nil
+	}
+	if req.Model != "" {
+		if !slices.ContainsFunc(state.view.Models, func(model remoteModel) bool { return model.ID == req.Model }) {
+			return errors.New("所选模型不在当前 OMP 会话的可用模型中")
+		}
+		if state.view.Model != req.Model {
+			if err := setConfig(state.modelConfig, req.Model, "模型", func() bool { return state.view.Model == req.Model }); err != nil {
+				return err
+			}
+		}
+	}
+	if req.Thinking != "" {
+		if !slices.ContainsFunc(state.view.ThinkingLevels, func(level remoteOption) bool { return level.ID == req.Thinking }) {
+			return errors.New("所选思考档位不在当前 OMP 模型的可用档位中")
+		}
+		if state.view.Thinking != req.Thinking {
+			if err := setConfig(state.thinkingConfig, req.Thinking, "思考档位", func() bool { return state.view.Thinking == req.Thinking }); err != nil {
+				return err
+			}
+		}
+	}
+	if req.Prompt == "" {
+		return nil
+	}
+	previousUser, err := ompLastUser(acp.ctx, dir, cwd, req.SessionID)
+	if err != nil {
+		return err
+	}
+	var turn struct {
+		StopReason string `json:"stopReason"`
+	}
+	if err := acp.call("session/prompt", map[string]any{
+		"sessionId": req.SessionID,
+		"prompt":    []map[string]string{{"type": "text", "text": req.Prompt}},
+	}, &turn, state.notify); err != nil {
+		return err
+	}
+	if turn.StopReason == "" || turn.StopReason == "cancelled" {
+		return errors.New("OMP 提示未完成")
+	}
+	// OMP 遇到争写时可能保留 ACP 句柄，却把内容写进新存档；检查原会话。
+	if _, err := findOMPTarget(acp, cwd, req.SessionID, state.notify); err != nil {
+		return err
+	}
+	currentUser, err := ompLastUser(acp.ctx, dir, cwd, req.SessionID)
+	if err != nil {
+		return err
+	}
+	if currentUser == "" || currentUser == previousUser {
+		return errors.New("无法确认消息保存到原 OMP 会话；请先在本机检查")
+	}
+	return nil
 }
 
 func checkOMPLease(ctx context.Context, binary, dir, sessionID string) error {
@@ -154,14 +221,13 @@ func checkOMPLease(ctx context.Context, binary, dir, sessionID string) error {
 		return errors.New("无法确认本机 OMP 会话未被占用")
 	}
 	if len(report.Held) != 0 {
-		return errors.New("此 OMP 会话正被本机进程占用，请先在本机关闭会话")
+		return errOMPLeaseHeld
 	}
 	return nil
 }
 
 type ompTargetRevision struct {
-	MessageCount int64 `json:"messageCount"`
-	Size         int64 `json:"size"`
+	Size int64 `json:"size"`
 }
 
 func findOMPTarget(acp *stdioRPC, cwd, sessionID string, notify func(string, json.RawMessage) error) (ompTargetRevision, error) {
@@ -196,6 +262,7 @@ func findOMPTarget(acp *stdioRPC, cwd, sessionID string, notify func(string, jso
 }
 
 type ompRemoteConfig struct {
+	SessionID     string            `json:"sessionId"`
 	ConfigOptions []ompConfigOption `json:"configOptions"`
 }
 
@@ -210,104 +277,66 @@ type ompConfigOption struct {
 	} `json:"options"`
 }
 
-type ompRemoteHistory struct {
-	view        remoteView
-	modelConfig string
-	role, id    string
-	text        strings.Builder
-	bytes       int
+type ompRemoteState struct {
+	view                        remoteView
+	modelConfig, thinkingConfig string
 }
 
-func (h *ompRemoteHistory) setConfig(options []ompConfigOption) {
-	h.view.Models = h.view.Models[:0]
-	h.modelConfig, h.view.Model = "", ""
+func (s *ompRemoteState) setConfig(options []ompConfigOption) {
+	s.view.Models, s.view.ThinkingLevels = nil, nil
+	s.modelConfig, s.view.Model, s.thinkingConfig, s.view.Thinking = "", "", "", ""
 	for _, option := range options {
-		if option.Category != "model" || option.Type != "select" || option.ID == "" {
+		if option.Type != "select" || !validLabel(option.ID, 512) {
 			continue
 		}
-		h.modelConfig = option.ID
 		var current string
 		_ = json.Unmarshal(option.CurrentValue, &current)
-		for _, choice := range option.Options {
-			if validLabel(choice.Value, 512) && validLabel(choice.Name, 512) {
-				h.view.Models = append(h.view.Models, remoteModel{ID: choice.Value, Name: choice.Name})
-				if choice.Value == current {
-					h.view.Model = current
+		switch option.Category {
+		case "model":
+			s.modelConfig = option.ID
+			for _, choice := range option.Options {
+				if validLabel(choice.Value, 512) && validLabel(choice.Name, 512) {
+					s.view.Models = append(s.view.Models, remoteModel{ID: choice.Value, Name: choice.Name})
+					if choice.Value == current {
+						s.view.Model = current
+					}
+				}
+			}
+		case "thought_level":
+			s.thinkingConfig = option.ID
+			for _, choice := range option.Options {
+				if validLabel(choice.Value, 512) && validLabel(choice.Name, 512) {
+					s.view.ThinkingLevels = append(s.view.ThinkingLevels, remoteOption{ID: choice.Value, Label: choice.Name})
+					if choice.Value == current {
+						s.view.Thinking = current
+					}
 				}
 			}
 		}
-		return
 	}
 }
 
-func (h *ompRemoteHistory) notify(sessionID, method string, params json.RawMessage) error {
+func (s *ompRemoteState) notify(method string, params json.RawMessage) error {
 	if method != "session/update" {
 		return nil
 	}
 	var n struct {
 		SessionID string `json:"sessionId"`
 		Update    struct {
-			Kind    string          `json:"sessionUpdate"`
-			ID      string          `json:"messageId"`
-			Content json.RawMessage `json:"content"`
+			Kind string `json:"sessionUpdate"`
 			ompRemoteConfig
 		} `json:"update"`
 	}
 	if err := json.Unmarshal(params, &n); err != nil {
 		return errors.New("OMP 返回无效的会话更新")
 	}
-	if n.SessionID != sessionID {
+	if n.SessionID != s.view.SessionID {
 		return errors.New("OMP 返回了其他会话的更新")
 	}
-	switch n.Update.Kind {
-	case "config_option_update":
-		h.setConfig(n.Update.ConfigOptions)
-	case "user_message_chunk", "agent_message_chunk":
-		var content struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		}
-		if err := json.Unmarshal(n.Update.Content, &content); err != nil {
-			return errors.New("OMP 返回无效的消息内容")
-		}
-		if content.Type == "text" {
-			role := "assistant"
-			if n.Update.Kind == "user_message_chunk" {
-				role = "user"
-			}
-			h.add(role, n.Update.ID, content.Text)
-		}
+	if n.Update.Kind == "config_option_update" {
+		s.setConfig(n.Update.ConfigOptions)
 	}
 	return nil
-}
-
-func (h *ompRemoteHistory) add(role, id, text string) {
-	if role != h.role || id != h.id {
-		h.flush()
-		h.role, h.id = role, id
-	}
-	if limit := ompHistoryBytes - h.text.Len(); len(text) > limit {
-		for limit > 0 && !utf8.RuneStart(text[limit]) {
-			limit--
-		}
-		text = text[:limit]
-	}
-	h.text.WriteString(text)
-}
-
-func (h *ompRemoteHistory) flush() {
-	if h.text.Len() == 0 {
-		return
-	}
-	text := h.text.String()
-	h.bytes += len(text)
-	n := 0
-	for ; n < len(h.view.Messages) && (h.bytes > ompHistoryBytes || len(h.view.Messages)-n >= 4096); n++ {
-		h.bytes -= len(h.view.Messages[n].Text)
-	}
-	clear(h.view.Messages[:n])
-	h.view.Messages = append(h.view.Messages[n:], remoteMessage{Role: h.role, Text: text})
-	h.text.Reset()
 }
 
 func askOMPPermission(sessionID string, params json.RawMessage, ask askRemote) (any, error) {

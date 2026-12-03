@@ -25,10 +25,16 @@ import (
 
 func main() {
 	var ompProjects, codexProjects projectList
+	var browseRoots []string
+	flag.Func("browse-root", "允许在网页浏览并添加此目录下的 Linux 工作区（可重复）", func(dir string) error {
+		browseRoots = append(browseRoots, dir)
+		return nil
+	})
+	stateFile := flag.String("workspace-state", "", "工作区关联文件（缺省按服务器地址区分）")
 	flag.Func("omp-project", "仅共享指定 OMP 工作区（可重复）", ompProjects.add)
 	flag.Func("codex-project", "仅共享指定 Codex 工作区（可重复）", codexProjects.add)
 	flag.Usage = func() {
-		fmt.Fprintln(flag.CommandLine.Output(), "用法: agent-runner [-omp-project <目录>]... [-codex-project <目录>]... <MicroChat 的 HTTP 或 HTTPS 地址>")
+		fmt.Fprintln(flag.CommandLine.Output(), "用法: agent-runner [选项] <MicroChat 的 HTTP 或 HTTPS 地址>")
 		fmt.Fprintln(flag.CommandLine.Output(), "      agent-runner omp-check")
 		fmt.Fprintln(flag.CommandLine.Output(), "不指定工作区时，共享本机 Agent 会话记录里的所有工作区。")
 		flag.PrintDefaults()
@@ -41,7 +47,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if flag.Arg(0) == "omp-check" {
-		if len(ompProjects)+len(codexProjects) != 0 {
+		if len(ompProjects)+len(codexProjects)+len(browseRoots) != 0 || *stateFile != "" {
 			log.Fatal("项目共享选项仅适用于连接 MicroChat")
 		}
 		if err := checkOMP(ctx, os.Stdout); err != nil {
@@ -57,6 +63,14 @@ func main() {
 	if controlKey != "" && (!validLabel(controlKey, 128) || len(controlKey) < 26 || !validControlOrigin(serverURL)) {
 		log.Fatal("远程会话需要 26–128 字节的本机密钥，并使用 HTTPS 或本机回环 IP")
 	}
+	if controlKey == "" && (len(browseRoots) != 0 || *stateFile != "") {
+		log.Fatal("工作区管理必须启用 Runner 控制口令")
+	}
+	workspaces, err := openRunnerWorkspaces(serverURL.String(), *stateFile, browseRoots, controlKey != "")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer workspaces.close()
 	host, err := os.Hostname()
 	if err != nil {
 		log.Fatalf("读取设备名称: %v", err)
@@ -74,6 +88,7 @@ func main() {
 		options.HTTPHeader.Set("Cookie", cookie)
 	}
 	registered := make(chan struct{}, 1)
+	refreshCatalog := make(chan catalogRefresh)
 	var local atomic.Pointer[localCatalog]
 	catalogHeader := options.HTTPHeader
 	if controlKey != "" {
@@ -84,7 +99,7 @@ func main() {
 		go func() {
 			defer close(remoteDone)
 			endpoint := serverURL.JoinPath("/api/v1/runners", device.ID, "conversation")
-			runRemote(ctx, options.HTTPClient, options.HTTPHeader, endpoint, &local)
+			runRemote(ctx, options.HTTPClient, options.HTTPHeader, endpoint, &local, workspaces, refreshCatalog)
 		}()
 		defer func() {
 			stop()
@@ -95,7 +110,7 @@ func main() {
 	go func() {
 		defer close(catalogDone)
 		endpoint := serverURL.JoinPath("/api/v1/runners", device.ID, "catalog").String()
-		runCatalog(ctx, options.HTTPClient, catalogHeader, endpoint, ompProjects, codexProjects, registered, &local)
+		runCatalog(ctx, options.HTTPClient, catalogHeader, endpoint, ompProjects, codexProjects, registered, &local, workspaces, refreshCatalog)
 	}()
 	defer func() {
 		stop()

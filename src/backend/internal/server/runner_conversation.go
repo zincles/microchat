@@ -7,8 +7,6 @@ import (
 	"time"
 	"unicode"
 
-	"microchat/internal/runner"
-
 	"github.com/google/uuid"
 )
 
@@ -22,54 +20,6 @@ const (
 	runnerConversationPromptMax = 64 << 10
 	runnerApprovalLimit         = 128
 )
-
-type runnerConversationRequest struct {
-	AgentID     string `json:"agent_id"`
-	WorkspaceID string `json:"workspace_id"`
-	SessionID   string `json:"session_id"`
-	Prompt      string `json:"prompt,omitempty"`
-	Model       string `json:"model,omitempty"`
-}
-
-func (req runnerConversationRequest) sharedBy(agents []runner.Agent) bool {
-	if req.AgentID != "omp" && req.AgentID != "codex" {
-		return false
-	}
-	for _, agent := range agents {
-		if agent.ID != req.AgentID || agent.Status != "ready" {
-			continue
-		}
-		for _, workspace := range agent.Workspaces {
-			if workspace.ID != req.WorkspaceID {
-				continue
-			}
-			for _, session := range workspace.Sessions {
-				if session.ID == req.SessionID {
-					return true
-				}
-			}
-			return false
-		}
-		return false
-	}
-	return false
-}
-
-type runnerConversationResult struct {
-	Messages []runnerConversationMessage `json:"messages"`
-	Models   []runnerConversationModel   `json:"models"`
-	Model    string                      `json:"model,omitempty"`
-}
-
-type runnerConversationMessage struct {
-	Role string `json:"role"`
-	Text string `json:"text"`
-}
-
-type runnerConversationModel struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-}
 
 type runnerConversationApproval struct {
 	ID      string                 `json:"id"`
@@ -187,12 +137,11 @@ func (s *Server) reserveRunnerJobLocked() bool {
 func (s *Server) queueRunnerConversation(w http.ResponseWriter, r *http.Request) {
 	var req runnerConversationRequest
 	s.handleRunnerConversation(w, r, false, &req, 6*runnerConversationPromptMax+4096, func(entry *runnerConnection) runnerConversationReply {
-		if len(req.Prompt) > runnerConversationPromptMax || (req.Prompt != "" && strings.TrimSpace(req.Prompt) == "") ||
-			(req.Model != "" && !validRunnerControlLabel(req.Model, 512)) {
-			return conversationError(http.StatusUnprocessableEntity, "invalid", "无效的 Runner 消息或模型")
+		if !req.valid() {
+			return conversationError(http.StatusUnprocessableEntity, "invalid", "无效的 Runner 操作参数")
 		}
-		if !req.sharedBy(entry.agents) {
-			return conversationError(http.StatusNotFound, "not_found", "该 Runner 会话未共享或已不可用")
+		if !req.sharedBy(entry) {
+			return conversationError(http.StatusNotFound, "not_found", "该 Runner 操作未共享或已不可用")
 		}
 		if active := entry.control.active; active != nil && s.runnerJobLocked(entry, active.id) != nil {
 			return conversationError(http.StatusConflict, "conflict", "该 Runner 已有待处理的会话任务")
@@ -277,47 +226,28 @@ func (s *Server) completeRunnerConversation(w http.ResponseWriter, r *http.Reque
 			return conversationError(http.StatusConflict, "conflict", "当前任务不能提交结果")
 		}
 		if (req.Result == nil) == (req.Error == "") || len(req.Error) > 4096 ||
-			(req.Error != "" && strings.TrimSpace(req.Error) == "") || !validRunnerConversationResult(req.Result) {
+			(req.Error != "" && strings.TrimSpace(req.Error) == "") || (req.Result != nil && !req.Result.validFor(job.request)) {
 			return conversationError(http.StatusUnprocessableEntity, "invalid", "无效的 Runner 会话结果")
 		}
 		if req.Result == nil {
+			if job.request.Action == "remove_workspace" && !job.request.sharedBy(entry) {
+				// 工作区已撤销时只接受不含原生数据的移除回执。
+				s.removeRunnerJobLocked(job)
+				return runnerConversationReply{status: http.StatusNoContent}
+			}
 			job.status = runnerConversationStatus{State: "failed", Error: req.Error}
 		} else {
-			if req.Result.Messages == nil {
-				req.Result.Messages = []runnerConversationMessage{}
-			}
-			if req.Result.Models == nil {
-				req.Result.Models = []runnerConversationModel{}
-			}
+			req.Result.normalize(job.request.Action)
 			job.status = runnerConversationStatus{State: "done", Result: req.Result}
 		}
-		job.request.Prompt, job.request.Model = "", ""
+		job.request.Prompt, job.request.Model, job.request.Thinking = "", "", ""
+		job.request.Title, job.request.Before, job.request.Directory = "", "", ""
 		job.approval, job.decision, job.seen = nil, "", nil
 		entry.control.active = nil
 		job.expiresAt = time.Now().Add(runnerConversationResultTTL)
 		job.timer.Reset(runnerConversationResultTTL)
 		return runnerConversationReply{status: http.StatusNoContent}
 	})
-}
-
-func validRunnerConversationResult(result *runnerConversationResult) bool {
-	if result == nil {
-		return true
-	}
-	if result.Model != "" && !validRunnerControlLabel(result.Model, 512) {
-		return false
-	}
-	for _, msg := range result.Messages {
-		if msg.Role != "user" && msg.Role != "assistant" {
-			return false
-		}
-	}
-	for _, model := range result.Models {
-		if !validRunnerControlLabel(model.ID, 512) || !validRunnerControlLabel(model.Name, 512) {
-			return false
-		}
-	}
-	return true
 }
 
 func validRunnerControlLabel(s string, limit int) bool {
@@ -348,7 +278,7 @@ func (s *Server) putRunnerApproval(w http.ResponseWriter, r *http.Request) {
 		if job == nil {
 			return unknownRunnerJob()
 		}
-		if job != entry.control.active || !job.claimed || job.approval != nil {
+		if job != entry.control.active || !job.claimed || !job.request.sendsPrompt() || job.approval != nil {
 			return conversationError(http.StatusConflict, "conflict", "当前任务不能发起审批")
 		}
 		if !req.valid() {
@@ -373,7 +303,7 @@ func (s *Server) decideRunnerApproval(w http.ResponseWriter, r *http.Request) {
 		if job == nil {
 			return unknownRunnerJob()
 		}
-		if job.approval == nil || job.approval.ID != req.ID || job.decision != "" {
+		if !job.request.sendsPrompt() || job.approval == nil || job.approval.ID != req.ID || job.decision != "" {
 			return conversationError(http.StatusConflict, "conflict", "该 Runner 审批不存在或已处理")
 		}
 		for _, option := range job.approval.Options {
@@ -392,7 +322,7 @@ func (s *Server) takeRunnerApproval(w http.ResponseWriter, r *http.Request) {
 	}
 	s.handleRunnerConversation(w, r, true, nil, 0, func(entry *runnerConnection) runnerConversationReply {
 		job := s.runnerJobLocked(entry, r.PathValue("job_id"))
-		if job == nil || job != entry.control.active {
+		if job == nil || job != entry.control.active || !job.request.sendsPrompt() {
 			return unknownRunnerJob()
 		}
 		if job.decision == "" {

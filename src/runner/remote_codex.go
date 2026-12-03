@@ -10,45 +10,35 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/google/uuid"
-)
-
-const (
-	codexTranscriptBytes    = 2 << 20
-	codexTranscriptMessages = 200
 )
 
 type codexThread struct {
 	ID           string `json:"id"`
 	CWD          string `json:"cwd"`
+	Path         string `json:"path"`
+	Name         string `json:"name"`
+	Originator   string `json:"originator"`
+	Preview      string `json:"preview"`
 	Model        string `json:"model"`
+	Thinking     string `json:"reasoningEffort"`
 	Provider     string `json:"modelProvider"`
 	HistoryMode  string `json:"historyMode"`
+	UpdatedAt    int64  `json:"updatedAt"`
 	Ephemeral    bool   `json:"ephemeral"`
 	CanSendInput *bool  `json:"canAcceptDirectInput"`
 	Status       struct {
 		Type string `json:"type"`
 	} `json:"status"`
-	Turns []struct {
-		Items []codexHistoryItem `json:"items"`
-	} `json:"turns"`
-	turnsLoaded bool
 }
 
-type codexHistoryItem struct {
-	Type    string `json:"type"`
-	Text    string `json:"text"`
-	Content []struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
-	} `json:"content"`
-}
+// 原生历史按单项读取；单项工具输出也可能超过通用 RPC 帧上限。
+const codexRemoteFrameLimit = 256 << 20
 
 func remoteCodex(ctx context.Context, binary, cwd string, req remoteRequest, ask askRemote) (view remoteView, err error) {
 	dir := cwd
-	if req.Prompt == "" {
+	if req.Prompt == "" && req.Action != "create" {
 		// 已移动的工作区仍能通过原生目录读取其历史；发消息必须使用现存目录。
 		if _, statErr := os.Stat(cwd); errors.Is(statErr, os.ErrNotExist) {
 			dir, err = os.MkdirTemp("", "microchat-codex-")
@@ -59,82 +49,220 @@ func remoteCodex(ctx context.Context, binary, cwd string, req remoteRequest, ask
 		}
 	}
 	err = runStdioRPC(ctx, "Codex", binary, dir, []string{"app-server", "--stdio"}, false, func(rpc *stdioRPC) error {
+		rpc.frames.Buffer(nil, codexRemoteFrameLimit)
 		view, err = readOrSendCodex(rpc, cwd, req, ask)
 		return err
 	})
 	return view, err
 }
 
+type codexLoadedThread struct {
+	Thread   codexThread `json:"thread"`
+	CWD      string      `json:"cwd"`
+	Model    string      `json:"model"`
+	Thinking string      `json:"reasoningEffort"`
+	Provider string      `json:"modelProvider"`
+}
+
+const codexNewThreadTitle = "新会话"
+
 func readOrSendCodex(rpc *stdioRPC, cwd string, req remoteRequest, ask askRemote) (remoteView, error) {
-	var view remoteView
 	if err := initializeCodexClient(rpc, &codexCapabilities{ExperimentalAPI: true, RequiredHumanApproval: true}); err != nil {
-		return view, err
+		return remoteView{}, err
 	}
-	thread, err := readCodexThread(rpc, req.SessionID, cwd, false)
+	if req.Action == "create" {
+		return createRemoteCodexThread(rpc, cwd)
+	}
+	thread, err := readCodexThread(rpc, req.SessionID, cwd)
 	if err != nil {
-		return view, err
+		return remoteView{}, err
 	}
-	provider := thread.Provider
-	if req.Prompt == "" || req.Model != "" {
-		view.Models, err = listRemoteCodexModels(rpc, provider, req.Model)
+	switch req.Action {
+	case "history":
+		messages, before, err := remoteCodexHistory(rpc, thread, req.Before)
+		return remoteView{Messages: messages, Before: before}, err
+	case "rename":
+		if err := setCodexThreadName(rpc, thread.ID, req.Title); err != nil {
+			return remoteView{}, err
+		}
+		thread, err := readCodexThread(rpc, thread.ID, cwd)
 		if err != nil {
-			return view, err
+			return remoteView{}, err
+		}
+		if thread.Name != req.Title {
+			return remoteView{}, errors.New("Codex 未确认会话的新名称")
+		}
+		return remoteView{SessionID: thread.ID, Title: thread.Name}, nil
+	case "":
+	default:
+		return remoteView{}, errors.New("未知的 Codex 会话操作")
+	}
+
+	modelList, err := listRemoteCodexModels(rpc, thread.Provider)
+	if err != nil {
+		return remoteView{}, err
+	}
+	if req.Model != "" || thread.Model != "" {
+		if err := validateCodexSelection(modelList.items, thread.Model, req); err != nil {
+			return remoteView{}, err
 		}
 	}
-	view.Model = thread.Model
-	if req.Prompt != "" {
-		if thread.Status.Type == "active" {
-			return view, errors.New("Codex 会话已有进行中的一轮，无法从网页发送")
+	model, thinking := thread.Model, thread.Thinking
+	if model == "" {
+		model = modelList.defaultModel
+	}
+	if req.Prompt != "" || req.Model != "" || req.Thinking != "" {
+		resumed, err := resumeRemoteCodexThread(rpc, thread, cwd)
+		if err != nil {
+			return remoteView{}, err
 		}
-		var resumed struct {
-			Thread   codexThread `json:"thread"`
-			CWD      string      `json:"cwd"`
-			Model    string      `json:"model"`
-			Provider string      `json:"modelProvider"`
-		}
-		// 不覆盖模型提供方、工作区、沙箱、审批策略、工具或其他原生配置。
-		if err := rpc.call("thread/resume", struct {
-			ThreadID     string `json:"threadId"`
-			ExcludeTurns bool   `json:"excludeTurns"`
-		}{req.SessionID, true}, &resumed, nil); err != nil {
-			return view, err
-		}
-		if !resumed.Thread.inWorkspace(req.SessionID, cwd) || !codexCWDMatches(resumed.CWD, cwd) {
-			return view, errors.New("Codex 恢复的会话不在指定工作区")
-		}
-		if resumed.Thread.Status.Type == "active" || (resumed.Thread.CanSendInput != nil && !*resumed.Thread.CanSendInput) {
-			return view, errors.New("Codex 会话当前不接受新的网页消息")
-		}
-		if view.Models == nil || resumed.Provider != provider {
-			view.Models, err = listRemoteCodexModels(rpc, resumed.Provider, req.Model)
+		model, thinking = resumed.Model, resumed.Thinking
+		if resumed.Provider != thread.Provider {
+			modelList, err = listRemoteCodexModels(rpc, resumed.Provider)
 			if err != nil {
-				return view, err
+				return remoteView{}, err
 			}
 		}
-		if err := sendCodexTurn(rpc, req, ask); err != nil {
-			return view, err
+		if err := validateCodexSelection(modelList.items, model, req); err != nil {
+			return remoteView{}, err
 		}
-		view.Model = resumed.Model
-		// 读取的是本地新快照，并再次核对工作区，不把通知内容当成历史。
-		thread, err = readCodexThread(rpc, req.SessionID, cwd, thread.HistoryMode != "paginated")
+		deferred := false
+		if req.Prompt != "" {
+			if err := sendCodexTurn(rpc, req, ask); err != nil {
+				return remoteView{}, err
+			}
+		} else {
+			err := rpc.call("thread/settings/update", struct {
+				ThreadID string `json:"threadId"`
+				Model    string `json:"model,omitempty"`
+				Thinking string `json:"effort,omitempty"`
+			}{thread.ID, req.Model, req.Thinking}, &struct{}{}, nil)
+			deferred = codexMethodUnavailable(err, "thread/settings/update")
+			if err != nil && !deferred {
+				return remoteView{}, err
+			}
+		}
+		thread, err = readCodexThread(rpc, thread.ID, cwd)
 		if err != nil {
-			return view, fmt.Errorf("Codex 已完成此轮，但读取新历史失败: %w", err)
+			return remoteView{}, wrapCodexHistoryError(req, err)
 		}
 		if thread.Model != "" {
-			view.Model = thread.Model
+			model = thread.Model
+		} else if req.Prompt != "" && req.Model != "" {
+			model = req.Model
+		}
+		thinking = thread.Thinking
+		if thinking == "" && req.Prompt != "" {
+			thinking = req.Thinking
+		}
+		if deferred {
+			// 旧版只返回已核验的选择，待首次发送时交给 turn/start。
+			if req.Model != "" {
+				model = req.Model
+			}
+			if req.Thinking != "" {
+				thinking = req.Thinking
+			}
 		}
 	}
-	if req.Model != "" {
-		view.Model = req.Model
-	}
-	if !validLabel(view.Model, 512) {
-		view.Model = ""
-	}
-	view.Messages, err = remoteCodexHistory(rpc, cwd, thread)
+	view := remoteCodexMetadata(thread, modelList.items, model, thinking)
+	view.Messages, view.Before, err = remoteCodexHistory(rpc, thread, "")
+	return view, wrapCodexHistoryError(req, err)
+}
+
+func codexMethodUnavailable(err error, method string) bool {
+	return err != nil && err.Error() == method+": RPC 错误 -32601"
+}
+
+func wrapCodexHistoryError(req remoteRequest, err error) error {
 	if err != nil && req.Prompt != "" {
-		err = fmt.Errorf("Codex 已完成此轮，但读取新历史失败: %w", err)
+		return fmt.Errorf("Codex 已完成此轮，但读取新历史失败: %w", err)
 	}
-	return view, err
+	return err
+}
+
+func createRemoteCodexThread(rpc *stdioRPC, cwd string) (remoteView, error) {
+	var started codexLoadedThread
+	// 不修改现有的工作区信任、工具、沙箱、审批或 Provider 配置。
+	if err := rpc.call("thread/start", struct {
+		CWD         string `json:"cwd"`
+		HistoryMode string `json:"historyMode"`
+		Ephemeral   bool   `json:"ephemeral"`
+	}{cwd, "paginated", false}, &started, nil); err != nil {
+		return remoteView{}, err
+	}
+	thread := started.Thread
+	if !validLabel(thread.ID, 128) || !thread.inWorkspace(thread.ID, cwd) || !codexCWDMatches(started.CWD, cwd) {
+		return remoteView{}, errors.New("Codex 新会话不在指定工作区")
+	}
+	models, err := listRemoteCodexModels(rpc, started.Provider)
+	if err != nil {
+		return remoteView{}, err
+	}
+	// Codex 延迟落盘。设置原生名称会持久化空会话，不发占位消息。
+	if err := setCodexThreadName(rpc, thread.ID, codexNewThreadTitle); err != nil {
+		return remoteView{}, err
+	}
+	thread, err = readCodexThread(rpc, thread.ID, cwd)
+	if err != nil {
+		return remoteView{}, err
+	}
+	if thread.Name != codexNewThreadTitle || !filepath.IsAbs(thread.Path) {
+		return remoteView{}, errors.New("Codex 未确认空会话已持久化")
+	}
+	if info, err := os.Stat(thread.Path); err != nil || !info.Mode().IsRegular() {
+		return remoteView{}, errors.New("Codex 未在本机保存空会话")
+	}
+	view := remoteCodexMetadata(thread, models.items, started.Model, started.Thinking)
+	view.Messages = []remoteMessage{}
+	return view, nil
+}
+
+func setCodexThreadName(rpc *stdioRPC, id, title string) error {
+	return rpc.call("thread/name/set", struct {
+		ThreadID string `json:"threadId"`
+		Name     string `json:"name"`
+	}{id, title}, &struct{}{}, nil)
+}
+
+func resumeRemoteCodexThread(rpc *stdioRPC, thread codexThread, cwd string) (codexLoadedThread, error) {
+	var resumed codexLoadedThread
+	if thread.Status.Type == "active" {
+		return resumed, errors.New("Codex 会话已有进行中的一轮")
+	}
+	if err := rpc.call("thread/resume", struct {
+		ThreadID     string `json:"threadId"`
+		ExcludeTurns bool   `json:"excludeTurns"`
+	}{thread.ID, true}, &resumed, nil); err != nil {
+		return resumed, err
+	}
+	if !resumed.Thread.inWorkspace(thread.ID, cwd) || !codexCWDMatches(resumed.CWD, cwd) {
+		return resumed, errors.New("Codex 恢复的会话不在指定工作区")
+	}
+	if resumed.Thread.Status.Type == "active" || (resumed.Thread.CanSendInput != nil && !*resumed.Thread.CanSendInput) {
+		return resumed, errors.New("Codex 会话目前不接受网页输入")
+	}
+	return resumed, nil
+}
+
+func remoteCodexMetadata(thread codexThread, models []remoteModel, model, thinking string) remoteView {
+	view := remoteView{SessionID: thread.ID, Models: models}
+	if validLabel(thread.Name, 512) {
+		view.Title = thread.Name
+	}
+	if validLabel(model, 512) {
+		view.Model = model
+	}
+	if validLabel(thinking, 512) {
+		view.Thinking = thinking
+	}
+	for _, item := range models {
+		if item.ID == view.Model {
+			view.ThinkingLevels = item.ThinkingLevels
+			break
+		}
+	}
+	return view
 }
 
 func codexCWDMatches(found, expected string) bool {
@@ -145,29 +273,29 @@ func (thread codexThread) inWorkspace(id, cwd string) bool {
 	return thread.ID == id && id != "" && !thread.Ephemeral && codexCWDMatches(thread.CWD, cwd)
 }
 
-func readCodexThread(rpc *stdioRPC, id, cwd string, includeTurns bool) (codexThread, error) {
+func readCodexThread(rpc *stdioRPC, id, cwd string) (codexThread, error) {
 	var response struct {
 		Thread codexThread `json:"thread"`
 	}
-	err := rpc.call("thread/read", struct {
+	if err := rpc.call("thread/read", struct {
 		ThreadID     string `json:"threadId"`
 		IncludeTurns bool   `json:"includeTurns"`
-	}{id, includeTurns}, &response, nil)
-	if err != nil {
+	}{id, false}, &response, nil); err != nil {
 		return codexThread{}, err
 	}
 	if !response.Thread.inWorkspace(id, cwd) {
 		return codexThread{}, errors.New("Codex 会话不在指定工作区")
 	}
-	if includeTurns && response.Thread.Turns == nil {
-		return codexThread{}, errors.New("Codex thread/read 未返回历史数组")
-	}
-	response.Thread.turnsLoaded = includeTurns
 	return response.Thread, nil
 }
 
-func listRemoteCodexModels(rpc *stdioRPC, provider, requested string) ([]remoteModel, error) {
-	models := []remoteModel{}
+type codexModelListing struct {
+	items        []remoteModel
+	defaultModel string
+}
+
+func listRemoteCodexModels(rpc *stdioRPC, provider string) (codexModelListing, error) {
+	models := codexModelListing{items: []remoteModel{}}
 	seen := make(map[string]struct{})
 	var cursor *string
 	for {
@@ -175,6 +303,10 @@ func listRemoteCodexModels(rpc *stdioRPC, provider, requested string) ([]remoteM
 			Data []struct {
 				Model       string `json:"model"`
 				DisplayName string `json:"displayName"`
+				IsDefault   bool   `json:"isDefault"`
+				Efforts     []struct {
+					ID string `json:"reasoningEffort"`
+				} `json:"supportedReasoningEfforts"`
 			} `json:"data"`
 			NextCursor *string `json:"nextCursor"`
 		}
@@ -183,10 +315,10 @@ func listRemoteCodexModels(rpc *stdioRPC, provider, requested string) ([]remoteM
 			Cursor   *string `json:"cursor,omitempty"`
 			Limit    int     `json:"limit"`
 		}{provider, cursor, 100}, &response, nil); err != nil {
-			return nil, err
+			return codexModelListing{}, err
 		}
 		if response.Data == nil {
-			return nil, errors.New("Codex model/list 未返回模型数组")
+			return codexModelListing{}, errors.New("Codex model/list 未返回模型数组")
 		}
 		for _, model := range response.Data {
 			// turn/start 使用 model 字段中的实际标识，不使用展示 ID。
@@ -197,121 +329,42 @@ func listRemoteCodexModels(rpc *stdioRPC, provider, requested string) ([]remoteM
 			if !validLabel(name, 512) {
 				name = model.Model
 			}
-			models = append(models, remoteModel{ID: model.Model, Name: name})
+			option := remoteModel{ID: model.Model, Name: name}
+			for _, effort := range model.Efforts {
+				if validLabel(effort.ID, 512) && !slices.ContainsFunc(option.ThinkingLevels, func(o remoteOption) bool { return o.ID == effort.ID }) {
+					option.ThinkingLevels = append(option.ThinkingLevels, remoteOption{ID: effort.ID, Label: effort.ID})
+				}
+			}
+			models.items = append(models.items, option)
+			if model.IsDefault && models.defaultModel == "" {
+				models.defaultModel = option.ID
+			}
 		}
 		if response.NextCursor == nil {
 			break
 		}
 		cursor = response.NextCursor
 		if _, repeat := seen[*cursor]; repeat {
-			return nil, errors.New("Codex model/list 返回重复分页游标")
+			return codexModelListing{}, errors.New("Codex model/list 返回重复分页游标")
 		}
 		seen[*cursor] = struct{}{}
-	}
-	if requested != "" && !slices.ContainsFunc(models, func(model remoteModel) bool { return model.ID == requested }) {
-		return nil, errors.New("所选模型不在本机 Codex 当前模型列表中")
 	}
 	return models, nil
 }
 
-func remoteCodexHistory(rpc *stdioRPC, cwd string, thread codexThread) ([]remoteMessage, error) {
-	messages := []remoteMessage{}
-	remaining := codexTranscriptBytes
-	add := func(item codexHistoryItem) bool {
-		message := item.message()
-		if message.Text != "" {
-			if len(message.Text) > remaining {
-				if len(messages) != 0 {
-					return true
-				}
-				start := len(message.Text) - remaining
-				for !utf8.RuneStart(message.Text[start]) {
-					start++
-				}
-				message.Text = strings.Clone(message.Text[start:])
-			}
-			remaining -= len(message.Text)
-			messages = append(messages, message)
-		}
-		return remaining == 0 || len(messages) == codexTranscriptMessages
+func validateCodexSelection(models []remoteModel, currentModel string, req remoteRequest) error {
+	model := currentModel
+	if req.Model != "" {
+		model = req.Model
 	}
-	if thread.HistoryMode == "paginated" {
-		seen := make(map[string]struct{})
-		var cursor *string
-		for {
-			var page struct {
-				Data []struct {
-					Item codexHistoryItem `json:"item"`
-				} `json:"data"`
-				NextCursor *string `json:"nextCursor"`
-			}
-			if err := rpc.call("thread/items/list", struct {
-				ThreadID      string  `json:"threadId"`
-				Cursor        *string `json:"cursor,omitempty"`
-				SortDirection string  `json:"sortDirection"`
-				Limit         int     `json:"limit"`
-			}{thread.ID, cursor, "desc", 50}, &page, nil); err != nil {
-				return nil, err
-			}
-			if page.Data == nil {
-				return nil, errors.New("Codex thread/items/list 未返回历史数组")
-			}
-			finished := false
-			for _, entry := range page.Data {
-				if add(entry.Item) {
-					finished = true
-					break
-				}
-			}
-			if finished || page.NextCursor == nil {
-				break
-			}
-			cursor = page.NextCursor
-			if _, repeat := seen[*cursor]; repeat {
-				return nil, errors.New("Codex thread/items/list 返回重复分页游标")
-			}
-			seen[*cursor] = struct{}{}
-		}
-	} else {
-		if !thread.turnsLoaded {
-			var err error
-			thread, err = readCodexThread(rpc, thread.ID, cwd, true)
-			if err != nil {
-				return nil, err
-			}
-		}
-	history:
-		for i := len(thread.Turns) - 1; i >= 0; i-- {
-			items := thread.Turns[i].Items
-			for j := len(items) - 1; j >= 0; j-- {
-				if add(items[j]) {
-					break history
-				}
-			}
-		}
+	index := slices.IndexFunc(models, func(item remoteModel) bool { return item.ID == model })
+	if req.Model != "" && index == -1 {
+		return errors.New("所选模型不在本机 Codex 当前模型列表中")
 	}
-	slices.Reverse(messages)
-	return messages, nil
-}
-
-func (item codexHistoryItem) message() remoteMessage {
-	switch item.Type {
-	case "agentMessage":
-		return remoteMessage{Role: "assistant", Text: item.Text}
-	case "userMessage":
-		var text strings.Builder
-		for _, part := range item.Content {
-			if part.Type == "text" && part.Text != "" {
-				if text.Len() != 0 {
-					text.WriteByte('\n')
-				}
-				text.WriteString(part.Text)
-			}
-		}
-		return remoteMessage{Role: "user", Text: text.String()}
-	default:
-		return remoteMessage{}
+	if req.Thinking != "" && (index == -1 || !slices.ContainsFunc(models[index].ThinkingLevels, func(item remoteOption) bool { return item.ID == req.Thinking })) {
+		return errors.New("所选推理强度不受当前 Codex 模型支持")
 	}
+	return nil
 }
 
 type codexTurnStatus struct {
@@ -365,7 +418,8 @@ func sendCodexTurn(rpc *stdioRPC, req remoteRequest, ask askRemote) error {
 		ThreadID string       `json:"threadId"`
 		Input    [1]textInput `json:"input"`
 		Model    string       `json:"model,omitempty"`
-	}{req.SessionID, [1]textInput{{"text", req.Prompt, []struct{}{}}}, req.Model}, &response, func(method string, params json.RawMessage) error {
+		Effort   string       `json:"effort,omitempty"`
+	}{req.SessionID, [1]textInput{{"text", req.Prompt, []struct{}{}}}, req.Model, req.Thinking}, &response, func(method string, params json.RawMessage) error {
 		_, err := notify(method, params)
 		return err
 	}); err != nil {

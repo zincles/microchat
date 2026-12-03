@@ -16,13 +16,19 @@ func readCodexWorkspace(ctx context.Context, executable string, listing *workspa
 	defer os.RemoveAll(dir)
 
 	return runStdioRPC(ctx, "Codex", executable, dir, []string{"app-server", "--stdio"}, false, func(rpc *stdioRPC) error {
-		if err := initializeCodex(rpc); err != nil {
+		init, err := initializeCodexApp(rpc, nil)
+		if err != nil {
 			return err
 		}
-		if err := listCodexThreads(rpc, listing, false); err != nil || listing.project != "" {
+		if err := listCodexThreads(rpc, listing, false); err != nil {
 			return err
 		}
-		return listCodexThreads(rpc, listing, true)
+		if listing.project == "" {
+			if err := listCodexThreads(rpc, listing, true); err != nil {
+				return err
+			}
+		}
+		return listEmptyCodexThreads(rpc, listing, init.Home)
 	})
 }
 
@@ -36,23 +42,32 @@ type codexCapabilities struct {
 }
 
 func initializeCodexClient(rpc *stdioRPC, capabilities *codexCapabilities) error {
-	var init *struct{}
+	_, err := initializeCodexApp(rpc, capabilities)
+	return err
+}
+
+type codexInitialization struct {
+	Home string `json:"codexHome"`
+}
+
+func initializeCodexApp(rpc *stdioRPC, capabilities *codexCapabilities) (*codexInitialization, error) {
+	var init *codexInitialization
 	request := struct {
 		ClientInfo   map[string]string  `json:"clientInfo"`
 		Capabilities *codexCapabilities `json:"capabilities,omitempty"`
-	}{map[string]string{"name": "microchat-runner", "version": "0.1.0"}, capabilities}
+	}{map[string]string{"name": codexClientName, "version": "0.1.0"}, capabilities}
 	if err := rpc.call("initialize", request, &init, nil); err != nil {
-		return err
+		return nil, err
 	}
 	if init == nil {
-		return errors.New("Codex 未返回初始化结果")
+		return nil, errors.New("Codex 未返回初始化结果")
 	}
 	if err := rpc.send.Encode(struct {
 		Method string `json:"method"`
 	}{"initialized"}); err != nil {
-		return fmt.Errorf("initialized: %w", err)
+		return nil, fmt.Errorf("initialized: %w", err)
 	}
-	return nil
+	return init, nil
 }
 
 func listCodexThreads(rpc *stdioRPC, listing *workspaceListing, archived bool) error {

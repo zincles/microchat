@@ -69,11 +69,24 @@ func (s *Server) updateRunnerControlLocked(entry *runnerConnection, digest *[sha
 		return
 	}
 	if catalogChanged {
-		for _, job := range s.runners.conversation {
-			if job.owner == entry.control && !job.request.sharedBy(entry.agents) {
-				s.removeRunnerJobLocked(job)
-			}
+		s.pruneRunnerJobsLocked(entry)
+	}
+}
+
+func (s *Server) pruneRunnerJobsLocked(entry *runnerConnection) {
+	if entry.control == nil {
+		return
+	}
+	for _, job := range s.runners.conversation {
+		if job.owner != entry.control || job.request.sharedBy(entry) {
+			continue
 		}
+		// 取消共享的快照可能先于回执到达。只保留已领取的移除任务及其无正文的成功回执。
+		if job.request.Action == "remove_workspace" && job.claimed && job.status.State != "failed" &&
+			entry.canManageWorkspaces() && job.request.canManageAgent(entry.agents) {
+			continue
+		}
+		s.removeRunnerJobLocked(job)
 	}
 }
 

@@ -3,10 +3,10 @@ import { shallowRef, watch } from "vue";
 import { VBtn } from "vuetify/components";
 import RequestLoading from "./RequestLoading.vue";
 import { sharedApi } from "../utils/prefs.ts";
-import type { RunnerConversationTarget, RunnerDevice } from "../api/types.ts";
+import type { RunnerConversationTarget, RunnerDevice, RunnerProjectAction } from "../api/types.ts";
 
 const props = defineProps<{ revision: number; selected?: RunnerConversationTarget | null }>();
-const emit = defineEmits<{ select: [target: RunnerConversationTarget] }>();
+const emit = defineEmits<{ select: [target: RunnerConversationTarget]; manage: [task: RunnerProjectAction] }>();
 const devices = shallowRef<RunnerDevice[] | null>(null);
 const failed = shallowRef(false);
 const retry = shallowRef(0);
@@ -46,6 +46,7 @@ watch([() => props.revision, retry], async (_current, _previous, onCleanup) => {
 
 <template>
   <section id="project-runners" class="sidebar-history" aria-label="Runner 设备">
+    <VBtn v-if="devices !== null && !failed" type="button" size="small" variant="text" @click="retry++">刷新设备</VBtn>
     <RequestLoading v-if="devices === null && !failed" label="正在读取设备" />
     <div v-if="failed" class="empty" role="status">
       设备列表读取失败
@@ -64,13 +65,27 @@ watch([() => props.revision, retry], async (_current, _previous, onCleanup) => {
         <template v-else>
           <details v-for="agent in device.agents" :key="agent.id" class="runner-agent">
             <summary>{{ agent.name }}</summary>
-            <p v-if="agent.status === 'not_shared'" class="catalog-note">设备本地未开启工作区共享</p>
+            <VBtn v-if="device.workspace_management && ['omp', 'codex'].includes(agent.id) && agent.status !== 'unavailable'"
+              type="button" variant="text" size="small" @click="emit('manage', {
+                action: 'add_workspace', runner_id: device.id, runnerName: device.name, agent_id: agent.id, agentName: agent.name,
+              })">添加工作区</VBtn>
+            <p v-if="agent.status === 'not_shared'" class="catalog-note">暂无共享的工作区</p>
             <p v-else-if="agent.status === 'unavailable'" class="catalog-note">暂时无法读取工作区列表</p>
             <template v-else-if="agent.status === 'ready'">
               <p v-if="agent.workspaces.length === 0" class="catalog-note">暂无共享的工作区</p>
               <template v-else>
                 <details v-for="workspace in agent.workspaces" :key="workspace.id" class="runner-workspace">
                   <summary>{{ workspace.name }}</summary>
+                  <div class="workspace-actions">
+                    <VBtn v-if="['omp', 'codex'].includes(agent.id)" type="button" variant="text" size="small" @click="emit('manage', {
+                      action: 'create', runner_id: device.id, runnerName: device.name, agent_id: agent.id, agentName: agent.name,
+                      workspace_id: workspace.id, workspaceName: workspace.name,
+                    })">新建会话</VBtn>
+                    <VBtn v-if="device.workspace_management && ['omp', 'codex'].includes(agent.id)" type="button" variant="text" size="small" @click="emit('manage', {
+                      action: 'remove_workspace', runner_id: device.id, runnerName: device.name, agent_id: agent.id, agentName: agent.name,
+                      workspace_id: workspace.id, workspaceName: workspace.name,
+                    })">移除</VBtn>
+                  </div>
                   <p v-if="workspace.sessions === null" class="catalog-note">暂时无法读取此工作区的会话</p>
                   <p v-else-if="workspace.sessions.length === 0" class="catalog-note">暂无已保存的会话</p>
                   <ul v-else class="runner-sessions" aria-label="已保存的会话">
@@ -127,6 +142,7 @@ watch([() => props.revision, retry], async (_current, _previous, onCleanup) => {
 .runner-agent + .runner-agent,
 .runner-workspace + .runner-workspace { margin-top: calc(var(--chat-space) / 2); }
 .runner-workspace { margin-inline-start: var(--chat-space); }
+.workspace-actions { display: flex; flex-wrap: wrap; gap: calc(var(--chat-space) / 4); }
 .catalog-note, .runner-sessions {
   margin: 0;
   padding-block: calc(var(--chat-space) / 2);

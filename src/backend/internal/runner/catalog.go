@@ -10,6 +10,11 @@ const (
 	CatalogLimit     = 4 << 20
 )
 
+type Catalog struct {
+	Agents              []Agent `json:"agents"`
+	WorkspaceManagement bool    `json:"workspace_management,omitempty"`
+}
+
 type Agent struct {
 	ID         string      `json:"id"`
 	Name       string      `json:"name"`

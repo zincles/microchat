@@ -183,17 +183,27 @@ export interface RunnerDevice {
   os: string;
   arch: string;
   agents?: RunnerAgent[] | null;
+  workspace_management?: boolean;
 }
 
-export interface RunnerConversationRequest {
+interface RunnerWorkspaceAddress {
   agent_id: string;
   workspace_id: string;
-  session_id: string;
-  prompt?: string;
-  model?: string;
 }
 
-export interface RunnerConversationTarget extends Pick<RunnerConversationRequest, "agent_id" | "workspace_id" | "session_id"> {
+interface RunnerSessionAddress extends RunnerWorkspaceAddress {
+  session_id: string;
+}
+
+export type RunnerConversationRequest =
+  | (RunnerSessionAddress & { action?: undefined; prompt?: string; model?: string; thinking?: string })
+  | (RunnerSessionAddress & { action: "history"; before: string })
+  | (RunnerSessionAddress & { action: "rename"; title: string })
+  | (RunnerWorkspaceAddress & { action: "create" | "remove_workspace" })
+  | { action: "browse"; directory?: string; before?: string }
+  | { action: "add_workspace"; agent_id: string; directory: string };
+
+export interface RunnerConversationTarget extends RunnerSessionAddress {
   runner_id: string;
   title: string;
   runnerName: string;
@@ -201,10 +211,47 @@ export interface RunnerConversationTarget extends Pick<RunnerConversationRequest
   workspaceName: string;
 }
 
+export type RunnerProjectAction = {
+  runner_id: string;
+  runnerName: string;
+  agent_id: string;
+  agentName: string;
+} & (
+  | { action: "add_workspace" }
+  | { action: "create" | "remove_workspace"; workspace_id: string; workspaceName: string }
+);
+
+export interface RunnerOption {
+  id: string;
+  label: string;
+}
+
+export interface RunnerMessage {
+  id?: string;
+  role: "user" | "assistant";
+  text: string;
+}
+
+export interface RunnerDirectory {
+  id: string;
+  name: string;
+  parent?: string;
+  entries: { id: string; name: string }[];
+  next?: string;
+}
+
 export interface RunnerConversationView {
-  messages: { role: "user" | "assistant"; text: string }[];
-  models: { id: string; name: string }[];
+  messages?: RunnerMessage[];
+  models?: { id: string; name: string; thinking_levels?: RunnerOption[] }[];
   model?: string;
+  thinking?: string;
+  thinking_levels?: RunnerOption[];
+  session_id?: string;
+  title?: string;
+  before?: string;
+  directory?: RunnerDirectory;
+  sync_pending?: boolean;
+  read_only?: boolean;
 }
 
 export interface RunnerApproval {

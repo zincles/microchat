@@ -19,13 +19,18 @@ import (
 const runnerLease = 45 * time.Second
 
 type runnerConnection struct {
-	device    runner.Device
-	key       string
-	agents    []runner.Agent
-	cancel    context.CancelFunc
-	expiresAt time.Time
-	timer     *time.Timer
-	control   *runnerControl
+	device              runner.Device
+	key                 string
+	agents              []runner.Agent
+	workspaceManagement bool
+	cancel              context.CancelFunc
+	expiresAt           time.Time
+	timer               *time.Timer
+	control             *runnerControl
+}
+
+func (entry *runnerConnection) canManageWorkspaces() bool {
+	return entry.workspaceManagement && entry.device.OS == "linux"
 }
 
 type runnerConnections struct {
@@ -144,6 +149,7 @@ func (s *Server) runnerHeartbeat(w http.ResponseWriter, r *http.Request) {
 		next := &runnerConnection{key: key}
 		if entry != nil {
 			cancel = entry.cancel
+			changed = changed || entry.workspaceManagement
 			next.agents = entry.agents
 			s.clearRunnerControlLocked(entry)
 			if entry.timer != nil {
@@ -154,7 +160,11 @@ func (s *Server) runnerHeartbeat(w http.ResponseWriter, r *http.Request) {
 		s.runners.byID[device.ID] = entry
 		entry.timer = time.AfterFunc(runnerLease, func() { s.expireRunner(device.ID, entry) })
 	}
+	managed := entry.canManageWorkspaces()
 	entry.device = device
+	if managed && !entry.canManageWorkspaces() {
+		s.pruneRunnerJobsLocked(entry)
+	}
 	entry.expiresAt = now.Add(runnerLease)
 	s.runners.mu.Unlock()
 	if cancel != nil {
@@ -211,14 +221,15 @@ func (s *Server) releaseRunner(w http.ResponseWriter, r *http.Request) {
 
 type runnerView struct {
 	runner.Device
-	Agents []runner.Agent `json:"agents"`
+	Agents              []runner.Agent `json:"agents"`
+	WorkspaceManagement bool           `json:"workspace_management,omitempty"`
 }
 
 func (s *Server) listRunners(w http.ResponseWriter, _ *http.Request) {
 	s.runners.mu.Lock()
 	devices := make([]runnerView, 0, len(s.runners.byID))
 	for _, entry := range s.runners.byID {
-		devices = append(devices, runnerView{Device: entry.device, Agents: entry.agents})
+		devices = append(devices, runnerView{Device: entry.device, Agents: entry.agents, WorkspaceManagement: entry.canManageWorkspaces()})
 	}
 	s.runners.mu.Unlock()
 	slices.SortFunc(devices, func(a, b runnerView) int {

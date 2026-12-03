@@ -10,6 +10,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -99,7 +101,38 @@ func resolveProject(dir string) (string, error) {
 	return resolved, nil
 }
 
-func runCatalog(ctx context.Context, client *http.Client, header http.Header, endpoint string, ompProjects, codexProjects projectList, registered <-chan struct{}, local *atomic.Pointer[localCatalog]) {
+type catalogRefresh struct {
+	action, agent, workspace, session, title string
+	result                                   chan bool
+}
+
+// 发布成功是指服务端收到了包含本次变化的目录，不只是工作机已完成写入。
+func (r catalogRefresh) reflected(agents []catalogAgent) bool {
+	for _, agent := range agents {
+		if agent.ID != r.agent || agent.Status == "unavailable" {
+			continue
+		}
+		for _, workspace := range agent.Workspaces {
+			if workspace.ID != r.workspace {
+				continue
+			}
+			switch r.action {
+			case "add_workspace":
+				return true
+			case "create", "rename":
+				return slices.ContainsFunc(workspace.Sessions, func(session catalogSession) bool {
+					return session.ID == r.session && session.Title == r.title
+				})
+			default:
+				return false
+			}
+		}
+		return r.action == "remove_workspace"
+	}
+	return false
+}
+
+func runCatalog(ctx context.Context, client *http.Client, header http.Header, endpoint string, ompProjects, codexProjects projectList, registered <-chan struct{}, local *atomic.Pointer[localCatalog], workspaces *runnerWorkspaces, refresh <-chan catalogRefresh) {
 	select {
 	case <-ctx.Done():
 		return
@@ -107,16 +140,16 @@ func runCatalog(ctx context.Context, client *http.Client, header http.Header, en
 	}
 	ticker := time.NewTicker(catalogInterval)
 	shareAll := len(ompProjects)+len(codexProjects) == 0
-	namespace := uuid.New()
 	defer ticker.Stop()
 	var ompProblem, codexProblem, reportProblem string
+	var refreshed catalogRefresh
 	for ctx.Err() == nil {
 		agents := make([]catalogAgent, 0, 2)
-		omp, ompErr := discoverAgent(ctx, "omp", "OMP", ompProjects, shareAll, namespace, readOMPWorkspace)
+		omp, ompErr := discoverManagedAgent(ctx, "omp", "OMP", ompProjects, shareAll, workspaces, readOMPWorkspace)
 		if omp != nil {
 			agents = append(agents, *omp)
 		}
-		codex, codexErr := discoverAgent(ctx, "codex", "Codex", codexProjects, shareAll, namespace, readCodexWorkspace)
+		codex, codexErr := discoverManagedAgent(ctx, "codex", "Codex", codexProjects, shareAll, workspaces, readCodexWorkspace)
 		if codex != nil {
 			agents = append(agents, *codex)
 		}
@@ -127,8 +160,9 @@ func runCatalog(ctx context.Context, client *http.Client, header http.Header, en
 		logCatalogFailure("Codex 目录发现", codexErr, &codexProblem)
 		local.Store(&localCatalog{agents: agents})
 		payload, err := json.Marshal(struct {
-			Agents []catalogAgent `json:"agents"`
-		}{agents})
+			Agents              []catalogAgent `json:"agents"`
+			WorkspaceManagement bool           `json:"workspace_management,omitempty"`
+		}{agents, workspaces.enabled})
 		if err == nil {
 			err = requestHTTP(ctx, client, header, http.MethodPut, endpoint, payload)
 		}
@@ -136,10 +170,15 @@ func runCatalog(ctx context.Context, client *http.Client, header http.Header, en
 			return
 		}
 		logCatalogFailure("Runner 目录上报（不影响设备连接）", err, &reportProblem)
+		if refreshed.result != nil {
+			refreshed.result <- err == nil && refreshed.reflected(agents)
+		}
+		refreshed = catalogRefresh{}
 		select {
 		case <-ctx.Done():
 			return
 		case <-registered:
+		case refreshed = <-refresh:
 		case <-ticker.C:
 		}
 	}
@@ -263,7 +302,7 @@ func listOMPSessions(acp *stdioRPC, listing *workspaceListing) error {
 			if s == nil {
 				continue
 			}
-			if title := session.Title; validLabel(title, 512) {
+			if title := strings.TrimSpace(session.Title); validLabel(title, 512) {
 				s.Title = title
 			}
 			if stamp := session.UpdatedAt; stamp != "" {

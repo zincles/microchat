@@ -45,9 +45,7 @@ func (s *Server) putRunnerCatalog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var snapshot struct {
-		Agents []runner.Agent `json:"agents"`
-	}
+	var snapshot runner.Catalog
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, runner.CatalogLimit))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&snapshot); err != nil || dec.Decode(new(json.RawMessage)) != io.EOF {
@@ -66,9 +64,10 @@ func (s *Server) putRunnerCatalog(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "Runner 登记已变更")
 		return
 	}
-	changed := !runner.EqualCatalog(entry.agents, snapshot.Agents)
+	changed := entry.workspaceManagement != snapshot.WorkspaceManagement || !runner.EqualCatalog(entry.agents, snapshot.Agents)
 	if changed {
 		entry.agents = snapshot.Agents
+		entry.workspaceManagement = snapshot.WorkspaceManagement
 	}
 	s.updateRunnerControlLocked(entry, digest, changed)
 	s.runners.mu.Unlock()

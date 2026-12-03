@@ -25,31 +25,48 @@ const (
 	remotePollInterval = time.Second
 	remoteJobTimeout   = 10 * time.Minute
 	remoteResultLimit  = 4 << 20
+	remotePageBytes    = 512 << 10
+	remotePageMessages = 48
 )
 
 type remoteRequest struct {
 	ID          string `json:"id"`
+	Action      string `json:"action,omitempty"`
 	AgentID     string `json:"agent_id"`
 	WorkspaceID string `json:"workspace_id"`
 	SessionID   string `json:"session_id"`
 	Prompt      string `json:"prompt,omitempty"`
 	Model       string `json:"model,omitempty"`
+	Thinking    string `json:"thinking,omitempty"`
+	Title       string `json:"title,omitempty"`
+	Before      string `json:"before,omitempty"`
+	Directory   string `json:"directory,omitempty"`
 }
 
 type remoteView struct {
-	Messages []remoteMessage `json:"messages"`
-	Models   []remoteModel   `json:"models"`
-	Model    string          `json:"model,omitempty"`
+	Messages       []remoteMessage  `json:"messages"`
+	Models         []remoteModel    `json:"models"`
+	Model          string           `json:"model,omitempty"`
+	Thinking       string           `json:"thinking,omitempty"`
+	ThinkingLevels []remoteOption   `json:"thinking_levels,omitempty"`
+	SessionID      string           `json:"session_id,omitempty"`
+	Title          string           `json:"title,omitempty"`
+	Before         string           `json:"before,omitempty"`
+	Directory      *remoteDirectory `json:"directory,omitempty"`
+	SyncPending    bool             `json:"sync_pending,omitempty"`
+	ReadOnly       bool             `json:"read_only,omitempty"`
 }
 
 type remoteMessage struct {
 	Role string `json:"role"`
 	Text string `json:"text"`
+	ID   string `json:"id,omitempty"`
 }
 
 type remoteModel struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID             string         `json:"id"`
+	Name           string         `json:"name"`
+	ThinkingLevels []remoteOption `json:"thinking_levels,omitempty"`
 }
 
 type remoteApproval struct {
@@ -77,7 +94,7 @@ func (c *localCatalog) locate(req remoteRequest) (string, error) {
 				continue
 			}
 			for _, workspace := range agent.Workspaces {
-				if workspace.ID != req.WorkspaceID || !slices.ContainsFunc(workspace.Sessions, func(s catalogSession) bool { return s.ID == req.SessionID }) {
+				if workspace.ID != req.WorkspaceID || (req.Action != "create" && !slices.ContainsFunc(workspace.Sessions, func(s catalogSession) bool { return s.ID == req.SessionID })) {
 					continue
 				}
 				if dir, err := resolveProject(workspace.dir); err == nil && dir == workspace.dir {
@@ -97,7 +114,7 @@ func validControlOrigin(server *url.URL) bool {
 	return net.ParseIP(server.Hostname()).IsLoopback()
 }
 
-func runRemote(ctx context.Context, client *http.Client, header http.Header, endpoint *url.URL, catalog *atomic.Pointer[localCatalog]) {
+func runRemote(ctx context.Context, client *http.Client, header http.Header, endpoint *url.URL, catalog *atomic.Pointer[localCatalog], workspaces *runnerWorkspaces, refresh chan<- catalogRefresh) {
 	ticker := time.NewTicker(remotePollInterval)
 	defer ticker.Stop()
 	var problem string
@@ -106,7 +123,7 @@ func runRemote(ctx context.Context, client *http.Client, header http.Header, end
 			var req remoteRequest
 			code, err := remoteGet(ctx, client, header, endpoint.JoinPath("next").String(), &req)
 			if err == nil && code == http.StatusOK {
-				err = handleRemote(ctx, client, header, endpoint, catalog.Load(), req)
+				err = handleRemote(ctx, client, header, endpoint, catalog.Load(), workspaces, refresh, req)
 			}
 			if ctx.Err() != nil {
 				return
@@ -121,19 +138,25 @@ func runRemote(ctx context.Context, client *http.Client, header http.Header, end
 	}
 }
 
-func handleRemote(ctx context.Context, client *http.Client, header http.Header, endpoint *url.URL, catalog *localCatalog, req remoteRequest) error {
+func handleRemote(ctx context.Context, client *http.Client, header http.Header, endpoint *url.URL, catalog *localCatalog, workspaces *runnerWorkspaces, refresh chan<- catalogRefresh, req remoteRequest) error {
 	if id, err := uuid.Parse(req.ID); err != nil || req.ID != id.String() {
 		return errors.New("无效的远程请求标识")
 	}
 	job := endpoint.JoinPath(req.ID)
 	jobCtx, cancel := context.WithTimeout(ctx, remoteJobTimeout)
 	defer cancel()
-	ask := func(approval remoteApproval) (string, error) {
-		return askForRemoteApproval(jobCtx, client, header, job.JoinPath("approval").String(), approval)
+	var ask askRemote
+	if req.Action == "" && req.Prompt != "" {
+		ask = func(approval remoteApproval) (string, error) {
+			return askForRemoteApproval(jobCtx, client, header, job.JoinPath("approval").String(), approval)
+		}
 	}
-	view, err := runNativeConversation(jobCtx, catalog, req, ask)
+	view, err := executeRemoteJob(jobCtx, catalog, workspaces, req, ask)
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	if err == nil && req.changesCatalog() {
+		view.SyncPending = !publishCatalogNow(ctx, refresh, workspaces, req, view)
 	}
 	var response struct {
 		Result *remoteView `json:"result,omitempty"`
@@ -167,18 +190,58 @@ func handleRemote(ctx context.Context, client *http.Client, header http.Header, 
 	if err != nil {
 		return err
 	}
-	// 只丢弃最早的完整消息；不发送残缺的 JSON 或掩盖 Agent 的终态。
-	for len(payload) > remoteResultLimit && response.Result != nil && len(view.Messages) > 1 {
-		view.Messages = view.Messages[len(view.Messages)/2:]
-		payload, err = json.Marshal(response)
-		if err != nil {
-			return err
-		}
-	}
 	if len(payload) > remoteResultLimit {
 		payload = []byte(`{"error":"原生会话返回的数据超过上限，请在工作机查看完整结果"}`)
 	}
 	return requestHTTP(ctx, client, header, http.MethodPut, job.JoinPath("result").String(), payload)
+}
+
+func (req remoteRequest) changesCatalog() bool {
+	switch req.Action {
+	case "create", "rename", "add_workspace", "remove_workspace":
+		return true
+	default:
+		return false
+	}
+}
+
+func publishCatalogNow(ctx context.Context, refresh chan<- catalogRefresh, w *runnerWorkspaces, req remoteRequest, view remoteView) bool {
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	expected := catalogRefresh{action: req.Action, agent: req.AgentID, workspace: req.WorkspaceID, session: view.SessionID, title: view.Title, result: make(chan bool, 1)}
+	if req.Action == "add_workspace" {
+		loc, err := w.decodeDirectory(req.Directory, false)
+		if err != nil {
+			return false
+		}
+		path := filepath.Join(w.roots[loc.Root].path, loc.Relative)
+		expected.workspace = uuid.NewSHA1(w.namespace, []byte(path)).String()
+	}
+	select {
+	case refresh <- expected:
+	case <-ctx.Done():
+		return false
+	}
+	select {
+	case synced := <-expected.result:
+		return synced
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func executeRemoteJob(ctx context.Context, catalog *localCatalog, workspaces *runnerWorkspaces, req remoteRequest, ask askRemote) (remoteView, error) {
+	switch req.Action {
+	case "browse":
+		directory, err := workspaces.browse(ctx, req.Directory, req.Before)
+		return remoteView{Directory: directory}, err
+	case "add_workspace", "remove_workspace":
+		return remoteView{}, workspaces.change(catalog, req)
+	case "", "create", "rename", "history":
+		return runNativeConversation(ctx, catalog, req, ask)
+	default:
+		return remoteView{}, errors.New("不支持的 Runner 操作")
+	}
 }
 
 func runNativeConversation(ctx context.Context, catalog *localCatalog, req remoteRequest, ask askRemote) (remoteView, error) {

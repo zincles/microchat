@@ -24,6 +24,7 @@ import AccountPane from "./components/AccountPane.vue";
 import ImageWorkspace from "./components/ImageWorkspace.vue";
 import SessionBar from "./components/SessionBar.vue";
 import RunnerConversation from "./components/RunnerConversation.vue";
+import RunnerProjectDialog from "./components/RunnerProjectDialog.vue";
 import SidebarToggle from "./components/SidebarToggle.vue";
 import AnswerTranscript from "./components/AnswerTranscript.vue";
 import MessageBubble from "./components/MessageBubble.vue";
@@ -56,10 +57,12 @@ import { usePreview } from "./composables/usePreview.ts";
 import { useCommands } from "./composables/useCommands.ts";
 import { useContextWorkspace } from "./composables/useContextWorkspace.ts";
 import { useLiveSync } from "./composables/useLiveSync.ts";
+import { provideRunnerControl } from "./composables/useRunnerControl.ts";
 import type { LiveSessionEvent } from "./api/types.ts";
 import { useSessionActions } from "./composables/useSessionActions.ts";
 import type {
-  CreateImageRequest, CreateSessionRequest, DeletionPlan, FlowActiveNode, FlowRunTrace, Message, RunnerConversationTarget, SessionView, TurnStatus,
+  CreateImageRequest, CreateSessionRequest, DeletionPlan, FlowActiveNode, FlowRunTrace, Message,
+  RunnerConversationTarget, RunnerConversationView, RunnerProjectAction, SessionView, TurnStatus,
 } from "./api/types.ts";
 import type { ChatSummary } from "./utils/chatrows.ts";
 import type {
@@ -169,8 +172,8 @@ const brandPrefs = ref(prefsSnapshot());
 const accountOpen = ref(false);
 const sidebarMode = shallowRef<"chat" | "image" | "project">("chat");
 const runnerTarget = shallowRef<RunnerConversationTarget | null>(null);
-const runnerKeys = new Map<string, string>();
-const runnerJobs = new Map<string, string>();
+const runnerInitial = shallowRef<RunnerConversationView>();
+const runnerProjectTask = shallowRef<RunnerProjectAction>();
 const runnerTargetKey = computed(() => {
   const target = runnerTarget.value;
   return target ? JSON.stringify([target.runner_id, target.agent_id, target.workspace_id, target.session_id]) : "";
@@ -190,6 +193,7 @@ const imageGroupId = computed(() => imageWorkGroup.value === undefined
   ? imageEntries.value[0]?.group_id : imageWorkGroup.value);
 const imageWorkJob = computed(() => imageEntries.value.find((job) => job.group_id === imageGroupId.value));
 watch([sidebarMode, accountOpen], () => { activeChatMenu.value = null; });
+watch(projectVisible, (visible) => { if (!visible) runnerProjectTask.value = undefined; });
 
 function selectSidebarMode(mode: typeof sidebarMode.value): void {
   const previousMode = sidebarMode.value;
@@ -201,12 +205,23 @@ function selectSidebarMode(mode: typeof sidebarMode.value): void {
   }
 }
 
-function openRunnerSession(target: RunnerConversationTarget): void {
+function openRunnerSession(target: RunnerConversationTarget, initial?: RunnerConversationView): void {
+  runnerInitial.value = initial;
   runnerTarget.value = target;
   selectSidebarMode("project");
   accountOpen.value = false;
   closeSettings();
   closeLeftDrawer();
+}
+
+function finishRunnerProject(view: RunnerConversationView): void {
+  const task = runnerProjectTask.value;
+  runnerProjectTask.value = undefined;
+  if (task?.action !== "create" || !view.session_id || sidebarMode.value !== "project") return;
+  openRunnerSession({
+    runner_id: task.runner_id, agent_id: task.agent_id, workspace_id: task.workspace_id, session_id: view.session_id,
+    title: view.title?.trim() || "未命名会话", runnerName: task.runnerName, agentName: task.agentName, workspaceName: task.workspaceName,
+  }, view);
 }
 
 function newImageDraft(): void {
@@ -1711,6 +1726,21 @@ function scheduleNonCurrentSidebarRefresh(): void {
 }
 
 const runnersRevision = shallowRef(0);
+provideRunnerControl((runnerId, request, result) => {
+  const { action } = request;
+  if (action !== "add_workspace" && action !== "remove_workspace" && action !== "create" && action !== "rename") return;
+  // 不改写目录缓存，只重读 Runner 发布的原生目录；SSE 也会通知其他页面/客户端。
+  runnersRevision.value++;
+  if (request.action === "remove_workspace") {
+    const target = runnerTarget.value;
+    if (target?.runner_id === runnerId && target.agent_id === request.agent_id && target.workspace_id === request.workspace_id) {
+      runnerTarget.value = null;
+      runnerInitial.value = undefined;
+    }
+  }
+  if (result.sync_pending) toast("已在 Runner 上完成，项目列表暂未同步。Runner 将自动重试；稍后可在左栏刷新设备。", "info");
+  else toast({ add_workspace: "已添加工作区", remove_workspace: "已移除工作区", create: "已新建本机会话", rename: "已重命名本机会话" }[action]);
+});
 const { onlineClients } = useLiveSync({
   api,
   onSessionChanged: (event: LiveSessionEvent) => {
@@ -1857,6 +1887,7 @@ onUnmounted(() => {
         @new-image="newImageDraft"
         @select-image="openImageJob"
         @select-runner-session="openRunnerSession"
+        @manage-runner-project="runnerProjectTask = $event"
         @load-more-images="imageJobs.loadMore()"
         @refresh-images="imageJobs.refresh()"
         @open-settings="() => { accountOpen = false; openSettings(); }"
@@ -1878,12 +1909,14 @@ onUnmounted(() => {
           <SidebarToggle v-if="imageVisible && (leftHidden || leftDrawerMode)" id="sidebar-open" @click="toggleLeftFromButton" />
         </template>
       </ImageWorkspace>
-      <RunnerConversation v-if="projectVisible" :key="runnerTargetKey" :target="runnerTarget"
-        :keys="runnerKeys" :jobs="runnerJobs">
+      <RunnerConversation v-if="projectVisible || runnerTarget" v-show="projectVisible" :key="runnerTargetKey" :target="runnerTarget"
+        :initial="runnerInitial" :active="projectVisible">
         <template #sidebar-toggle>
           <SidebarToggle v-if="leftHidden || leftDrawerMode" id="sidebar-open" @click="toggleLeftFromButton" />
         </template>
       </RunnerConversation>
+      <RunnerProjectDialog v-if="projectVisible && runnerProjectTask" :task="runnerProjectTask"
+        @close="runnerProjectTask = undefined" @done="finishRunnerProject" />
       <section id="chat-col" v-show="chatVisible">
     <ChatControls
       ref="chatControlsRef"
