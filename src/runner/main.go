@@ -22,11 +22,12 @@ import (
 
 func main() {
 	var ompProjects, codexProjects projectList
-	flag.Func("omp-project", "共享指定 OMP 工作区的会话目录（可重复）", ompProjects.add)
-	flag.Func("codex-project", "共享指定 Codex 工作区的会话目录（可重复）", codexProjects.add)
+	flag.Func("omp-project", "仅共享指定 OMP 工作区（可重复）", ompProjects.add)
+	flag.Func("codex-project", "仅共享指定 Codex 工作区（可重复）", codexProjects.add)
 	flag.Usage = func() {
 		fmt.Fprintln(flag.CommandLine.Output(), "用法: agent-runner [-omp-project <目录>]... [-codex-project <目录>]... <MicroChat 的 HTTP 或 HTTPS 地址>")
 		fmt.Fprintln(flag.CommandLine.Output(), "      agent-runner omp-check")
+		fmt.Fprintln(flag.CommandLine.Output(), "不指定工作区时，共享本机 Agent 会话记录里的所有工作区。")
 		flag.PrintDefaults()
 	}
 	flag.Parse()

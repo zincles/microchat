@@ -8,23 +8,22 @@ import (
 	"time"
 )
 
-func readCodexWorkspace(ctx context.Context, executable, project string) ([]catalogSession, error) {
+func readCodexWorkspace(ctx context.Context, executable string, listing *workspaceListing) error {
 	dir, err := os.MkdirTemp("", "microchat-codex-")
 	if err != nil {
-		return nil, fmt.Errorf("创建 Codex 临时工作目录: %w", err)
+		return fmt.Errorf("创建 Codex 临时工作目录: %w", err)
 	}
 	defer os.RemoveAll(dir)
 
-	var sessions []catalogSession
-	err = runStdioRPC(ctx, "Codex", executable, dir, []string{"app-server", "--stdio"}, false, func(rpc *stdioRPC) error {
+	return runStdioRPC(ctx, "Codex", executable, dir, []string{"app-server", "--stdio"}, false, func(rpc *stdioRPC) error {
 		if err := initializeCodex(rpc); err != nil {
 			return err
 		}
-		var err error
-		sessions, err = listCodexThreads(rpc, project)
-		return err
+		if err := listCodexThreads(rpc, listing, false); err != nil || listing.project != "" {
+			return err
+		}
+		return listCodexThreads(rpc, listing, true)
 	})
-	return sessions, err
 }
 
 func initializeCodex(rpc *stdioRPC) error {
@@ -45,15 +44,13 @@ func initializeCodex(rpc *stdioRPC) error {
 	return nil
 }
 
-func listCodexThreads(rpc *stdioRPC, project string) ([]catalogSession, error) {
+func listCodexThreads(rpc *stdioRPC, listing *workspaceListing, archived bool) error {
 	request := struct {
-		CWD      string  `json:"cwd"`
+		CWD      string  `json:"cwd,omitempty"`
 		Limit    int     `json:"limit"`
 		Archived bool    `json:"archived"`
 		Cursor   *string `json:"cursor,omitempty"`
-	}{CWD: project, Limit: workspaceSessionLimit}
-	sessions := make([]catalogSession, 0)
-	seenIDs := make(map[string]struct{})
+	}{CWD: listing.project, Limit: workspaceSessionLimit, Archived: archived}
 	seenCursors := make(map[string]struct{})
 	for {
 		var page struct {
@@ -66,20 +63,16 @@ func listCodexThreads(rpc *stdioRPC, project string) ([]catalogSession, error) {
 			NextCursor *string `json:"nextCursor"`
 		}
 		if err := rpc.call("thread/list", request, &page, nil); err != nil {
-			return nil, err
+			return err
 		}
 		if page.Data == nil {
-			return nil, errors.New("Codex thread/list 未返回会话数组")
+			return errors.New("Codex thread/list 未返回会话数组")
 		}
 		for _, thread := range page.Data {
-			if thread.CWD != project || !validLabel(thread.ID, 128) {
+			session := listing.add(thread.CWD, thread.ID)
+			if session == nil {
 				continue
 			}
-			if _, ok := seenIDs[thread.ID]; ok {
-				continue
-			}
-			seenIDs[thread.ID] = struct{}{}
-			session := catalogSession{ID: thread.ID}
 			if validLabel(thread.Name, 512) {
 				session.Title = thread.Name
 			}
@@ -87,16 +80,15 @@ func listCodexThreads(rpc *stdioRPC, project string) ([]catalogSession, error) {
 			if stamp := thread.UpdatedAt; stamp != nil && *stamp >= -62167219200 && *stamp <= 253402300799 {
 				session.UpdatedAt = time.Unix(*stamp, 0).UTC().Format(time.RFC3339)
 			}
-			sessions = append(sessions, session)
-			if len(sessions) == workspaceSessionLimit {
-				return sessions, nil
+			if listing.full() {
+				return nil
 			}
 		}
 		if page.NextCursor == nil {
-			return sessions, nil
+			return nil
 		}
 		if _, ok := seenCursors[*page.NextCursor]; ok {
-			return nil, errors.New("Codex thread/list 返回重复分页游标")
+			return errors.New("Codex thread/list 返回重复分页游标")
 		}
 		seenCursors[*page.NextCursor] = struct{}{}
 		request.Cursor = page.NextCursor

@@ -35,7 +35,6 @@ func ValidCatalog(agents []Agent) bool {
 		return false
 	}
 	seenAgents := make(map[string]struct{}, len(agents))
-	count := 0
 	for _, a := range agents {
 		if !validLabel(a.ID, 64) || !validLabel(a.Name, 80) {
 			return false
@@ -46,7 +45,7 @@ func ValidCatalog(agents []Agent) bool {
 		seenAgents[a.ID] = struct{}{}
 		switch a.Status {
 		case "ready":
-			if len(a.Workspaces) == 0 || len(a.Workspaces) > 10 {
+			if a.Workspaces == nil {
 				return false
 			}
 		case "not_shared", "unavailable":
@@ -65,8 +64,7 @@ func ValidCatalog(agents []Agent) bool {
 				return false
 			}
 			seenWorkspaces[workspace.ID] = struct{}{}
-			count += len(workspace.Sessions)
-			if count > 1000 || !validSessions(workspace.Sessions) {
+			if !validSessions(workspace.Sessions) {
 				return false
 			}
 		}

@@ -104,15 +104,17 @@ func runCatalog(ctx context.Context, client *http.Client, header http.Header, en
 	case <-registered:
 	}
 	ticker := time.NewTicker(catalogInterval)
+	shareAll := len(ompProjects)+len(codexProjects) == 0
+	namespace := uuid.New()
 	defer ticker.Stop()
 	var ompProblem, codexProblem, reportProblem string
 	for ctx.Err() == nil {
 		agents := make([]catalogAgent, 0, 2)
-		omp, ompErr := discoverAgent(ctx, "omp", "OMP", ompProjects, readOMPWorkspace)
+		omp, ompErr := discoverAgent(ctx, "omp", "OMP", ompProjects, shareAll, namespace, readOMPWorkspace)
 		if omp != nil {
 			agents = append(agents, *omp)
 		}
-		codex, codexErr := discoverAgent(ctx, "codex", "Codex", codexProjects, readCodexWorkspace)
+		codex, codexErr := discoverAgent(ctx, "codex", "Codex", codexProjects, shareAll, namespace, readCodexWorkspace)
 		if codex != nil {
 			agents = append(agents, *codex)
 		}
@@ -158,7 +160,7 @@ func logCatalogFailure(action string, err error, previous *string) {
 	}
 }
 
-func discoverAgent(ctx context.Context, id, name string, projects projectList, readWorkspace func(context.Context, string, string) ([]catalogSession, error)) (*catalogAgent, error) {
+func discoverAgent(ctx context.Context, id, name string, projects projectList, shareAll bool, namespace uuid.UUID, readWorkspace func(context.Context, string, *workspaceListing) error) (*catalogAgent, error) {
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -174,6 +176,16 @@ func discoverAgent(ctx context.Context, id, name string, projects projectList, r
 	executable, err = filepath.Abs(executable)
 	if err != nil {
 		return agent, fmt.Errorf("定位 %s 可执行文件: %w", name, err)
+	}
+	if shareAll {
+		listing := workspaceListing{namespace: namespace, workspaces: []catalogWorkspace{}}
+		listCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		if err := readWorkspace(listCtx, executable, &listing); err != nil {
+			return agent, err
+		}
+		agent.Status, agent.Workspaces = "ready", listing.workspaces
+		return agent, nil
 	}
 	if len(projects) == 0 {
 		agent.Status = "not_shared"
@@ -193,7 +205,8 @@ func discoverAgent(ctx context.Context, id, name string, projects projectList, r
 			continue
 		}
 		workspaceCtx, cancel := context.WithTimeout(ctx, workspaceListTimeout)
-		sessions, err := readWorkspace(workspaceCtx, executable, project.Dir)
+		listing := workspaceListing{project: project.Dir, namespace: namespace}
+		err := readWorkspace(workspaceCtx, executable, &listing)
 		if workspaceCtx.Err() != nil {
 			err = workspaceCtx.Err()
 		}
@@ -202,14 +215,13 @@ func discoverAgent(ctx context.Context, id, name string, projects projectList, r
 			failures = append(failures, fmt.Errorf("工作区 %q: %w", project.Name, err))
 			continue
 		}
-		workspace.Sessions = sessions
+		workspace.Sessions = listing.sessions()
 	}
 	return agent, errors.Join(failures...)
 }
 
-func readOMPWorkspace(ctx context.Context, executable, project string) ([]catalogSession, error) {
-	var sessions []catalogSession
-	err := runOMP(ctx, executable, false, func(acp *stdioRPC, _ string) error {
+func readOMPWorkspace(ctx context.Context, executable string, listing *workspaceListing) error {
+	return runOMP(ctx, executable, false, func(acp *stdioRPC, _ string) error {
 		init, err := initializeOMP(acp)
 		if err != nil {
 			return err
@@ -217,19 +229,15 @@ func readOMPWorkspace(ctx context.Context, executable, project string) ([]catalo
 		if init.AgentCapabilities.SessionCapabilities.List == nil {
 			return errors.New("OMP 未声明 ACP session/list 支持")
 		}
-		sessions, err = listOMPSessions(acp, project)
-		return err
+		return listOMPSessions(acp, listing)
 	})
-	return sessions, err
 }
 
-func listOMPSessions(acp *stdioRPC, project string) ([]catalogSession, error) {
+func listOMPSessions(acp *stdioRPC, listing *workspaceListing) error {
 	request := struct {
-		CWD    string  `json:"cwd"`
+		CWD    string  `json:"cwd,omitempty"`
 		Cursor *string `json:"cursor,omitempty"`
-	}{CWD: project}
-	sessions := make([]catalogSession, 0)
-	seenIDs := make(map[string]struct{})
+	}{CWD: listing.project}
 	seenCursors := make(map[string]struct{})
 	for {
 		var page struct {
@@ -242,21 +250,16 @@ func listOMPSessions(acp *stdioRPC, project string) ([]catalogSession, error) {
 			NextCursor *string `json:"nextCursor"`
 		}
 		if err := acp.call("session/list", request, &page, nil); err != nil {
-			return nil, err
+			return err
 		}
 		if page.Sessions == nil {
-			return nil, errors.New("OMP session/list 未返回会话数组")
+			return errors.New("OMP session/list 未返回会话数组")
 		}
 		for _, session := range page.Sessions {
-			// OMP 按精确路径检索。本地再次验证；既不接受子目录，也不接受以别名保存的路径。
-			if session.CWD != project || !validLabel(session.ID, 128) {
+			s := listing.add(session.CWD, session.ID)
+			if s == nil {
 				continue
 			}
-			if _, ok := seenIDs[session.ID]; ok {
-				continue
-			}
-			seenIDs[session.ID] = struct{}{}
-			s := catalogSession{ID: session.ID}
 			if title := session.Title; validLabel(title, 512) {
 				s.Title = title
 			}
@@ -265,16 +268,15 @@ func listOMPSessions(acp *stdioRPC, project string) ([]catalogSession, error) {
 					s.UpdatedAt = stamp
 				}
 			}
-			sessions = append(sessions, s)
-			if len(sessions) == workspaceSessionLimit {
-				return sessions, nil
+			if listing.full() {
+				return nil
 			}
 		}
 		if page.NextCursor == nil {
-			return sessions, nil
+			return nil
 		}
 		if _, ok := seenCursors[*page.NextCursor]; ok {
-			return nil, errors.New("OMP session/list 返回重复分页游标")
+			return errors.New("OMP session/list 返回重复分页游标")
 		}
 		seenCursors[*page.NextCursor] = struct{}{}
 		request.Cursor = page.NextCursor

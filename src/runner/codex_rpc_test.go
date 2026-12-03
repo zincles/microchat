@@ -21,10 +21,12 @@ func TestCodexHandshakeAndWorkspaceProjection(t *testing.T) {
 	if err := initializeCodex(rpc); err != nil {
 		t.Fatal(err)
 	}
-	got, err := listCodexThreads(rpc, "/project")
+	listing := workspaceListing{project: "/project"}
+	err := listCodexThreads(rpc, &listing, false)
 	if err != nil {
 		t.Fatal(err)
 	}
+	got := listing.sessions()
 	want := []catalogSession{
 		{ID: "first", Title: "Current", UpdatedAt: "1970-01-01T00:00:01Z"},
 		{ID: "second", UpdatedAt: "1970-01-01T00:00:00Z"},
@@ -46,10 +48,10 @@ func TestCodexHandshakeAndWorkspaceProjection(t *testing.T) {
 func TestWorkspaceListingsCapSessions(t *testing.T) {
 	for _, tc := range []struct {
 		name, array, id string
-		list            func(*stdioRPC, string) ([]catalogSession, error)
+		list            func(*stdioRPC, *workspaceListing) error
 	}{
 		{"OMP", "sessions", "sessionId", listOMPSessions},
-		{"Codex", "data", "id", listCodexThreads},
+		{"Codex", "data", "id", func(rpc *stdioRPC, listing *workspaceListing) error { return listCodexThreads(rpc, listing, false) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var frames strings.Builder
@@ -62,9 +64,50 @@ func TestWorkspaceListingsCapSessions(t *testing.T) {
 			}
 			frames.WriteString(`],"nextCursor":"more"}}`)
 			rpc := &stdioRPC{ctx: t.Context(), send: json.NewEncoder(io.Discard), frames: bufio.NewScanner(strings.NewReader(frames.String()))}
-			sessions, err := tc.list(rpc, "/project")
+			listing := workspaceListing{project: "/project"}
+			err := tc.list(rpc, &listing)
+			sessions := listing.sessions()
 			if err != nil || len(sessions) != workspaceSessionLimit || rpc.nextID != 1 {
 				t.Fatalf("listing returned %d sessions after %d requests: %v", len(sessions), rpc.nextID, err)
+			}
+		})
+	}
+}
+
+func TestUnfilteredListingsKeepWorkspacesAfterFirstFolderFills(t *testing.T) {
+	for _, tc := range []struct {
+		name, array, id string
+		list            func(*stdioRPC, *workspaceListing) error
+	}{
+		{"OMP", "sessions", "sessionId", listOMPSessions},
+		{"Codex", "data", "id", func(rpc *stdioRPC, listing *workspaceListing) error { return listCodexThreads(rpc, listing, false) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var frames strings.Builder
+			fmt.Fprintf(&frames, `{"id":1,"result":{"%s":[`, tc.array)
+			for i := range workspaceSessionLimit + 1 {
+				if i != 0 {
+					frames.WriteByte(',')
+				}
+				fmt.Fprintf(&frames, `{"cwd":"/private/first","%s":"item%d"}`, tc.id, i)
+			}
+			fmt.Fprintf(&frames, `],"nextCursor":"more"}}`+"\n"+`{"id":2,"result":{"%s":[{"cwd":"/private/second","%s":"item0"}]}}`, tc.array, tc.id)
+			var outbound bytes.Buffer
+			rpc := &stdioRPC{ctx: t.Context(), send: json.NewEncoder(&outbound), frames: bufio.NewScanner(strings.NewReader(frames.String()))}
+			var listing workspaceListing
+			if err := tc.list(rpc, &listing); err != nil {
+				t.Fatal(err)
+			}
+			if len(listing.workspaces) != 2 || listing.workspaces[0].Name != "first" || len(listing.workspaces[0].Sessions) != workspaceSessionLimit ||
+				listing.workspaces[1].Name != "second" || !slices.Equal(listing.workspaces[1].Sessions, []catalogSession{{ID: "item0"}}) {
+				t.Fatalf("unexpected workspaces: %+v", listing.workspaces)
+			}
+			if strings.Contains(outbound.String(), `"cwd"`) {
+				t.Fatalf("global list used a directory filter: %s", &outbound)
+			}
+			wire, err := json.Marshal(listing.workspaces)
+			if err != nil || bytes.Contains(wire, []byte("/private/")) {
+				t.Fatalf("global list exposed a local path: %s (%v)", wire, err)
 			}
 		})
 	}

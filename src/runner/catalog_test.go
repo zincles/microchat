@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
 )
 
 func TestResolveProject(t *testing.T) {
@@ -78,15 +80,15 @@ func TestDiscoverAgentKeepsEmptyAndUnreadableWorkspaces(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	agent, err := discoverAgent(t.Context(), filepath.Base(executable), "Test", projects,
-		func(_ context.Context, binary, project string) ([]catalogSession, error) {
-			if !filepath.IsAbs(binary) || !filepath.IsAbs(project) {
-				t.Fatalf("expected absolute paths, got %q and %q", binary, project)
+	agent, err := discoverAgent(t.Context(), filepath.Base(executable), "Test", projects, false, uuid.Nil,
+		func(_ context.Context, binary string, listing *workspaceListing) error {
+			if !filepath.IsAbs(binary) || !filepath.IsAbs(listing.project) {
+				t.Fatalf("expected absolute paths, got %q and %q", binary, listing.project)
 			}
-			if project == projects[0].Dir {
-				return nil, errors.New("workspace unreadable")
+			if listing.project == projects[0].Dir {
+				return errors.New("workspace unreadable")
 			}
-			return []catalogSession{}, nil
+			return nil
 		})
 	if err == nil || agent == nil || agent.Status != "ready" || len(agent.Workspaces) != 2 {
 		t.Fatalf("unexpected discovery: %+v, %v", agent, err)
@@ -118,10 +120,12 @@ func TestListOMPSessionsFiltersAndFollowsCursor(t *testing.T) {
 	reader := strings.NewReader(first + "\n" + second)
 	var outbound bytes.Buffer
 	acp := &stdioRPC{ctx: t.Context(), send: json.NewEncoder(&outbound), frames: bufio.NewScanner(reader)}
-	got, err := listOMPSessions(acp, "/project")
+	listing := workspaceListing{project: "/project"}
+	err := listOMPSessions(acp, &listing)
 	if err != nil {
 		t.Fatal(err)
 	}
+	got := listing.sessions()
 	want := []catalogSession{{ID: "first", Title: "Current", UpdatedAt: "2026-12-03T15:00:00Z"}, {ID: "second"}}
 	if !slices.Equal(got, want) {
 		t.Fatalf("sessions = %+v; want %+v", got, want)
@@ -155,7 +159,7 @@ func TestListOMPSessionsStopsAtRepeatedCursor(t *testing.T) {
 	const frames = `{"id":1,"result":{"sessions":[],"nextCursor":""}}
 {"id":2,"result":{"sessions":[],"nextCursor":""}}`
 	acp := &stdioRPC{ctx: t.Context(), send: json.NewEncoder(io.Discard), frames: bufio.NewScanner(strings.NewReader(frames))}
-	if _, err := listOMPSessions(acp, "/project"); err == nil || !strings.Contains(err.Error(), "重复分页游标") {
+	if err := listOMPSessions(acp, &workspaceListing{project: "/project"}); err == nil || !strings.Contains(err.Error(), "重复分页游标") {
 		t.Fatalf("expected cursor loop error, got %v", err)
 	}
 }
