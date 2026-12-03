@@ -238,6 +238,7 @@ watch([() => props.active, () => props.revision, retry], async ([active], previo
 .runner-row-title[aria-expanded="true"] .runner-chevron { transform: rotate(90deg); }
 .runner-row > :deep(.runner-row-action) { display: inline-grid; place-items: center; flex: none; width: var(--chat-action); height: var(--chat-action);
   padding: 0; color: inherit; border-radius: var(--md-shape-full); opacity: 0; pointer-events: none; }
+.runner-row > :deep(.runner-row-action > svg) { display: block; width: 100%; height: 100%; }
 .runner-row:is(.highlighted, .selected, :focus-within) > :deep(.runner-row-action),
 .runner-row > :deep(.runner-row-action:is([aria-busy="true"], [aria-expanded="true"])) { opacity: 1; pointer-events: auto; }
 .runner-row > :deep(.runner-row-action[aria-busy="true"]) { color: var(--md-primary); }
