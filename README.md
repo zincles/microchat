@@ -33,10 +33,10 @@ docker compose up -d
 
 ## 连接 Runner
 
-从仓库根目录构建，把二进制放到工作机上运行：
+源码在独立 Go 模块 `runner/`。从仓库根目录构建后，把生成的单个 `agent-runner` 二进制放到工作机上直接运行。
 
 ```bash
-CGO_ENABLED=0 go -C core build -trimpath -ldflags='-s -w' -o ../agent-runner ./cmd/agent-runner
+CGO_ENABLED=0 go -C runner build -trimpath -ldflags='-s -w' -o ../agent-runner .
 ./agent-runner http://127.0.0.1:8788
 ```
 

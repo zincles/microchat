@@ -14,8 +14,6 @@ import (
 	"syscall"
 	"time"
 
-	"microchat/internal/runner"
-
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 	"github.com/google/uuid"
@@ -38,8 +36,8 @@ func main() {
 	if err != nil {
 		log.Fatalf("读取设备名称: %v", err)
 	}
-	device := runner.Device{ID: uuid.NewString(), Name: strings.TrimSpace(host), OS: runtime.GOOS, Arch: runtime.GOARCH}
-	if !device.Valid() {
+	device := deviceInfo{ID: uuid.NewString(), Name: strings.TrimSpace(host), OS: runtime.GOOS, Arch: runtime.GOARCH}
+	if !validDeviceName(device.Name) {
 		log.Fatal("设备名称不符合 Runner 上报要求")
 	}
 	options := &websocket.DialOptions{
@@ -71,11 +69,11 @@ func runnerEndpoint(raw string) (string, error) {
 		u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
 		return "", fmt.Errorf("请提供 MicroChat 的 HTTP 或 HTTPS 部署地址")
 	}
-	return u.JoinPath(runner.ConnectPath).String(), nil
+	return u.JoinPath(connectPath).String(), nil
 }
 
-func connect(ctx context.Context, endpoint string, options *websocket.DialOptions, device runner.Device) error {
-	handshake, cancel := context.WithTimeout(ctx, runner.HandshakeTimeout)
+func connect(ctx context.Context, endpoint string, options *websocket.DialOptions, device deviceInfo) error {
+	handshake, cancel := context.WithTimeout(ctx, handshakeTimeout)
 	defer cancel()
 	conn, response, err := websocket.Dial(handshake, endpoint, options)
 	if err != nil {
@@ -85,7 +83,7 @@ func connect(ctx context.Context, endpoint string, options *websocket.DialOption
 		return err
 	}
 	defer conn.CloseNow()
-	conn.SetReadLimit(runner.MessageLimit)
+	conn.SetReadLimit(messageLimit)
 	if err := wsjson.Write(handshake, conn, device); err != nil {
 		return err
 	}
@@ -98,5 +96,5 @@ func connect(ctx context.Context, endpoint string, options *websocket.DialOption
 	}
 	cancel()
 	log.Printf("已连接 MicroChat，设备 %s (%s/%s)", device.Name, device.OS, device.Arch)
-	return runner.Maintain(ctx, conn)
+	return maintain(ctx, conn)
 }

@@ -38,6 +38,8 @@ core/                      ← 后端（Go **核心**；叫 core 是因为它不
     queue/                 队列任务：一串**串行**跑的原子任务（一步失败即整体结束、可取消）
     model/ config/         纯结构 / `config/` 读写
 
+runner/                    ← 独立 Go 模块，构建单个 agent-runner，在工作机上直接运行
+
 frontend/
   web/                     ← Web 前端（**当前主力**，Vue 3 + Vite：`src/App.vue` 单文件接线 + `api/` + `utils/` + SFC）
   （没有 archive/ —— Godot 前端 2026-11-01 已彻底删除，见 git 历史）
