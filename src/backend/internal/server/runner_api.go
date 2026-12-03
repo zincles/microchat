@@ -149,7 +149,7 @@ func (s *Server) runnerHeartbeat(w http.ResponseWriter, r *http.Request) {
 		next := &runnerConnection{key: key}
 		if entry != nil {
 			cancel = entry.cancel
-			changed = changed || entry.workspaceManagement
+			changed = changed || entry.workspaceManagement || entry.control != nil
 			next.agents = entry.agents
 			s.clearRunnerControlLocked(entry)
 			if entry.timer != nil {
@@ -223,13 +223,22 @@ type runnerView struct {
 	runner.Device
 	Agents              []runner.Agent `json:"agents"`
 	WorkspaceManagement bool           `json:"workspace_management,omitempty"`
+	RemoteControl       bool           `json:"remote_control,omitempty"`
 }
 
-func (s *Server) listRunners(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) listRunners(w http.ResponseWriter, r *http.Request) {
+	browserAccess := s.browserRunnerAccess(r)
 	s.runners.mu.Lock()
+	now := time.Now()
 	devices := make([]runnerView, 0, len(s.runners.byID))
 	for _, entry := range s.runners.byID {
-		devices = append(devices, runnerView{Device: entry.device, Agents: entry.agents, WorkspaceManagement: entry.canManageWorkspaces()})
+		available := browserAccess && entry.control != nil && entry.onlineAt(now)
+		devices = append(devices, runnerView{
+			Device:              entry.device,
+			Agents:              entry.agents,
+			WorkspaceManagement: available && entry.canManageWorkspaces(),
+			RemoteControl:       available,
+		})
 	}
 	s.runners.mu.Unlock()
 	slices.SortFunc(devices, func(a, b runnerView) int {

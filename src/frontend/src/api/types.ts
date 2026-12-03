@@ -183,6 +183,7 @@ export interface RunnerDevice {
   os: string;
   arch: string;
   agents?: RunnerAgent[] | null;
+  remote_control?: boolean;
   workspace_management?: boolean;
 }
 

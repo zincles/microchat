@@ -40,11 +40,6 @@ func (s *Server) putRunnerCatalog(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "unauthorized", "Runner 登记密钥不匹配")
 		return
 	}
-	digest, ok := readRunnerControlDigest(w, r)
-	if !ok {
-		return
-	}
-
 	var snapshot runner.Catalog
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, runner.CatalogLimit))
 	dec.DisallowUnknownFields()
@@ -69,9 +64,10 @@ func (s *Server) putRunnerCatalog(w http.ResponseWriter, r *http.Request) {
 		entry.agents = snapshot.Agents
 		entry.workspaceManagement = snapshot.WorkspaceManagement
 	}
-	s.updateRunnerControlLocked(entry, digest, changed)
+	controlChanged := (entry.control != nil) != snapshot.RemoteControl
+	s.updateRunnerControlLocked(entry, snapshot.RemoteControl, changed)
 	s.runners.mu.Unlock()
-	if changed {
+	if changed || controlChanged {
 		s.live.PublishRunnersChanged()
 	}
 	w.WriteHeader(http.StatusNoContent)

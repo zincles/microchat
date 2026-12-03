@@ -4,14 +4,13 @@ import { VBtn, VSelect, VTextField } from "vuetify/components";
 import type { RunnerConversationTarget, RunnerConversationView } from "../api/types.ts";
 import { useRunnerConversation } from "../composables/useRunnerConversation.ts";
 import ModalShell from "./ModalShell.vue";
-import RunnerAuthorization from "./RunnerAuthorization.vue";
 import RunnerTranscript from "./RunnerTranscript.vue";
 
 const { target, initial, active } = defineProps<{ target: RunnerConversationTarget | null; initial?: RunnerConversationView; active: boolean }>();
 defineSlots<{ "sidebar-toggle"?: () => unknown }>();
 // 按目标 ID 挂载；请求在 App 内独立于会话视图继续，切换不会重复提交。
-const { transportReady, authorized, view, history, deviceJob, sessionJob, approval, approvalError,
-  loading, answering, error, canOperate, address, submit, load, authorize, forgetKey, answer, send } = useRunnerConversation(target, initial);
+const { transportReady, view, history, deviceJob, sessionJob, approval, approvalError,
+  loading, answering, error, canOperate, address, submit, load, answer, send } = useRunnerConversation(target, initial);
 const draft = shallowRef("");
 const renaming = shallowRef(false);
 const titleDraft = shallowRef("");
@@ -36,8 +35,8 @@ const status = computed(() => {
   return "";
 });
 watch(() => approval.value?.id, () => { approvalError.value = ""; });
-watch([() => active, authorized], ([visible, unlocked]) => {
-  if (!visible || !unlocked) renaming.value = false;
+watch(() => active, (visible) => {
+  if (!visible) renaming.value = false;
 });
 
 async function sendDraft(): Promise<void> {
@@ -85,14 +84,13 @@ async function rename(): Promise<void> {
         <h1 class="runner-title">{{ title }}</h1>
         <p v-if="target" class="runner-meta">{{ target.runnerName }} · {{ target.agentName }} · {{ target.workspaceName }}</p>
       </div>
-      <VBtn v-if="view && authorized" class="runner-rename" type="button" size="small" variant="text" :disabled="!canWrite" @click="openRename">重命名</VBtn>
+      <VBtn v-if="view && transportReady()" class="runner-rename" type="button" size="small" variant="text" :disabled="!canWrite" @click="openRename">重命名</VBtn>
     </header>
     <RunnerTranscript :messages="history.messages" :agent-name="target?.agentName" :loaded="!!view"
-      :before="authorized ? history.before : undefined" :disabled="!canOperate" :loading="loading?.action === 'history'" @older="loadOlder" />
+      :before="transportReady() ? history.before : undefined" :disabled="!canOperate" :loading="loading?.action === 'history'" @older="loadOlder" />
     <footer v-if="target" class="runner-footer runner-column">
       <p v-if="error && !renaming" class="runner-error" role="alert">{{ error }}</p>
-      <p v-if="!transportReady()" class="runner-error" role="status">会话控制需要 HTTPS（或本机回环地址），且 API 必须与网页同源。</p>
-      <RunnerAuthorization v-else-if="!authorized" submit-label="授权并读取会话" @authorize="authorize" />
+      <p v-if="!transportReady()" class="runner-error" role="status">Runner 控制要求 API 与网页同源，并使用本机回环地址或通过可信的 HTTPS 反向代理登录。</p>
       <template v-else>
         <div v-if="approval" :key="approval.id" class="runner-approval" role="group" aria-labelledby="runner-approval-title">
           <h2 id="runner-approval-title" class="runner-role" aria-live="polite">Agent 请求确认：{{ approval.title }}</h2>
@@ -108,7 +106,6 @@ async function rename(): Promise<void> {
           <VBtn v-if="!deviceJob || sessionJob" type="button" size="small" variant="text" @click="load()">
             {{ sessionJob ? '继续等待结果' : view ? '刷新历史' : '读取会话' }}
           </VBtn>
-          <VBtn type="button" size="small" variant="text" @click="forgetKey">清除设备口令</VBtn>
         </div>
         <form v-if="view" class="runner-form" @submit.prevent="sendDraft">
           <div v-if="models.length || thinkingLevels.length" class="runner-settings">
@@ -127,7 +124,7 @@ async function rename(): Promise<void> {
         </form>
       </template>
     </footer>
-    <ModalShell v-if="renaming && authorized && active" title="重命名本机会话" @close="renaming = false">
+    <ModalShell v-if="renaming && transportReady() && active" title="重命名本机会话" @close="renaming = false">
       <form id="runner-rename-form" class="runner-form" @submit.prevent="rename">
         <VTextField v-model="titleDraft" label="会话名称" density="compact" variant="outlined" hide-details :readonly="!!sessionJob" />
         <p v-if="error" class="runner-error" role="alert">{{ error }}</p>

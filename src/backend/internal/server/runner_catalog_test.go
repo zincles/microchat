@@ -82,6 +82,13 @@ func TestRunnerCatalogOwnedByOnlineRegistration(t *testing.T) {
 	if got[0].Agents[0].Workspaces[2].Sessions == nil {
 		t.Fatal("仍然将已读取的空工作区标为不可读")
 	}
+	// Capability changes invalidate the browser's list even when the directory is unchanged.
+	refreshed := strings.Replace(inventory, `"sessions":null`, `"sessions":[]`, 1)
+	controllable := `{"remote_control":true,` + refreshed[1:]
+	call("PUT", catalogPath, key, controllable, 204)
+	changed()
+	call("PUT", catalogPath, key, refreshed, 204)
+	changed()
 	call("DELETE", devicePath, key, "", 204)
 	changed()
 	if got := decodeBody[[]runnerView](t, call("GET", listPath, "", "", 200)); len(got) != 0 {

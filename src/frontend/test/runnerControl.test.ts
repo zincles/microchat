@@ -19,12 +19,16 @@ test("切换 Runner 视图及轮询失败后，已受理的会话创建只提交
   const firstPoll = Promise.withResolvers<Response>();
   const bodies: RunnerConversationRequest[] = [];
   let polls = 0;
+  let accessDenied = false;
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
     assert.equal(init.mode, "same-origin");
     assert.equal(init.redirect, "error");
-    assert.equal(new Headers(init.headers).get("X-MicroChat-Runner-Control"), "in-memory-only");
+    const headers = new Headers(init.headers);
+    assert.equal(headers.get("X-MicroChat-Runner-Control"), null);
+    assert.equal(headers.get("X-MicroChat-Runner-Access"), null);
     if (init.method === "POST") {
       assert.equal(new URL(url).pathname, "/api/v1/runners/device/conversation");
+      if (accessDenied) return Response.json({ error: "forbidden" }, { status: 403 });
       bodies.push(JSON.parse(String(init.body)));
       return Response.json({ id: "created-job" }, { status: 202 });
     }
@@ -46,7 +50,6 @@ test("切换 Runner 视图及轮询失败后，已受理的会话创建只提交
   app.mount(window.document.querySelector("#app")!);
   t.after(() => app.unmount());
   const request: RunnerConversationRequest = { action: "create", agent_id: "omp", workspace_id: "project" };
-  control.authorize("device", "in-memory-only");
   const first = control.run("device", request);
   selected.value = "reopened";
   await nextTick();
@@ -62,4 +65,10 @@ test("切换 Runner 视图及轮询失败后，已受理的会话创建只提交
   assert.deepEqual(completed, [session]);
   assert.equal(control.pending("device"), undefined);
   assert.deepEqual(Object.keys(window.localStorage), ["mc_api"]);
+
+  accessDenied = true;
+  await assert.rejects(control.run("device", request), /当前无法控制此设备.*可信的 HTTPS 反向代理/);
+  assert.equal(control.pending("device"), undefined);
+  window.localStorage.setItem("mc_api", "https://different-origin.test/api/v1");
+  await assert.rejects(control.run("device", request), /API 与网页同源/);
 });

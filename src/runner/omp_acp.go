@@ -245,7 +245,7 @@ func (a *stdioRPC) waitForNotification(notify func(string, json.RawMessage) (boo
 func agentEnv(env []string) []string {
 	out := env[:0]
 	for _, entry := range env {
-		if !strings.HasPrefix(entry, "MICROCHAT_RUNNER_CONTROL_KEY=") && !strings.HasPrefix(entry, "MICROCHAT_RUNNER_COOKIE=") {
+		if !strings.HasPrefix(entry, "MICROCHAT_RUNNER_") {
 			out = append(out, entry)
 		}
 	}

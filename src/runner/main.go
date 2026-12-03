@@ -3,8 +3,6 @@ package main
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
 	"flag"
 	"fmt"
 	"log"
@@ -26,6 +24,7 @@ import (
 func main() {
 	var ompProjects, codexProjects projectList
 	var browseRoots []string
+	remoteControl := flag.Bool("remote-control", false, "允许通过受信任的 MicroChat 网页管理本机 Agent 会话")
 	flag.Func("browse-root", "允许在网页浏览并添加此目录下的 Linux 工作区（可重复）", func(dir string) error {
 		browseRoots = append(browseRoots, dir)
 		return nil
@@ -47,7 +46,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if flag.Arg(0) == "omp-check" {
-		if len(ompProjects)+len(codexProjects)+len(browseRoots) != 0 || *stateFile != "" {
+		if *remoteControl || len(ompProjects)+len(codexProjects)+len(browseRoots) != 0 || *stateFile != "" {
 			log.Fatal("项目共享选项仅适用于连接 MicroChat")
 		}
 		if err := checkOMP(ctx, os.Stdout); err != nil {
@@ -59,14 +58,13 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	controlKey := os.Getenv("MICROCHAT_RUNNER_CONTROL_KEY")
-	if controlKey != "" && (!validLabel(controlKey, 128) || len(controlKey) < 26 || !validControlOrigin(serverURL)) {
-		log.Fatal("远程会话需要 26–128 字节的本机密钥，并使用 HTTPS 或本机回环 IP")
+	if *remoteControl && !validControlOrigin(serverURL) {
+		log.Fatal("Runner 远程控制需要使用 HTTPS 或本机回环 IP")
 	}
-	if controlKey == "" && (len(browseRoots) != 0 || *stateFile != "") {
-		log.Fatal("工作区管理必须启用 Runner 控制口令")
+	if !*remoteControl && (len(browseRoots) != 0 || *stateFile != "") {
+		log.Fatal("工作区管理需要 -remote-control")
 	}
-	workspaces, err := openRunnerWorkspaces(serverURL.String(), *stateFile, browseRoots, controlKey != "")
+	workspaces, err := openRunnerWorkspaces(serverURL.String(), *stateFile, browseRoots, *remoteControl)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -90,11 +88,7 @@ func main() {
 	registered := make(chan struct{}, 1)
 	refreshCatalog := make(chan catalogRefresh)
 	var local atomic.Pointer[localCatalog]
-	catalogHeader := options.HTTPHeader
-	if controlKey != "" {
-		sum := sha256.Sum256([]byte(controlKey))
-		catalogHeader = options.HTTPHeader.Clone()
-		catalogHeader.Set("X-MicroChat-Runner-Control-Hash", hex.EncodeToString(sum[:]))
+	if *remoteControl {
 		remoteDone := make(chan struct{})
 		go func() {
 			defer close(remoteDone)
@@ -110,7 +104,7 @@ func main() {
 	go func() {
 		defer close(catalogDone)
 		endpoint := serverURL.JoinPath("/api/v1/runners", device.ID, "catalog").String()
-		runCatalog(ctx, options.HTTPClient, catalogHeader, endpoint, ompProjects, codexProjects, registered, &local, workspaces, refreshCatalog)
+		runCatalog(ctx, options.HTTPClient, options.HTTPHeader, endpoint, ompProjects, codexProjects, registered, &local, *remoteControl, workspaces, refreshCatalog)
 	}()
 	defer func() {
 		stop()

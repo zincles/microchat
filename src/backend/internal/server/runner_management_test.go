@@ -9,7 +9,7 @@ import (
 )
 
 const (
-	managementCatalog = `{"workspace_management":true,"agents":` + conversationAgents + `}`
+	managementCatalog = `{"remote_control":true,"workspace_management":true,"agents":` + conversationAgents + `}`
 	browseRoots       = `{"action":"browse"}`
 	browsePage        = `{"action":"browse","directory":"token_one","before":"page_one"}`
 	addWorkspace      = `{"action":"add_workspace","agent_id":"codex","directory":"token_one"}`
@@ -25,7 +25,7 @@ func TestRunnerManagementAuthorization(t *testing.T) {
 	defer d.release(t)
 	readDevice := func() runnerView {
 		t.Helper()
-		w := d.serve(d.request(http.MethodGet, "/api/v1/runners", ""))
+		w := d.serve(d.browserRequest(http.MethodGet, "/api/v1/runners", ""))
 		wantRunnerConversationCode(t, w, http.StatusOK)
 		return decodeBody[[]runnerView](t, w)[0]
 	}
@@ -36,17 +36,26 @@ func TestRunnerManagementAuthorization(t *testing.T) {
 		wantRunnerConversationCode(t, d.asBrowser(http.MethodPost, "", req), http.StatusNotFound)
 	}
 	wrong := d
-	wrong.owner, wrong.key = d.key, d.owner
-	wantRunnerConversationCode(t, wrong.catalog(managementCatalog, d.digest()), http.StatusForbidden)
+	wrong.owner = "not-the-runner-registration-key"
+	wantRunnerConversationCode(t, wrong.catalog(managementCatalog), http.StatusForbidden)
 	if readDevice().WorkspaceManagement {
-		t.Fatal("控制凭证绕过了目录登记密钥")
+		t.Fatal("错误的登记密钥绕过了目录登记权限")
 	}
-	wantRunnerConversationCode(t, d.catalog(managementCatalog, d.digest()), http.StatusNoContent)
-	if !readDevice().WorkspaceManagement {
+	wantRunnerConversationCode(t, d.catalog(strings.Replace(managementCatalog, `"remote_control":true,`, "", 1)), http.StatusNoContent)
+	if view := readDevice(); view.WorkspaceManagement || view.RemoteControl || len(view.Agents) != 2 {
+		t.Fatalf("旧版 Runner 的管理元数据不得开启远程控制: %+v", view)
+	}
+	wantRunnerConversationCode(t, d.asBrowser(http.MethodPost, "", browseRoots), http.StatusForbidden)
+	wantRunnerConversationCode(t, d.catalog(managementCatalog), http.StatusNoContent)
+	if view := readDevice(); !view.WorkspaceManagement || !view.RemoteControl {
 		t.Fatal("未公开 Runner 上报的 Linux 管理能力")
 	}
+	view := decodeBody[[]runnerView](t, d.serve(d.request(http.MethodGet, "/api/v1/runners", "")))
+	if len(view) != 1 || len(view[0].Agents) != 2 || view[0].WorkspaceManagement || view[0].RemoteControl {
+		t.Fatalf("未授权连接不应看到操作能力，也不能丢失目录: %+v", view)
+	}
 	for _, req := range []string{browseRoots, browsePage, addWorkspace, removeWorkspace, createSession, renameSession, historySession} {
-		wantRunnerConversationCode(t, wrong.asBrowser(http.MethodPost, "", req), http.StatusForbidden)
+		wantRunnerConversationCode(t, d.asOwner(http.MethodPost, d.jobPath(), req), http.StatusForbidden)
 	}
 	for _, req := range []string{
 		`{"action":"exec","agent_id":"omp","workspace_id":"p1","session_id":"s1"}`,
@@ -121,7 +130,7 @@ func TestRunnerManagementMutationAndScope(t *testing.T) {
 	d := newConversationTestDevice(newDummySandboxWith(t, true).server.Handler())
 	d.heartbeat(t)
 	defer d.release(t)
-	wantRunnerConversationCode(t, d.catalog(managementCatalog, d.digest()), http.StatusNoContent)
+	wantRunnerConversationCode(t, d.catalog(managementCatalog), http.StatusNoContent)
 
 	job, result := claimManagementJob(t, d, createSession)
 	wantRunnerConversationCode(t, d.asOwner(http.MethodPut, result, `{"result":{"title":"缺少标识"}}`), http.StatusUnprocessableEntity)
@@ -135,7 +144,7 @@ func TestRunnerManagementMutationAndScope(t *testing.T) {
 	wantRunnerConversationCode(t, d.asOwner(http.MethodPut, result, `{"result":{"session_id":"other","title":"新会话名"}}`), http.StatusUnprocessableEntity)
 	wantRunnerConversationCode(t, d.asOwner(http.MethodPut, result, `{"result":{"session_id":"s1","title":"新会话名","before":"leak"}}`), http.StatusUnprocessableEntity)
 	renamedCatalog := strings.Replace(managementCatalog, `{"id":"s1"}`, `{"id":"s1","title":"新会话名"}`, 1)
-	wantRunnerConversationCode(t, d.catalog(renamedCatalog, d.digest()), http.StatusNoContent)
+	wantRunnerConversationCode(t, d.catalog(renamedCatalog), http.StatusNoContent)
 	wantRunnerConversationCode(t, d.asOwner(http.MethodPut, result, `{"result":{"session_id":"s1","title":"新会话名"}}`), http.StatusNoContent)
 	if got := getManagementResult(t, d, job); got.SessionID != "s1" || got.Title != "新会话名" {
 		t.Fatalf("重命名回执不符: %+v", got)
@@ -148,27 +157,27 @@ func TestRunnerManagementMutationAndScope(t *testing.T) {
 
 	removedCatalog := strings.Replace(renamedCatalog, `"status":"ready","workspaces":[{"id":"p1","name":"项目一","sessions":[{"id":"s1","title":"新会话名"}]},{"id":"p2","name":"项目二","sessions":[]}]`, `"status":"not_shared"`, 1)
 	unclaimed := runnerConversationTestJob(t, d.asBrowser(http.MethodPost, "", removeWorkspace))
-	wantRunnerConversationCode(t, d.catalog(removedCatalog, d.digest()), http.StatusNoContent)
+	wantRunnerConversationCode(t, d.catalog(removedCatalog), http.StatusNoContent)
 	wantRunnerConversationCode(t, d.asBrowser(http.MethodGet, unclaimed, ""), http.StatusNotFound)
 	wantRunnerConversationCode(t, d.asBrowser(http.MethodGet, job, ""), http.StatusNotFound)
 	wantRunnerConversationCode(t, d.asOwner(http.MethodGet, d.jobPath()+"/next", ""), http.StatusNoContent)
 
-	wantRunnerConversationCode(t, d.catalog(renamedCatalog, d.digest()), http.StatusNoContent)
+	wantRunnerConversationCode(t, d.catalog(renamedCatalog), http.StatusNoContent)
 	removeJob, removeResult := claimManagementJob(t, d, removeWorkspace)
-	wantRunnerConversationCode(t, d.catalog(removedCatalog, d.digest()), http.StatusNoContent)
+	wantRunnerConversationCode(t, d.catalog(removedCatalog), http.StatusNoContent)
 	wantRunnerConversationCode(t, d.asOwner(http.MethodPut, removeResult, `{"result":{"title":"不得披露内容"}}`), http.StatusUnprocessableEntity)
 	wantRunnerConversationCode(t, d.asOwner(http.MethodPut, removeResult, `{"result":{"sync_pending":true}}`), http.StatusNoContent)
 	if got := getManagementResult(t, d, removeJob); !got.SyncPending || len(got.Messages) != 0 || got.Directory != nil {
 		t.Fatalf("移除回执内容不符: %+v", got)
 	}
 	wantRunnerConversationCode(t, d.asBrowser(http.MethodPost, "", removeWorkspace), http.StatusNotFound)
-	wantRunnerConversationCode(t, d.catalog(renamedCatalog, d.digest()), http.StatusNoContent)
+	wantRunnerConversationCode(t, d.catalog(renamedCatalog), http.StatusNoContent)
 	failedJob, failedResult := claimManagementJob(t, d, removeWorkspace)
-	wantRunnerConversationCode(t, d.catalog(removedCatalog, d.digest()), http.StatusNoContent)
+	wantRunnerConversationCode(t, d.catalog(removedCatalog), http.StatusNoContent)
 	wantRunnerConversationCode(t, d.asOwner(http.MethodPut, failedResult, `{"error":"不能转发的本机错误正文"}`), http.StatusNoContent)
 	wantRunnerConversationCode(t, d.asBrowser(http.MethodGet, failedJob, ""), http.StatusNotFound)
 
-	wantRunnerConversationCode(t, d.catalog(strings.Replace(removedCatalog, `"workspace_management":true`, `"workspace_management":false`, 1), d.digest()), http.StatusNoContent)
+	wantRunnerConversationCode(t, d.catalog(strings.Replace(removedCatalog, `"workspace_management":true`, `"workspace_management":false`, 1)), http.StatusNoContent)
 	wantRunnerConversationCode(t, d.asBrowser(http.MethodGet, removeJob, ""), http.StatusNotFound)
 }
 
@@ -176,7 +185,7 @@ func TestRunnerManagementBoundedPages(t *testing.T) {
 	d := newConversationTestDevice(newDummySandboxWith(t, true).server.Handler())
 	d.heartbeat(t)
 	defer d.release(t)
-	wantRunnerConversationCode(t, d.catalog(managementCatalog, d.digest()), http.StatusNoContent)
+	wantRunnerConversationCode(t, d.catalog(managementCatalog), http.StatusNoContent)
 	job, result := claimManagementJob(t, d, `{"agent_id":"omp","workspace_id":"p1","session_id":"s1","model":"local/model","thinking":"high"}`)
 	wantRunnerConversationCode(t, d.asOwner(http.MethodPut, result, `{"result":{"session_id":"s1","before":"older","messages":[{"id":"m2","role":"assistant","text":"最新回复"}],"model":"local/model","thinking":"high","models":[{"id":"local/model","name":"本地模型","thinking_levels":[{"id":"high","label":"高"}]}]}}`), http.StatusNoContent)
 	if got := getManagementResult(t, d, job); got.Before != "older" || got.Thinking != "high" || len(got.Models) != 1 || len(got.Models[0].ThinkingLevels) != 1 {

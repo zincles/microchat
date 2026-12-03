@@ -7,7 +7,6 @@ export function useRunnerConversation(target: RunnerConversationTarget | null, i
   const control = useRunnerControl();
   const address = target && { agent_id: target.agent_id, workspace_id: target.workspace_id, session_id: target.session_id };
   const runnerId = target?.runner_id ?? "";
-  const authorized = computed(() => !!target && control.authorized(runnerId));
   const deviceJob = computed(() => control.pending(runnerId));
   const sessionJob = computed(() => {
     const job = deviceJob.value;
@@ -22,13 +21,13 @@ export function useRunnerConversation(target: RunnerConversationTarget | null, i
   const approvalError = shallowRef("");
   const answering = shallowRef(false);
   const loading = shallowRef<RunnerConversationRequest>();
-  const canOperate = computed(() => !!view.value && authorized.value && !loading.value && !deviceJob.value);
+  const canOperate = computed(() => !!view.value && control.transportReady() && !loading.value && !deviceJob.value);
   let active = true;
   let codexConfigured = false;
   onScopeDispose(() => { active = false; });
 
   async function submit(request: RunnerConversationRequest, onAccepted?: () => void): Promise<boolean> {
-    if (!active || loading.value || !authorized.value) return false;
+    if (!active || loading.value) return false;
     loading.value = request;
     error.value = "";
     try {
@@ -66,18 +65,6 @@ export function useRunnerConversation(target: RunnerConversationTarget | null, i
     if (!deviceJob.value) await submit(address);
   }
 
-  function authorize(key: string): void {
-    control.authorize(runnerId, key);
-    void load();
-  }
-
-  function forgetKey(): void {
-    control.forgetKey(runnerId);
-    view.value = undefined;
-    history.value = { messages: [] };
-    error.value = "";
-  }
-
   async function answer(request: RunnerApproval, optionId: string): Promise<void> {
     if (answering.value) return;
     answering.value = true;
@@ -99,9 +86,9 @@ export function useRunnerConversation(target: RunnerConversationTarget | null, i
   }
 
   watch(deviceJob, (job) => {
-    if (!job && authorized.value && !loading.value && !view.value && !error.value) void load();
+    if (!job && control.transportReady() && !loading.value && !view.value && !error.value) void load();
   });
-  onMounted(() => { if (authorized.value && !initial) void load(); });
-  return { transportReady: control.transportReady, authorized, view, history, deviceJob, sessionJob, approval, approvalError,
-    loading, answering, error, canOperate, address, submit, load, authorize, forgetKey, answer, send };
+  onMounted(() => { if (control.transportReady() && !initial) void load(); });
+  return { transportReady: control.transportReady, view, history, deviceJob, sessionJob, approval, approvalError,
+    loading, answering, error, canOperate, address, submit, load, answer, send };
 }

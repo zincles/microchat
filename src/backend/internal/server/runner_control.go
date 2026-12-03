@@ -1,9 +1,6 @@
 package server
 
 import (
-	"crypto/sha256"
-	"crypto/subtle"
-	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net"
@@ -16,13 +13,9 @@ import (
 	"microchat/internal/runner"
 )
 
-const (
-	runnerControlHeader     = "X-MicroChat-Runner-Control"
-	runnerControlHashHeader = "X-MicroChat-Runner-Control-Hash"
-)
+const runnerAccessHeader = "X-MicroChat-Runner-Access"
 
 type runnerControl struct {
-	digest [sha256.Size]byte
 	active *runnerConversationJob
 }
 
@@ -30,22 +23,7 @@ func (entry *runnerConnection) onlineAt(now time.Time) bool {
 	return entry.expiresAt.IsZero() || now.Before(entry.expiresAt)
 }
 
-func readRunnerControlDigest(w http.ResponseWriter, r *http.Request) (*[sha256.Size]byte, bool) {
-	values := r.Header.Values(runnerControlHashHeader)
-	if len(values) == 0 || (len(values) == 1 && values[0] == "") {
-		return nil, true
-	}
-	if len(values) == 1 && len(values[0]) == sha256.Size*2 {
-		var digest [sha256.Size]byte
-		if _, err := hex.Decode(digest[:], []byte(values[0])); err == nil {
-			return &digest, true
-		}
-	}
-	writeError(w, http.StatusBadRequest, "invalid", "无效的 Runner 远程控制密钥摘要")
-	return nil, false
-}
-
-// 换密钥、取消共享或登记换代时，旧任务不能再被领取、批准或读取。
+// 取消远程控制或登记换代时，旧任务不能再被领取、批准或读取。
 func (s *Server) clearRunnerControlLocked(entry *runnerConnection) {
 	if entry.control == nil {
 		return
@@ -58,14 +36,13 @@ func (s *Server) clearRunnerControlLocked(entry *runnerConnection) {
 	entry.control = nil
 }
 
-func (s *Server) updateRunnerControlLocked(entry *runnerConnection, digest *[sha256.Size]byte, catalogChanged bool) {
-	if digest == nil {
+func (s *Server) updateRunnerControlLocked(entry *runnerConnection, enabled, catalogChanged bool) {
+	if !enabled {
 		s.clearRunnerControlLocked(entry)
 		return
 	}
-	if entry.control == nil || entry.control.digest != *digest {
-		s.clearRunnerControlLocked(entry)
-		entry.control = &runnerControl{digest: *digest}
+	if entry.control == nil {
+		entry.control = &runnerControl{}
 		return
 	}
 	if catalogChanged {
@@ -104,7 +81,7 @@ func runnerTrustedProxies(value string) []netip.Prefix {
 	return prefixes
 }
 
-func (s *Server) secureRunnerConversation(r *http.Request) bool {
+func (s *Server) secureRunnerOwner(r *http.Request) bool {
 	if r.TLS != nil {
 		return true
 	}
@@ -116,14 +93,49 @@ func (s *Server) secureRunnerConversation(r *http.Request) bool {
 	if proto := r.Header.Values("X-Forwarded-Proto"); len(proto) != 0 {
 		// 代理必须覆盖（而不是追加）客户端的转发协议头。
 		return len(proto) == 1 && strings.EqualFold(strings.TrimSpace(proto[0]), "https") &&
-			(peer.IsLoopback() || slices.ContainsFunc(s.runners.trustedProxies, func(prefix netip.Prefix) bool {
-				return prefix.Contains(peer) || prefix.Contains(addr.Addr())
-			}))
+			(peer.IsLoopback() || s.isTrustedRunnerProxy(addr.Addr()))
 	}
 	if !peer.IsLoopback() || r.Header.Get("Forwarded") != "" || r.Header.Get("X-Forwarded-Host") != "" || r.Header.Get("X-Forwarded-For") != "" {
 		return false
 	}
-	host := r.Host
+	return loopbackRunnerHost(r.Host)
+}
+
+func (s *Server) isTrustedRunnerProxy(addr netip.Addr) bool {
+	return slices.ContainsFunc(s.runners.trustedProxies, func(prefix netip.Prefix) bool {
+		return prefix.Contains(addr) || prefix.Contains(addr.Unmap())
+	})
+}
+
+func (s *Server) browserRunnerAccess(r *http.Request) bool {
+	addr, err := netip.ParseAddrPort(r.RemoteAddr)
+	if err != nil {
+		return false
+	}
+	if s.isTrustedRunnerProxy(addr.Addr()) && exactRunnerHeader(r, "X-Forwarded-Proto", "https") &&
+		exactRunnerHeader(r, runnerAccessHeader, "1") {
+		return true
+	}
+	if !addr.Addr().Unmap().IsLoopback() || !loopbackRunnerHost(r.Host) {
+		return false
+	}
+	const forwardedPrefix = "X-Forwarded-"
+	for name := range r.Header {
+		if strings.EqualFold(name, "Forwarded") || strings.EqualFold(name, "X-Real-IP") ||
+			strings.EqualFold(name, runnerAccessHeader) ||
+			(len(name) >= len(forwardedPrefix) && strings.EqualFold(name[:len(forwardedPrefix)], forwardedPrefix)) {
+			return false
+		}
+	}
+	return true
+}
+
+func exactRunnerHeader(r *http.Request, name, value string) bool {
+	values := r.Header.Values(name)
+	return len(values) == 1 && values[0] == value
+}
+
+func loopbackRunnerHost(host string) bool {
 	if name, _, err := net.SplitHostPort(host); err == nil {
 		host = name
 	}
@@ -136,23 +148,21 @@ func (s *Server) secureRunnerConversation(r *http.Request) bool {
 func (s *Server) handleRunnerConversation(w http.ResponseWriter, r *http.Request, owner bool, into any, limit int64,
 	apply func(*runnerConnection) runnerConversationReply) {
 	w.Header().Set("Cache-Control", "no-store")
-	if !localRequest(r) || !s.secureRunnerConversation(r) {
-		writeError(w, http.StatusForbidden, "unauthorized", "Runner 远程控制需要 HTTPS 或可信的回环连接及同源请求")
+	if !localRequest(r) {
+		writeError(w, http.StatusForbidden, "unauthorized", "Runner 远程控制需要同源请求")
 		return
 	}
-	header := runnerControlHeader
+	var key string
 	if owner {
-		header = runner.CatalogKeyHeader
-	}
-	values := r.Header.Values(header)
-	if len(values) != 1 || len(values[0]) < 26 || len(values[0]) > 128 {
-		writeError(w, http.StatusForbidden, "unauthorized", "需要有效的 Runner 远程控制凭证")
+		values := r.Header.Values(runner.CatalogKeyHeader)
+		if !s.secureRunnerOwner(r) || len(values) != 1 || len(values[0]) < 26 || len(values[0]) > 128 {
+			writeError(w, http.StatusForbidden, "unauthorized", "需要安全连接及有效的 Runner 登记密钥")
+			return
+		}
+		key = values[0]
+	} else if !s.browserRunnerAccess(r) {
+		writeError(w, http.StatusForbidden, "unauthorized", "Runner 远程控制需要直连回环或已认证的可信 HTTPS 代理")
 		return
-	}
-	key := values[0]
-	var digest [sha256.Size]byte
-	if !owner {
-		digest = sha256.Sum256([]byte(key))
 	}
 
 	id := r.PathValue("runner_id")
@@ -164,9 +174,9 @@ func (s *Server) handleRunnerConversation(w http.ResponseWriter, r *http.Request
 		return
 	}
 	control := entry.control
-	if control == nil || (owner && !entry.owns(key)) || (!owner && subtle.ConstantTimeCompare(control.digest[:], digest[:]) != 1) {
+	if control == nil || (owner && !entry.owns(key)) {
 		s.runners.mu.Unlock()
-		writeError(w, http.StatusForbidden, "unauthorized", "Runner 远程控制未启用或凭证不匹配")
+		writeError(w, http.StatusForbidden, "unauthorized", "Runner 远程控制未启用或登记密钥不匹配")
 		return
 	}
 	if into != nil {

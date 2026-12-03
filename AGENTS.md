@@ -740,9 +740,9 @@ Mermaid chunk 在首次渲染时向已通过 Cookie 校验的网页入口请求�
 
 - `GET /api/v1/runners/connect` 升级为 WebSocket。Runner 发一条 `{id, name, os, arch}`，服务器回登记成功的设备 ID。两端定期通过 WebSocket Ping/Pong 检查连通性。
 - WebSocket 连接失败或断开时，Runner 改用 `POST /api/v1/runners/heartbeat`，每 15 秒发送同一设备信息，收到 `204` 即登记或续期。停止时 `DELETE /api/v1/runners/{runner_id}` 释放 HTTP 登记，返回 `204`。最后一次心跳 45 秒后自动移除。只有设备列表变更时才发送 `runners_changed`；全局 SSE 通过 `X-Accel-Buffering: no` 请求 NGINX 逐帧转发。
-- `PUT /api/v1/runners/{runner_id}/catalog` 用 `{agents:[...],workspace_management?}` 替换在线设备的只读目录。Runner 每次启动生成登记密钥，经 `X-MicroChat-Runner-Key` 发送；目录写入、续租和下线校验同一密钥。目录更新通过 `runners_changed` 失效通知；列表不带本机路径或正文。
+- `PUT /api/v1/runners/{runner_id}/catalog` 用 `{agents:[...],remote_control?,workspace_management?}` 替换在线设备的目录与能力。Runner 每次启动生成登记密钥，经 `X-MicroChat-Runner-Key` 发送；目录写入、任务领取、回填、续租和下线校验同一密钥。目录更新通过 `runners_changed` 失效通知；列表不带本机路径或正文。
 - `GET /api/v1/runners` 返回在线设备数组，按设备名、ID 排序。`agents: null` 表示尚未上报，`[]` 表示没有发现支持的 Agent。`status` 为 `not_shared` / `ready` / `unavailable`，仅 `ready` 带 `workspaces`，可为空。工作区给不含路径的 `id`、显示名 `name` 和 `sessions`（最多 50 条；`[]` = 无会话，`null` = 未能读取）。默认遍历 Agent 的原生会话列表，按 `cwd` 分组；若指定 `-omp-project` 或 `-codex-project`，两个 Agent 都只分享各自明确列出的目录。目录随在线登记驻留进程内，不写 SQLite；上报请求体最多 4 MiB。WebSocket 和心跳共享在线列表，所有入口均经过现有安全入口。目录共享不是执行授权。
-- 「项目」用 `/api/v1/runners/{runner_id}/conversation` 领取一次性任务。控制口令独立于登记密钥与登录 Cookie；工作机校验会话与实际工作目录。原生 Agent 保存会话、提供模型和思考等级及审批选项，不自动审批。Linux 工作区关联由 Runner 按服务器持久化并主动上报；目录浏览仅限 `-browse-root`，移除关联不删除文件或会话。会话新建、改名后同步目录；历史用游标逐段读取（每页正文 ≤512 KiB），不向服务器同步全文。
+- 「项目」用 `/api/v1/runners/{runner_id}/conversation` 执行一次性任务。工作机须用 `-remote-control` 明确开启；网页没有设备口令。只允许后端直连回环，或明确列入 `MICROCHAT_RUNNER_TRUSTED_PROXIES` 且负责鉴权的 HTTPS 反代签注 `X-MicroChat-Runner-Access: 1`，同源校验保持。原生 Agent 保存会话、提供模型和思考等级及审批选项，不自动审批。Linux 工作区关联由 Runner 按服务器持久化并主动上报；目录浏览仅限 `-browse-root`，移除关联不删除文件或会话。历史每页正文 ≤512 KiB，不向服务器同步全文。
 
 ### 会话与消息
 

@@ -13,6 +13,7 @@ const (
 type Catalog struct {
 	Agents              []Agent `json:"agents"`
 	WorkspaceManagement bool    `json:"workspace_management,omitempty"`
+	RemoteControl       bool    `json:"remote_control,omitempty"`
 }
 
 type Agent struct {

@@ -36,11 +36,12 @@ OMP 用 ACP `session/list`，Codex 用 App Server `thread/list`。列目录不�
 
 ## 管理工作区与原生会话
 
-在工作机给 Runner 配置一个随机控制口令，再用该口令在网页解锁对应设备。控制口令与目录共享、调试 Cookie 分开。可用 `openssl rand -hex 24` 生成口令；保存在工作机，不要发到聊天里或分发给不可信的人。示例：
+在工作机用 `-remote-control` 启动 Runner 后，打开受信任入口的「项目」页即可操作，不需要另外输入设备口令。不加这个参数时仍只共享目录索引。
+
+服务器和工作机 Runner 都要更新。旧版 Runner 仍可显示目录，但不会开放网页操作。
 
 ```bash
-MICROCHAT_RUNNER_CONTROL_KEY="$(cat ~/.config/microchat-runner/control-key)" \
-  ./bin/agent-runner -browse-root "$HOME/projects" https://microchat.example.com
+./bin/agent-runner -remote-control -browse-root "$HOME/projects" https://microchat.example.com
 ```
 
 在「项目」左栏展开设备和 Agent。Linux Runner 配置了 `-browse-root` 后，「添加工作区」可在批准的目录内选择现有文件夹；参数可重复。浏览器只看到文件夹名称，不读取文件或跟随符号链接。未配置浏览根时仍可使用已有工作区。「移除工作区」只取消共享，不删除文件或原生会话。Runner 在工作机配置目录中按服务器保存关联；也可用 `-workspace-state` 指定独立配置。操作成功后 Runner 向服务器同步，断线重连时重新发布目录。
@@ -51,7 +52,13 @@ OMP 会话被工作机上的进程占用时仍可分页查看已保存历史；�
 
 消息由工作机原生 Agent 执行。MicroChat 不注册工具、不改沙箱或工具配置，也不会自动审批。Agent 要求确认时，在网页上选择它提供的选项。若 Agent 请求本界面无法呈现的交互，请在本机继续；Codex 归档会话可读，需在本机取消归档后才能续聊。不要同时从网页和工作机续写同一个原生会话。若原生 Agent 未确认写入原会话，网页报错，不会自动重发。
 
-远程控制使用 HTTPS；仅当请求直接到达后端的回环地址时才允许 HTTP。宿主机打开 `http://127.0.0.1:8788` 不代表请求从容器内的回环接口到达；如果经容器端口转发后被拒绝，请使用 HTTPS 入口。反代须覆盖 `X-Forwarded-Proto` 为真实外部协议，不得透传访客提供的同名头。反代在后端看来不是回环地址时，用 `MICROCHAT_RUNNER_TRUSTED_PROXIES` 明确列出后端所见代理 IP 或 CIDR，多项用逗号分隔；Compose 部署改此变量需重建容器。只信任实际 TLS 终结代理，不要信任整个互联网。正文和审批数据会经过 MicroChat 服务端，但不写入 SQLite；口令仅保存在当前网页内存中，任务结果在服务端仅短时保留。
+网页控制只接受后端直接收到的回环请求，或已经过可信 HTTPS 反代鉴权的请求。不会把 HTTPS 本身或 MicroChat 的调试 Cookie 当成远程身份授权。部署反代时：
+
+1. 在反代上启用已有的网站鉴权，仅允许获准操作 Runner 的用户访问控制接口。
+2. 反代鉴权成功后覆盖 `X-MicroChat-Runner-Access: 1` 与 `X-Forwarded-Proto: https`；保留网页的 `Host`，若反代重写 `Host`，则覆盖 `X-Forwarded-Host` 为网页的主机名和端口。未获授权的请求一律移除 Runner 访问标记，不能沿用来访请求头。
+3. 用 `MICROCHAT_RUNNER_TRUSTED_PROXIES` 指定后端实际看到的反代 IP 或 CIDR，包括使用回环地址连接的反代；多项用逗号分隔。Compose 修改此变量后需重建容器。只信任真正做鉴权的代理，不要填通配网段，也不要允许客户端绕过反代直连容器后端。
+
+宿主机访问 `http://127.0.0.1:8788` 经容器端口转发时可能不属于后端直连回环；这种情况使用上述 HTTPS 入口。正文和审批数据会经过 MicroChat 服务端，但不写入 SQLite；作业结果仅短时保留。
 
 ## 本机 OMP 连通性检查
 

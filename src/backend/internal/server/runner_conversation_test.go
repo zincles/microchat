@@ -3,9 +3,7 @@ package server
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -22,7 +20,8 @@ import (
 
 const (
 	conversationAgents  = `[{"id":"omp","name":"OMP","status":"ready","workspaces":[{"id":"p1","name":"项目一","sessions":[{"id":"s1"}]},{"id":"p2","name":"项目二","sessions":[]}]},{"id":"codex","name":"Codex","status":"not_shared"}]`
-	conversationCatalog = `{"agents":` + conversationAgents + `}`
+	legacyCatalog       = `{"agents":` + conversationAgents + `}`
+	conversationCatalog = `{"remote_control":true,"agents":` + conversationAgents + `}`
 	conversationTuple   = `{"agent_id":"omp","workspace_id":"p1","session_id":"s1"}`
 	conversationPrompt  = `{"agent_id":"omp","workspace_id":"p1","session_id":"s1","prompt":"继续聊天","model":"local/model"}`
 	conversationResult  = `{"result":{"messages":[{"role":"user","text":"继续聊天"},{"role":"assistant","text":"回复"}],"models":[{"id":"local/model","name":"Local model"}],"model":"local/model"}}`
@@ -34,7 +33,6 @@ type runnerConversationTestDevice struct {
 	api    http.Handler
 	device runner.Device
 	owner  string
-	key    string
 }
 
 func newConversationTestDevice(api http.Handler) runnerConversationTestDevice {
@@ -42,7 +40,6 @@ func newConversationTestDevice(api http.Handler) runnerConversationTestDevice {
 		api:    api,
 		device: runner.Device{ID: uuid.NewString(), Name: "测试设备", OS: "linux", Arch: "amd64"},
 		owner:  rand.Text(),
-		key:    rand.Text(),
 	}
 }
 
@@ -53,6 +50,12 @@ func (d runnerConversationTestDevice) request(method, path, body string) *http.R
 	return httptest.NewRequest(method, "https://chat.example"+path, strings.NewReader(body))
 }
 
+func (d runnerConversationTestDevice) browserRequest(method, path, body string) *http.Request {
+	r := httptest.NewRequest(method, "http://localhost"+path, strings.NewReader(body))
+	r.RemoteAddr = "127.0.0.1:34567"
+	return r
+}
+
 func (d runnerConversationTestDevice) serve(r *http.Request) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
 	d.api.ServeHTTP(w, r)
@@ -60,9 +63,7 @@ func (d runnerConversationTestDevice) serve(r *http.Request) *httptest.ResponseR
 }
 
 func (d runnerConversationTestDevice) asBrowser(method, subpath, body string) *httptest.ResponseRecorder {
-	r := d.request(method, d.jobPath()+subpath, body)
-	r.Header.Set(runnerControlHeader, d.key)
-	return d.serve(r)
+	return d.serve(d.browserRequest(method, d.jobPath()+subpath, body))
 }
 
 func (d runnerConversationTestDevice) asOwner(method, path, body string) *httptest.ResponseRecorder {
@@ -80,23 +81,14 @@ func (d runnerConversationTestDevice) heartbeat(t *testing.T) {
 	wantRunnerConversationCode(t, d.asOwner(http.MethodPost, "/api/v1/runners/heartbeat", string(body)), http.StatusNoContent)
 }
 
-func (d runnerConversationTestDevice) catalog(body, hash string) *httptest.ResponseRecorder {
-	r := d.request(http.MethodPut, d.devicePath()+"/catalog", body)
-	r.Header.Set(runner.CatalogKeyHeader, d.owner)
-	if hash != "" {
-		r.Header.Set(runnerControlHashHeader, hash)
-	}
-	return d.serve(r)
-}
-
-func (d runnerConversationTestDevice) digest() string {
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(d.key)))
+func (d runnerConversationTestDevice) catalog(body string) *httptest.ResponseRecorder {
+	return d.asOwner(http.MethodPut, d.devicePath()+"/catalog", body)
 }
 
 func (d runnerConversationTestDevice) register(t *testing.T) {
 	t.Helper()
 	d.heartbeat(t)
-	wantRunnerConversationCode(t, d.catalog(conversationCatalog, d.digest()), http.StatusNoContent)
+	wantRunnerConversationCode(t, d.catalog(conversationCatalog), http.StatusNoContent)
 }
 
 func (d runnerConversationTestDevice) release(t *testing.T) {
@@ -138,24 +130,24 @@ func TestRunnerConversationAuthorizationAndScope(t *testing.T) {
 	api := newDummySandboxWith(t, true).server.Handler()
 	d := newConversationTestDevice(api)
 	other := newConversationTestDevice(api)
-	wantRunnerConversationCode(t, d.catalog(conversationCatalog, d.digest()), http.StatusNotFound)
+	wantRunnerConversationCode(t, d.catalog(conversationCatalog), http.StatusNotFound)
 	wantRunnerConversationCode(t, d.asBrowser(http.MethodPost, "", conversationTuple), http.StatusNotFound)
 	d.heartbeat(t)
 	defer d.release(t)
-	wantRunnerConversationCode(t, d.catalog(conversationCatalog, "not-a-digest"), http.StatusBadRequest)
-	wantRunnerConversationCode(t, d.catalog(conversationCatalog, ""), http.StatusNoContent)
+	wantRunnerConversationCode(t, d.catalog(strings.Replace(conversationCatalog, `"remote_control":true`, `"remote_control":"true"`, 1)), http.StatusBadRequest)
+	wantRunnerConversationCode(t, d.catalog(legacyCatalog), http.StatusNoContent)
 	wantRunnerConversationCode(t, d.asBrowser(http.MethodPost, "", conversationTuple), http.StatusForbidden)
-	wantRunnerConversationCode(t, d.catalog(conversationCatalog, d.digest()), http.StatusNoContent)
+	wantRunnerConversationCode(t, d.catalog(conversationCatalog), http.StatusNoContent)
 	other.register(t)
 	defer other.release(t)
 
 	wrong := d
-	wrong.key, wrong.owner = other.key, other.owner
-	wantRunnerConversationCode(t, wrong.asBrowser(http.MethodPost, "", conversationTuple), http.StatusForbidden)
+	wrong.owner = other.owner
 	wantRunnerConversationCode(t, wrong.asOwner(http.MethodGet, d.jobPath()+"/next", ""), http.StatusForbidden)
-	wantRunnerConversationCode(t, wrong.catalog(conversationCatalog, other.digest()), http.StatusForbidden)
-	wrong.key = d.digest()
-	wantRunnerConversationCode(t, wrong.asBrowser(http.MethodPost, "", conversationTuple), http.StatusForbidden)
+	wantRunnerConversationCode(t, wrong.catalog(conversationCatalog), http.StatusForbidden)
+	// The registration key is not a browser authorization credential.
+	wantRunnerConversationCode(t, d.asOwner(http.MethodPost, d.jobPath(), conversationTuple), http.StatusForbidden)
+	wantRunnerConversationCode(t, d.asBrowser(http.MethodGet, "/next", ""), http.StatusForbidden)
 	for _, req := range []string{
 		strings.Replace(conversationTuple, `"p1"`, `"p2"`, 1),
 		strings.Replace(conversationTuple, `"s1"`, `"not-found"`, 1),
@@ -169,60 +161,111 @@ func TestRunnerConversationAuthorizationAndScope(t *testing.T) {
 	wantRunnerConversationCode(t, other.asBrowser(http.MethodGet, job, ""), http.StatusNotFound)
 	wantRunnerConversationCode(t, other.asOwner(http.MethodPut, other.jobPath()+job+"/result", conversationResult), http.StatusNotFound)
 	wantRunnerConversationCode(t, d.asBrowser(http.MethodGet, job, ""), http.StatusOK)
-	wantRunnerConversationCode(t, d.catalog(strings.Replace(conversationCatalog, `[{"id":"s1"}]`, `[]`, 1), d.digest()), http.StatusNoContent)
+	wantRunnerConversationCode(t, d.catalog(strings.Replace(conversationCatalog, `[{"id":"s1"}]`, `[]`, 1)), http.StatusNoContent)
 	wantRunnerConversationCode(t, d.asBrowser(http.MethodGet, job, ""), http.StatusNotFound)
 	wantRunnerConversationCode(t, d.asOwner(http.MethodGet, d.jobPath()+"/next", ""), http.StatusNoContent)
-	wantRunnerConversationCode(t, d.catalog(conversationCatalog, d.digest()), http.StatusNoContent)
+	wantRunnerConversationCode(t, d.catalog(conversationCatalog), http.StatusNoContent)
 
 	job = runnerConversationTestJob(t, d.asBrowser(http.MethodPost, "", conversationTuple))
-	rotated := d
-	rotated.key = rand.Text()
-	wantRunnerConversationCode(t, rotated.catalog(conversationCatalog, rotated.digest()), http.StatusNoContent)
+	wantRunnerConversationCode(t, d.asOwner(http.MethodGet, d.jobPath()+"/next", ""), http.StatusOK)
+	wantRunnerConversationCode(t, d.catalog(legacyCatalog), http.StatusNoContent)
 	wantRunnerConversationCode(t, d.asBrowser(http.MethodGet, job, ""), http.StatusForbidden)
-	wantRunnerConversationCode(t, rotated.asBrowser(http.MethodGet, job, ""), http.StatusNotFound)
-	wantRunnerConversationCode(t, d.catalog(conversationCatalog, ""), http.StatusNoContent)
-	wantRunnerConversationCode(t, rotated.asBrowser(http.MethodPost, "", conversationTuple), http.StatusForbidden)
+	wantRunnerConversationCode(t, d.asOwner(http.MethodPut, d.jobPath()+job+"/result", conversationResult), http.StatusForbidden)
+	wantRunnerConversationCode(t, d.catalog(conversationCatalog), http.StatusNoContent)
+	wantRunnerConversationCode(t, d.asBrowser(http.MethodGet, job, ""), http.StatusNotFound)
+	wantRunnerConversationCode(t, d.asOwner(http.MethodGet, d.jobPath()+"/next", ""), http.StatusNoContent)
 }
 
 func TestRunnerConversationTransport(t *testing.T) {
-	t.Setenv("MICROCHAT_RUNNER_TRUSTED_PROXIES", "203.0.113.7, 192.0.2.128/25, 2001:db8:1::/48")
+	t.Setenv("MICROCHAT_RUNNER_TRUSTED_PROXIES", "203.0.113.7, 192.0.2.128/25, 2001:db8:1::/48, ::1")
 	d := newConversationTestDevice(newDummySandboxWith(t, true).server.Handler())
 	d.register(t)
 	defer d.release(t)
 
 	for _, tc := range []struct {
-		name, origin, peer, proto, forwardedFor, site string
-		want                                         int
+		name, url, peer, origin, site string
+		forwarded                    http.Header
+		access                       bool
+		want                         int
 	}{
-		{name: "TLS", origin: "https://chat.example", want: 404},
-		{name: "cross site", origin: "https://chat.example", site: "cross-site", want: 403},
-		{name: "nonloopback cleartext", origin: "http://chat.example", want: 403},
-		{name: "spoofed HTTPS", origin: "http://chat.example", proto: "https", want: 403},
-		{name: "direct loopback", origin: "http://127.0.0.1:8080", peer: "127.0.0.1:34567", want: 404},
-		{name: "loopback remote Host", origin: "http://chat.example", peer: "127.0.0.1:34567", want: 403},
-		{name: "insecure forwarded client", origin: "http://127.0.0.1:8080", peer: "127.0.0.1:34567", forwardedFor: "203.0.113.12", want: 403},
-		{name: "loopback TLS proxy", origin: "http://chat.example", peer: "[::1]:34567", proto: "https", want: 404},
-		{name: "loopback proxy uses HTTP", origin: "http://localhost:8080", peer: "[::1]:34567", proto: "http", want: 403},
-		{name: "trusted proxy IP", origin: "http://chat.example", peer: "203.0.113.7:34567", proto: "https", want: 404},
-		{name: "trusted proxy CIDR", origin: "http://chat.example", peer: "192.0.2.129:34567", proto: "https", want: 404},
-		{name: "trusted proxy IPv6 CIDR", origin: "http://chat.example", peer: "[2001:db8:1::8]:34567", proto: "https", want: 404},
-		{name: "untrusted neighbor", origin: "http://chat.example", peer: "203.0.113.8:34567", proto: "https", want: 403},
-		{name: "appended protocol", origin: "http://chat.example", peer: "203.0.113.7:34567", proto: "https,http", want: 403},
+		{name: "TLS alone", url: "https://chat.example", want: 403},
+		{name: "remote cleartext", url: "http://chat.example", want: 403},
+		{name: "loopback peer, remote Host", url: "http://chat.example", peer: "127.0.0.1:34567", want: 403},
+		{name: "loopback Host, remote peer", url: "http://localhost:8080", want: 403},
+		{name: "direct loopback", url: "http://127.0.0.1:8080", peer: "127.0.0.1:34567", origin: "http://127.0.0.1:8080", access: true, want: 404},
+		{name: "direct IPv6", url: "http://[::1]:8080", peer: "[::1]:34567", access: true, want: 404},
+		{name: "cross origin", url: "http://localhost:8080", peer: "127.0.0.1:34567", origin: "http://evil.example", access: true, want: 403},
+		{name: "cross site", url: "http://localhost:8080", peer: "127.0.0.1:34567", site: "cross-site", access: true, want: 403},
+		{name: "forwarded loopback", url: "http://localhost:8080", peer: "127.0.0.1:34567", forwarded: http.Header{"Forwarded": {"for=203.0.113.12"}}, want: 403},
+		{name: "empty forwarded header", url: "http://localhost:8080", peer: "127.0.0.1:34567", forwarded: http.Header{"X-Forwarded-For": {""}}, want: 403},
+		{name: "real IP marker", url: "http://localhost:8080", peer: "127.0.0.1:34567", forwarded: http.Header{"X-Real-Ip": {"203.0.113.12"}}, want: 403},
+		{name: "unconfigured loopback proxy", url: "http://localhost:8080", peer: "127.0.0.1:34567", forwarded: runnerProxyTestHeaders([]string{"https"}, []string{"1"}), want: 403},
+		{name: "explicit loopback proxy", url: "http://chat.example", peer: "[::1]:34567", forwarded: runnerProxyTestHeaders([]string{"https"}, []string{"1"}), access: true, want: 404},
+		{name: "trusted proxy IP", url: "http://chat.example", peer: "203.0.113.7:34567", forwarded: runnerProxyTestHeaders([]string{"https"}, []string{"1"}), origin: "https://chat.example", access: true, want: 404},
+		{name: "trusted proxy CIDR", url: "http://chat.example", peer: "192.0.2.129:34567", forwarded: runnerProxyTestHeaders([]string{"https"}, []string{"1"}), access: true, want: 404},
+		{name: "trusted proxy IPv6 CIDR", url: "http://chat.example", peer: "[2001:db8:1::8]:34567", forwarded: runnerProxyTestHeaders([]string{"https"}, []string{"1"}), access: true, want: 404},
+		{name: "untrusted neighbor with HTTPS", url: "https://chat.example", peer: "203.0.113.8:34567", forwarded: runnerProxyTestHeaders([]string{"https"}, []string{"1"}), want: 403},
+		{name: "trusted proxy without login", url: "http://chat.example", peer: "203.0.113.7:34567", forwarded: runnerProxyTestHeaders([]string{"https"}, nil), want: 403},
+		{name: "trusted proxy without forwarded HTTPS", url: "https://chat.example", peer: "203.0.113.7:34567", forwarded: runnerProxyTestHeaders(nil, []string{"1"}), want: 403},
+		{name: "trusted proxy using HTTP", url: "http://localhost:8080", peer: "[::1]:34567", forwarded: runnerProxyTestHeaders([]string{"http"}, []string{"1"}), want: 403},
+		{name: "appended protocol", url: "http://chat.example", peer: "203.0.113.7:34567", forwarded: runnerProxyTestHeaders([]string{"https,http"}, []string{"1"}), want: 403},
+		{name: "duplicate protocol", url: "http://chat.example", peer: "203.0.113.7:34567", forwarded: runnerProxyTestHeaders([]string{"https", "https"}, []string{"1"}), want: 403},
+		{name: "duplicate access", url: "http://chat.example", peer: "203.0.113.7:34567", forwarded: runnerProxyTestHeaders([]string{"https"}, []string{"1", "1"}), want: 403},
+		{name: "appended access", url: "http://chat.example", peer: "203.0.113.7:34567", forwarded: runnerProxyTestHeaders([]string{"https"}, []string{"1,1"}), want: 403},
+		{name: "access is exact", url: "http://chat.example", peer: "203.0.113.7:34567", forwarded: runnerProxyTestHeaders([]string{"https"}, []string{"true"}), want: 403},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := httptest.NewRequest(http.MethodGet, tc.origin+d.jobPath()+"/missing", nil)
-			if tc.peer != "" {
-				r.RemoteAddr = tc.peer
+			request := func(path string) *http.Request {
+				r := httptest.NewRequest(http.MethodGet, tc.url+path, nil)
+				if tc.peer != "" {
+					r.RemoteAddr = tc.peer
+				}
+				for name, values := range tc.forwarded {
+					r.Header[name] = values
+				}
+				r.Header.Set("Origin", tc.origin)
+				r.Header.Set("Sec-Fetch-Site", tc.site)
+				return r
 			}
-			r.Header.Set(runnerControlHeader, d.key)
-			if tc.proto != "" {
-				r.Header.Set("X-Forwarded-Proto", tc.proto)
+			wantRunnerConversationCode(t, d.serve(request(d.jobPath()+"/missing")), tc.want)
+			out := d.serve(request("/api/v1/runners"))
+			wantRunnerConversationCode(t, out, http.StatusOK)
+			view := decodeBody[[]runnerView](t, out)
+			if len(view) != 1 || len(view[0].Agents) != 2 || view[0].RemoteControl != tc.access {
+				t.Fatalf("Runner 目录或控制能力不符: %s", out.Body)
 			}
-			r.Header.Set("X-Forwarded-For", tc.forwardedFor)
-			r.Header.Set("Sec-Fetch-Site", tc.site)
-			wantRunnerConversationCode(t, d.serve(r), tc.want)
 		})
 	}
+}
+
+func runnerProxyTestHeaders(proto, access []string) http.Header {
+	return http.Header{"X-Forwarded-Proto": proto, http.CanonicalHeaderKey(runnerAccessHeader): access}
+}
+
+func TestRunnerConversationOwnerTransport(t *testing.T) {
+	t.Setenv("MICROCHAT_RUNNER_TRUSTED_PROXIES", "203.0.113.7")
+	d := newConversationTestDevice(newDummySandboxWith(t, true).server.Handler())
+	d.register(t)
+	defer d.release(t)
+	next := d.jobPath() + "/next"
+	// Owner maintenance accepts HTTPS with the device key, not a browser identity assertion.
+	wantRunnerConversationCode(t, d.asOwner(http.MethodGet, next, ""), http.StatusNoContent)
+	r := httptest.NewRequest(http.MethodGet, "http://chat.example"+next, nil)
+	r.RemoteAddr = "203.0.113.7:34567"
+	r.Header.Set("X-Forwarded-Proto", "https")
+	r.Header.Set(runnerAccessHeader, "1")
+	wantRunnerConversationCode(t, d.serve(r.Clone(r.Context())), http.StatusForbidden)
+	r.Header.Del(runnerAccessHeader)
+	r.Header.Set(runner.CatalogKeyHeader, d.owner)
+	wantRunnerConversationCode(t, d.serve(r.Clone(r.Context())), http.StatusNoContent)
+	r.Header.Add(runner.CatalogKeyHeader, d.owner)
+	wantRunnerConversationCode(t, d.serve(r.Clone(r.Context())), http.StatusForbidden)
+	r.Header.Set(runner.CatalogKeyHeader, d.owner)
+	r.RemoteAddr = "203.0.113.8:34567"
+	wantRunnerConversationCode(t, d.serve(r.Clone(r.Context())), http.StatusForbidden)
+	local := d.browserRequest(http.MethodGet, next, "")
+	local.Header.Set(runner.CatalogKeyHeader, d.owner)
+	wantRunnerConversationCode(t, d.serve(local), http.StatusNoContent)
 }
 
 func TestRunnerConversationOneShotAndApprovals(t *testing.T) {
@@ -283,9 +326,9 @@ func TestRunnerConversationOneShotAndApprovals(t *testing.T) {
 	}
 	wantRunnerConversationCode(t, d.asBrowser(http.MethodPost, job+"/approval", strings.Replace(conversationVote, "ask-1", "injected", 1)), http.StatusConflict)
 	wantRunnerConversationCode(t, d.asBrowser(http.MethodPost, job+"/approval", strings.Replace(conversationVote, "once", "always", 1)), http.StatusUnprocessableEntity)
-	wrong := d
-	wrong.key = rand.Text()
-	wantRunnerConversationCode(t, wrong.asBrowser(http.MethodPost, job+"/approval", conversationVote), http.StatusForbidden)
+	crossSite := d.browserRequest(http.MethodPost, approvalURL, conversationVote)
+	crossSite.Header.Set("Sec-Fetch-Site", "cross-site")
+	wantRunnerConversationCode(t, d.serve(crossSite), http.StatusForbidden)
 	wantRunnerConversationCode(t, d.asOwner(http.MethodGet, approvalURL, ""), http.StatusNoContent)
 	wantRunnerConversationCode(t, d.asOwner(http.MethodPut, resultURL, conversationResult), http.StatusConflict)
 	wantRunnerConversationCode(t, d.asBrowser(http.MethodPost, job+"/approval", conversationVote), http.StatusNoContent)
@@ -344,13 +387,13 @@ func TestRunnerConversationRegistrationReplacement(t *testing.T) {
 		t.Fatalf("替换登记回执 %q，错误 %v", id, err)
 	}
 	wantRunnerConversationCode(t, d.asBrowser(http.MethodGet, job, ""), http.StatusForbidden)
-	wantRunnerConversationCode(t, d.catalog(conversationCatalog, d.digest()), http.StatusNoContent)
+	wantRunnerConversationCode(t, d.catalog(conversationCatalog), http.StatusNoContent)
 	wantRunnerConversationCode(t, d.asBrowser(http.MethodGet, job, ""), http.StatusNotFound)
 	job = runnerConversationTestJob(t, d.asBrowser(http.MethodPost, "", conversationTuple))
 	d.heartbeat(t) // 同一拥有者从 WebSocket 切回 HTTP，必须重新上报授权。
 	defer d.release(t)
 	wantRunnerConversationCode(t, d.asBrowser(http.MethodGet, job, ""), http.StatusForbidden)
-	wantRunnerConversationCode(t, d.catalog(conversationCatalog, d.digest()), http.StatusNoContent)
+	wantRunnerConversationCode(t, d.catalog(conversationCatalog), http.StatusNoContent)
 	wantRunnerConversationCode(t, d.asBrowser(http.MethodGet, job, ""), http.StatusNotFound)
 }
 
@@ -390,7 +433,7 @@ func TestRunnerConversationLeaseAndExpiry(t *testing.T) {
 		wantRunnerConversationCode(t, d.asBrowser(http.MethodGet, job, ""), http.StatusNotFound)
 		d.heartbeat(t)
 		wantRunnerConversationCode(t, d.asBrowser(http.MethodGet, job, ""), http.StatusForbidden)
-		wantRunnerConversationCode(t, d.catalog(conversationCatalog, d.digest()), http.StatusNoContent)
+		wantRunnerConversationCode(t, d.catalog(conversationCatalog), http.StatusNoContent)
 		wantRunnerConversationCode(t, d.asBrowser(http.MethodGet, job, ""), http.StatusNotFound)
 		d.release(t)
 	})
