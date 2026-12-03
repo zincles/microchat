@@ -150,11 +150,15 @@ func handleRemote(ctx context.Context, client *http.Client, header http.Header, 
 		return ctx.Err()
 	}
 	if err == nil && req.changesCatalog() {
-		view.SyncPending = !publishCatalogNow(ctx, refresh, workspaces, req, view)
+		syncCtx := ctx
+		if req.Action == "refresh_catalog" {
+			syncCtx = jobCtx
+		}
+		view.SyncPending = !publishCatalogNow(syncCtx, refresh, workspaces, req, view)
 	}
 	var response struct {
-		Result *remoteView `json:"result,omitempty"`
-		Error  string      `json:"error,omitempty"`
+		Result any    `json:"result,omitempty"`
+		Error  string `json:"error,omitempty"`
 	}
 	if err != nil {
 		response.Error = strings.TrimSpace(err.Error())
@@ -171,6 +175,10 @@ func handleRemote(ctx context.Context, client *http.Client, header http.Header, 
 		if jobCtx.Err() != nil {
 			response.Error = "工作机会话操作超时；若发送过消息，请重新打开会话确认结果"
 		}
+	} else if req.Action == "refresh_catalog" || req.Action == "delete" {
+		response.Result = struct {
+			SyncPending bool `json:"sync_pending,omitempty"`
+		}{view.SyncPending}
 	} else {
 		if view.Messages == nil {
 			view.Messages = []remoteMessage{}
@@ -192,7 +200,7 @@ func handleRemote(ctx context.Context, client *http.Client, header http.Header, 
 
 func (req remoteRequest) changesCatalog() bool {
 	switch req.Action {
-	case "create", "rename", "add_workspace", "remove_workspace":
+	case "create", "rename", "add_workspace", "remove_workspace", "refresh_catalog", "delete":
 		return true
 	default:
 		return false
@@ -200,9 +208,15 @@ func (req remoteRequest) changesCatalog() bool {
 }
 
 func publishCatalogNow(ctx context.Context, refresh chan<- catalogRefresh, w *runnerWorkspaces, req remoteRequest, view remoteView) bool {
-	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
-	defer cancel()
+	if req.Action != "refresh_catalog" {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 45*time.Second)
+		defer cancel()
+	}
 	expected := catalogRefresh{action: req.Action, agent: req.AgentID, workspace: req.WorkspaceID, session: view.SessionID, title: view.Title, result: make(chan bool, 1)}
+	if req.Action == "delete" {
+		expected.session = req.SessionID
+	}
 	if req.Action == "add_workspace" {
 		loc, err := w.decodeDirectory(req.Directory, false)
 		if err != nil {
@@ -226,6 +240,20 @@ func publishCatalogNow(ctx context.Context, refresh chan<- catalogRefresh, w *ru
 
 func executeRemoteJob(ctx context.Context, catalog *localCatalog, workspaces *runnerWorkspaces, req remoteRequest, ask askRemote, publish func(string)) (remoteView, error) {
 	switch req.Action {
+	case "refresh_catalog", "delete":
+		if req.Prompt != "" || req.Model != "" || req.Thinking != "" || req.Title != "" || req.Before != "" || req.Directory != "" {
+			return remoteView{}, errors.New("Runner 操作携带了多余的参数")
+		}
+		if req.Action == "refresh_catalog" {
+			if req.AgentID != "" || req.WorkspaceID != "" || req.SessionID != "" {
+				return remoteView{}, errors.New("刷新设备目录不接受会话定位参数")
+			}
+			return remoteView{}, nil
+		}
+		if !validLabel(req.SessionID, 128) || req.AgentID == "" || req.WorkspaceID == "" {
+			return remoteView{}, errors.New("删除会话需要原生会话与工作区标识")
+		}
+		return runNativeConversation(ctx, catalog, req, nil, nil)
 	case "browse":
 		directory, err := workspaces.browse(ctx, req.Directory, req.Before)
 		return remoteView{Directory: directory}, err

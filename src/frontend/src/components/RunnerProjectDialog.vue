@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onScopeDispose, shallowRef, useTemplateRef } from "vue";
-import { VBtn } from "vuetify/components";
+import { VBtn, VTextField } from "vuetify/components";
 import type { RunnerConversationRequest, RunnerConversationView, RunnerDirectory, RunnerProjectAction } from "../api/types.ts";
 import { useRunnerControl } from "../composables/useRunnerControl.ts";
 import ModalShell from "./ModalShell.vue";
@@ -32,7 +32,9 @@ const task = computed(() => {
     if (target) return target;
   }
 });
-const titles = { add_workspace: "添加工作区", remove_workspace: "移除工作区", create: "新建本机会话" };
+const titles = { add_workspace: "添加工作区", remove_workspace: "移除工作区", create: "新建本机会话", rename: "重命名本机会话", delete: "删除本机会话" };
+const titleDraft = shallowRef(props.task?.action === "rename" ? props.task.title : "");
+const destructive = computed(() => task.value?.action === "delete" || task.value?.action === "remove_workspace");
 const title = computed(() => props.picker ? "新建项目会话" : task.value && titles[task.value.action]);
 const pending = computed(() => task.value && control.pending(task.value.runner_id));
 const ownPending = computed(() => {
@@ -40,8 +42,11 @@ const ownPending = computed(() => {
   if (!target) return;
   const request = pending.value?.request;
   if (request?.action === "browse") return target.action === "add_workspace" ? request : undefined;
-  if (!request || request.action !== target.action || request.agent_id !== target.agent_id) return;
-  if (request.action === "add_workspace" || "workspace_id" in target && request.workspace_id === target.workspace_id) return request;
+  if (!request || request.action === "refresh_catalog" || request.action !== target.action || request.agent_id !== target.agent_id) return;
+  if (request.action === "add_workspace") return request;
+  if (!("workspace_id" in target) || request.workspace_id !== target.workspace_id) return;
+  if ("session_id" in target && (!("session_id" in request) || request.session_id !== target.session_id)) return;
+  return request;
 });
 const requestInView = shallowRef<RunnerConversationRequest>();
 const requestTarget = shallowRef<RunnerProjectAction>();
@@ -100,7 +105,11 @@ function confirm(): void {
       if (directory.value && directory.value.id !== "roots") {
         void run({ action: target.action, agent_id: target.agent_id, directory: directory.value.id });
       }
-    } else {
+    } else if (target.action === "rename" || target.action === "delete") {
+      const address = { agent_id: target.agent_id, workspace_id: target.workspace_id, session_id: target.session_id };
+      if (target.action === "delete") void run({ ...address, action: "delete" });
+      else if (titleDraft.value.trim()) void run({ ...address, action: "rename", title: titleDraft.value.trim() });
+    } else if (target.action === "create" || target.action === "remove_workspace") {
       void run({ action: target.action, agent_id: target.agent_id, workspace_id: target.workspace_id });
     }
   }
@@ -143,6 +152,10 @@ onMounted(start);
       </p>
       <p v-else-if="pending && !ownPending" role="status">设备还有一项请求需要继续等待，请返回原操作。</p>
       <p v-if="task?.action === 'remove_workspace'">从 {{ task.agentName }} 的项目列表中移除此工作区。不会删除设备上的目录、文件或原生会话。</p>
+      <p v-else-if="task?.action === 'delete'">永久删除工作机上的会话「{{ task.title }}」及其历史记录。此操作无法撤销，不会删除工作区。</p>
+      <form v-else-if="task?.action === 'rename'" id="runner-rename-form" @submit.prevent="confirm">
+        <VTextField v-model="titleDraft" label="会话名称" density="compact" variant="outlined" hide-details :readonly="!!pending" />
+      </form>
       <p v-else-if="task?.action === 'create' && !picker">在此工作区新建原生会话，不会发送消息。</p>
       <template v-else-if="task?.action === 'add_workspace'">
         <p v-if="!directory && !requestInView && !pending && !failedBrowse">请读取设备允许浏览的目录。</p>
@@ -170,10 +183,10 @@ onMounted(start);
         <div class="runner-project-buttons">
           <VBtn type="button" variant="text" @click="emit('close')">{{ requestInView || pending ? '关闭' : '取消' }}</VBtn>
           <VBtn v-if="picker || ownPending || task?.action !== 'add_workspace' || directory && directory.id !== 'roots'"
-            type="button" variant="flat" :color="task?.action === 'remove_workspace' ? 'error' : 'primary'"
+            type="button" variant="flat" :color="destructive ? 'error' : 'primary'"
             :loading="!!requestInView && requestInView.action !== 'browse'"
-            :disabled="!task || !!requestInView || !!pending && (!ownPending || !!pending.promise)" @click="confirm">
-            {{ ownPending && !pending?.promise ? '继续等待结果' : picker ? '创建会话' : task?.action === 'add_workspace' ? '添加此目录' : title }}
+            :disabled="!task || !!requestInView || !!pending && (!ownPending || !!pending.promise) || task.action === 'rename' && !ownPending && !titleDraft.trim()" @click="confirm">
+            {{ ownPending && !pending?.promise ? '继续等待结果' : picker ? '创建会话' : task?.action === 'add_workspace' ? '添加此目录' : task?.action === 'rename' ? '保存名称' : title }}
           </VBtn>
         </div>
       </div>

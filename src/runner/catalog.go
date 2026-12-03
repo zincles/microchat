@@ -108,8 +108,11 @@ type catalogRefresh struct {
 
 // 发布成功是指服务端收到了包含本次变化的目录，不只是工作机已完成写入。
 func (r catalogRefresh) reflected(agents []catalogAgent) bool {
+	if r.action == "refresh_catalog" {
+		return true
+	}
 	for _, agent := range agents {
-		if agent.ID != r.agent || agent.Status == "unavailable" {
+		if agent.ID != r.agent || (agent.Status != "ready" && agent.Status != "not_shared") {
 			continue
 		}
 		for _, workspace := range agent.Workspaces {
@@ -123,11 +126,16 @@ func (r catalogRefresh) reflected(agents []catalogAgent) bool {
 				return slices.ContainsFunc(workspace.Sessions, func(session catalogSession) bool {
 					return session.ID == r.session && session.Title == r.title
 				})
+			case "delete":
+				// nil 表示枚举失败；空数组才表示原生工作区没有会话。
+				return workspace.Sessions != nil && !slices.ContainsFunc(workspace.Sessions, func(session catalogSession) bool {
+					return session.ID == r.session
+				})
 			default:
 				return false
 			}
 		}
-		return r.action == "remove_workspace"
+		return r.action == "remove_workspace" || r.action == "delete"
 	}
 	return false
 }
@@ -171,7 +179,11 @@ func runCatalog(ctx context.Context, client *http.Client, header http.Header, en
 		}
 		logCatalogFailure("Runner 目录上报（不影响设备连接）", err, &reportProblem)
 		if refreshed.result != nil {
-			refreshed.result <- err == nil && refreshed.reflected(agents)
+			synced := err == nil && refreshed.reflected(agents)
+			if refreshed.action == "refresh_catalog" {
+				synced = synced && ompErr == nil && codexErr == nil
+			}
+			refreshed.result <- synced
 		}
 		refreshed = catalogRefresh{}
 		select {

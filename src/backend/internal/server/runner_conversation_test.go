@@ -158,6 +158,86 @@ func TestRunnerConversationScope(t *testing.T) {
 	wantRunnerConversationCode(t, d.conversation(http.MethodGet, "/next", ""), http.StatusNoContent)
 }
 
+func TestRunnerConversationRefreshCatalog(t *testing.T) {
+	d := newConversationTestDevice(newDummySandboxWith(t, true).server.Handler())
+	d.heartbeat(t)
+	defer d.release(t)
+	const refresh = `{"action":"refresh_catalog"}`
+	for _, extra := range []string{`"agent_id":"omp"`, `"workspace_id":"p1"`, `"session_id":"s1"`, `"prompt":"刷新"`} {
+		wantRunnerConversationCode(t, d.conversation(http.MethodPost, "", `{"action":"refresh_catalog",`+extra+`}`), http.StatusUnprocessableEntity)
+	}
+	job := runnerConversationTestJob(t, d.conversation(http.MethodPost, "", refresh))
+	wantRunnerConversationCode(t, d.conversation(http.MethodPost, "", refresh), http.StatusConflict)
+	w := d.conversation(http.MethodGet, "/next", "")
+	wantRunnerConversationCode(t, w, http.StatusOK)
+	if got := decodeBody[map[string]string](t, w); len(got) != 2 || got["id"] != strings.TrimPrefix(job, "/") || got["action"] != "refresh_catalog" {
+		t.Fatalf("设备刷新领取体不符：%s", w.Body)
+	}
+	wantRunnerConversationCode(t, d.catalog(conversationCatalog), http.StatusNoContent)
+	for _, invalid := range []string{`{"result":{"session_id":"s1"}}`, `{"result":{"read_only":true}}`, `{"result":{"messages":[]}}`} {
+		wantRunnerConversationCode(t, d.conversation(http.MethodPut, job+"/result", invalid), http.StatusUnprocessableEntity)
+	}
+	wantRunnerConversationCode(t, d.conversation(http.MethodPut, job+"/result", `{"result":{"sync_pending":true}}`), http.StatusNoContent)
+	if got := getManagementResult(t, d, job); !got.SyncPending {
+		t.Fatalf("刷新回执不符：%+v", got)
+	}
+}
+
+func TestRunnerConversationDeleteCatalogBeforeResult(t *testing.T) {
+	d := newConversationTestDevice(newDummySandboxWith(t, true).server.Handler())
+	d.heartbeat(t)
+	defer d.release(t)
+	const shared = `{"agents":[{"id":"omp","name":"OMP","status":"ready","workspaces":[{"id":"p1","name":"项目一","sessions":[{"id":"s1"}]}]},{"id":"codex","name":"Codex","status":"not_shared"}]}`
+	const deleted = `{"agents":[{"id":"omp","name":"OMP","status":"not_shared"},{"id":"codex","name":"Codex","status":"not_shared"}]}`
+	const remove = `{"action":"delete","agent_id":"omp","workspace_id":"p1","session_id":"s1"}`
+	wantRunnerConversationCode(t, d.catalog(shared), http.StatusNoContent)
+	for _, invalid := range []string{
+		`{"action":"delete","agent_id":"omp","workspace_id":"p1"}`,
+		strings.TrimSuffix(remove, `}`) + `,"title":"不得改名"}`,
+	} {
+		wantRunnerConversationCode(t, d.conversation(http.MethodPost, "", invalid), http.StatusUnprocessableEntity)
+	}
+	for _, outside := range []string{
+		strings.Replace(remove, `"omp"`, `"codex"`, 1),
+		strings.Replace(remove, `"p1"`, `"p2"`, 1),
+		strings.Replace(remove, `"s1"`, `"s2"`, 1),
+	} {
+		wantRunnerConversationCode(t, d.conversation(http.MethodPost, "", outside), http.StatusNotFound)
+	}
+	unclaimed := runnerConversationTestJob(t, d.conversation(http.MethodPost, "", remove))
+	wantRunnerConversationCode(t, d.catalog(deleted), http.StatusNoContent)
+	wantRunnerConversationCode(t, d.conversation(http.MethodGet, unclaimed, ""), http.StatusNotFound)
+	wantRunnerConversationCode(t, d.conversation(http.MethodGet, "/next", ""), http.StatusNoContent)
+	wantRunnerConversationCode(t, d.catalog(shared), http.StatusNoContent)
+
+	job, result := claimManagementJob(t, d, remove)
+	wantRunnerConversationCode(t, d.catalog(deleted), http.StatusNoContent)
+	wantRunnerConversationCode(t, d.conversation(http.MethodPost, "", remove), http.StatusNotFound)
+	wantRunnerConversationCode(t, d.conversation(http.MethodPost, "", `{"action":"refresh_catalog"}`), http.StatusConflict)
+	for _, invalid := range []string{
+		`{"result":{"messages":[{"role":"assistant","text":"不得披露原生内容"}]}}`,
+		`{"result":{"session_id":"s1"}}`,
+		`{"result":{"read_only":true}}`,
+	} {
+		wantRunnerConversationCode(t, d.call(http.MethodPut, result, invalid), http.StatusUnprocessableEntity)
+	}
+	wantRunnerConversationCode(t, d.call(http.MethodPut, result, `{"result":{}}`), http.StatusNoContent)
+	w := d.conversation(http.MethodGet, job, "")
+	wantRunnerConversationCode(t, w, http.StatusOK)
+	if got := decodeBody[struct {
+		State  string                     `json:"state"`
+		Result map[string]json.RawMessage `json:"result"`
+	}](t, w); got.State != "done" || got.Result == nil || len(got.Result) != 0 {
+		t.Fatalf("删除回执不符：%s", w.Body)
+	}
+
+	wantRunnerConversationCode(t, d.catalog(shared), http.StatusNoContent)
+	failed, failedResult := claimManagementJob(t, d, remove)
+	wantRunnerConversationCode(t, d.catalog(deleted), http.StatusNoContent)
+	wantRunnerConversationCode(t, d.call(http.MethodPut, failedResult, `{"error":"不能转发的本机错误正文"}`), http.StatusNoContent)
+	wantRunnerConversationCode(t, d.conversation(http.MethodGet, failed, ""), http.StatusNotFound)
+}
+
 func TestRunnerOperationsRejectCrossOrigin(t *testing.T) {
 	d := newConversationTestDevice(newDummySandboxWith(t, true).server.Handler())
 	d.register(t)

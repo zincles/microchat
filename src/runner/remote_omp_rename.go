@@ -25,8 +25,7 @@ func renameOMP(ctx context.Context, binary, dir, cwd, sessionID, title string) (
 
 	// ACP 没有命名请求，使用 OMP 的固定 RPC 命令；标题仅作为 JSON 字段传入。
 	// 元数据操作不需要工具、扩展、规则或项目上下文，不把终端站点权限带给 RPC。
-	args := []string{"--mode", "rpc", "--no-tools", "--no-extensions", "--no-skills", "--no-rules",
-		"--no-context-files", "--no-title", "--no-prewalk", "--offline", "--cwd=" + cwd, "--resume=" + path}
+	args := ompSessionRPCArgs(cwd, path)
 	var nativeTitle string
 	err = runStdioRPC(ctx, "OMP", binary, dir, args, false, func(rpc *stdioRPC) error {
 		state := struct {
@@ -35,7 +34,7 @@ func renameOMP(ctx context.Context, binary, dir, cwd, sessionID, title string) (
 			Name string `json:"sessionName"`
 		}{}
 		getState := func(id string) error {
-			if err := callOMPRenameRPC(rpc, id, "get_state", "", &state); err != nil {
+			if err := callOMPCommand(rpc, ompRPCCommand{ID: id, Type: "get_state"}, &state); err != nil {
 				return err
 			}
 			if state.ID != sessionID || filepath.Clean(state.File) != path {
@@ -46,7 +45,7 @@ func renameOMP(ctx context.Context, binary, dir, cwd, sessionID, title string) (
 		if err := getState("before"); err != nil {
 			return err
 		}
-		if err := callOMPRenameRPC(rpc, "rename", "set_session_name", title, nil); err != nil {
+		if err := callOMPCommand(rpc, ompRPCCommand{ID: "rename", Type: "set_session_name", Name: title}, nil); err != nil {
 			return err
 		}
 		if err := getState("after"); err != nil {
@@ -89,14 +88,21 @@ func renameOMP(ctx context.Context, binary, dir, cwd, sessionID, title string) (
 	}
 }
 
-func callOMPRenameRPC(rpc *stdioRPC, id, command, name string, result any) error {
-	request := struct {
-		ID   string `json:"id"`
-		Type string `json:"type"`
-		Name string `json:"name,omitempty"`
-	}{id, command, name}
+func ompSessionRPCArgs(cwd, path string) []string {
+	return []string{"--mode", "rpc", "--no-tools", "--no-extensions", "--no-skills", "--no-rules",
+		"--no-context-files", "--no-title", "--no-prewalk", "--offline", "--cwd=" + cwd, "--resume=" + path}
+}
+
+type ompRPCCommand struct {
+	ID      string `json:"id"`
+	Type    string `json:"type"`
+	Name    string `json:"name,omitempty"`
+	Message string `json:"message,omitempty"`
+}
+
+func callOMPCommand(rpc *stdioRPC, request ompRPCCommand, result any) error {
 	if err := rpc.send.Encode(request); err != nil {
-		return errors.New("无法向本机 OMP 发送会话命名请求")
+		return errors.New("无法向本机 OMP 发送会话操作")
 	}
 	for rpc.frames.Scan() {
 		var frame struct {
@@ -107,13 +113,13 @@ func callOMPRenameRPC(rpc *stdioRPC, id, command, name string, result any) error
 			Data    json.RawMessage `json:"data"`
 		}
 		if err := json.Unmarshal(rpc.frames.Bytes(), &frame); err != nil {
-			return errors.New("本机 OMP 返回无效的会话命名响应")
+			return errors.New("本机 OMP 返回无效的会话操作响应")
 		}
-		if frame.Type != "response" || frame.ID != id {
+		if frame.Type != "response" || frame.ID != request.ID {
 			continue
 		}
-		if frame.Command != command || !frame.Success || (result != nil && json.Unmarshal(frame.Data, result) != nil) {
-			return errors.New("本机 OMP 拒绝会话命名操作")
+		if frame.Command != request.Type || !frame.Success || (result != nil && json.Unmarshal(frame.Data, result) != nil) {
+			return errors.New("本机 OMP 拒绝会话操作")
 		}
 		return nil
 	}

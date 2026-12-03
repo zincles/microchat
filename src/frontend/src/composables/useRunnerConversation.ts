@@ -11,7 +11,7 @@ export function useRunnerConversation(target: RunnerConversationTarget | null, i
   const sessionJob = computed(() => {
     const job = deviceJob.value;
     const request = job?.request;
-    if (request && "session_id" in request && address && request.session_id === address.session_id
+    if (request && request.action !== "delete" && "session_id" in request && address && request.session_id === address.session_id
         && request.workspace_id === address.workspace_id && request.agent_id === address.agent_id) return job;
   });
   const approval = computed(() => sessionJob.value?.approval);

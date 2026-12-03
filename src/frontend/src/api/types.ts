@@ -199,9 +199,11 @@ export type RunnerConversationRequest =
   | (RunnerSessionAddress & { action?: undefined; prompt?: string; model?: string; thinking?: string })
   | (RunnerSessionAddress & { action: "history"; before: string })
   | (RunnerSessionAddress & { action: "rename"; title: string })
+  | (RunnerSessionAddress & { action: "delete" })
   | (RunnerWorkspaceAddress & { action: "create" | "remove_workspace" })
   | { action: "browse"; directory?: string; before?: string }
-  | { action: "add_workspace"; agent_id: string; directory: string };
+  | { action: "add_workspace"; agent_id: string; directory: string }
+  | { action: "refresh_catalog" };
 
 export interface RunnerConversationTarget extends RunnerSessionAddress {
   runner_id: string;
@@ -219,6 +221,7 @@ export type RunnerProjectAction = {
 } & (
   | { action: "add_workspace" }
   | { action: "create" | "remove_workspace"; workspace_id: string; workspaceName: string }
+  | { action: "rename" | "delete"; workspace_id: string; workspaceName: string; session_id: string; title: string }
 );
 
 export interface RunnerOption {

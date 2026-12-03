@@ -1727,18 +1727,25 @@ function scheduleNonCurrentSidebarRefresh(): void {
 const runnersRevision = shallowRef(0);
 provideRunnerControl((runnerId, request, result) => {
   const { action } = request;
-  if (action !== "add_workspace" && action !== "remove_workspace" && action !== "create" && action !== "rename") return;
+  if (action === "refresh_catalog") {
+    runnersRevision.value++;
+    toast(result.sync_pending ? "目录刷新未能同步，请稍后重试。" : "已刷新工作机目录", result.sync_pending ? "error" : "ok");
+    return;
+  }
+  if (action !== "add_workspace" && action !== "remove_workspace" && action !== "create" && action !== "rename" && action !== "delete") return;
   // 不改写目录缓存，只重读 Runner 发布的原生目录；SSE 也会通知其他页面/客户端。
   runnersRevision.value++;
-  if (request.action === "remove_workspace") {
-    const target = runnerTarget.value;
-    if (target?.runner_id === runnerId && target.agent_id === request.agent_id && target.workspace_id === request.workspace_id) {
+  const target = runnerTarget.value;
+  if ("workspace_id" in request && target?.runner_id === runnerId && target.agent_id === request.agent_id && target.workspace_id === request.workspace_id) {
+    if (request.action === "remove_workspace" || request.action === "delete" && target.session_id === request.session_id) {
       runnerTarget.value = null;
       runnerInitial.value = undefined;
+    } else if (request.action === "rename" && target.session_id === request.session_id && result.title) {
+      runnerTarget.value = { ...target, title: result.title };
     }
   }
   if (result.sync_pending) toast("已在 Runner 上完成，项目列表暂未同步。Runner 将自动重试；稍后可在左栏刷新设备。", "info");
-  else toast({ add_workspace: "已添加工作区", remove_workspace: "已移除工作区", create: "已新建本机会话", rename: "已重命名本机会话" }[action]);
+  else toast({ add_workspace: "已添加工作区", remove_workspace: "已移除工作区", create: "已新建本机会话", rename: "已重命名本机会话", delete: "已删除本机会话" }[action]);
 });
 const { onlineClients } = useLiveSync({
   api,
@@ -1907,7 +1914,7 @@ onUnmounted(() => {
         </template>
       </ImageWorkspace>
       <RunnerConversation v-if="projectVisible || runnerTarget" v-show="projectVisible" :key="runnerTargetKey" :target="runnerTarget"
-        :initial="runnerInitial" :active="projectVisible" :stream-effect="streamEffect">
+        :initial="runnerInitial" :stream-effect="streamEffect" @manage="runnerProjectTask = $event">
         <template #sidebar-toggle>
           <SidebarToggle v-if="projectVisible && (leftHidden || leftDrawerMode)" id="sidebar-open" @click="toggleLeftFromButton" />
         </template>

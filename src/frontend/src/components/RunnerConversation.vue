@@ -1,28 +1,25 @@
 <script setup lang="ts">
 import { computed, shallowRef, watch } from "vue";
-import { VBtn, VList, VListItem, VMenu, VTextField } from "vuetify/components";
-import type { RunnerConversationTarget, RunnerConversationView, StreamEffect } from "../api/types.ts";
+import { VBtn, VList, VListItem, VMenu } from "vuetify/components";
+import type { RunnerConversationTarget, RunnerConversationView, RunnerProjectAction, StreamEffect } from "../api/types.ts";
 import { ICONS } from "../assets/icons.ts";
 import { useRunnerConversation } from "../composables/useRunnerConversation.ts";
 import { wantsSend } from "../utils/prefs.ts";
 import Composer from "./Composer.vue";
-import ModalShell from "./ModalShell.vue";
 import RunnerTranscript from "./RunnerTranscript.vue";
 import ToolbarMenu from "./ToolbarMenu.vue";
 
-const { target, initial, active, streamEffect } = defineProps<{
+const { target, initial, streamEffect } = defineProps<{
   target: RunnerConversationTarget | null;
   initial?: RunnerConversationView;
-  active: boolean;
   streamEffect?: StreamEffect;
 }>();
 defineSlots<{ "sidebar-toggle"?: () => unknown }>();
+const emit = defineEmits<{ manage: [task: RunnerProjectAction] }>();
 // 按目标 ID 挂载；请求在 App 内独立于会话视图继续，切换不会重复提交。
 const { view, history, deviceJob, sessionJob, approval, approvalError,
   loading, answering, error, canOperate, address, submit, load, answer, send } = useRunnerConversation(target, initial);
 const draft = shallowRef("");
-const renaming = shallowRef(false);
-const titleDraft = shallowRef("");
 const title = computed(() => view.value?.title?.trim() || target?.title || "项目会话");
 const model = computed(() => view.value?.model ?? null);
 const thinking = computed(() => view.value?.thinking ?? null);
@@ -56,8 +53,8 @@ const status = computed(() => {
   return "";
 });
 watch(() => approval.value?.id, () => { approvalError.value = ""; });
-watch(() => active, (visible) => {
-  if (!visible) renaming.value = false;
+watch(() => target?.title, (name) => {
+  if (name && view.value) view.value = { ...view.value, title: name };
 });
 
 async function sendDraft(text: string): Promise<void> {
@@ -88,18 +85,7 @@ function changeThinking(value: string | null): void {
 }
 
 function openRename(): void {
-  titleDraft.value = title.value;
-  error.value = "";
-  renaming.value = true;
-}
-
-async function rename(): Promise<void> {
-  if (!address || !titleDraft.value.trim()) return;
-  const pending = sessionJob.value?.request;
-  if (pending?.action !== "rename" && !canWrite.value) return;
-  if (await submit(pending?.action === "rename" ? pending : { ...address, action: "rename", title: titleDraft.value.trim() })) {
-    renaming.value = false;
-  }
+  if (target) emit("manage", { ...target, action: "rename", title: title.value });
 }
 </script>
 
@@ -140,7 +126,7 @@ async function rename(): Promise<void> {
       :before="history.before" :disabled="!canOperate" :loading="loading?.action === 'history'" :initial-loading="loadingHistory"
       :pending="pendingReply" :stream-effect="streamEffect" @older="loadOlder" />
     <footer v-if="target" class="runner-dock">
-      <p v-if="error && !renaming" class="runner-error" role="alert">{{ error }}</p>
+      <p v-if="error" class="runner-error" role="alert">{{ error }}</p>
       <div v-if="approval" :key="approval.id" class="runner-approval" role="group" aria-labelledby="runner-approval-title">
         <h2 id="runner-approval-title" class="runner-role" aria-live="polite">{{ approval.title }}</h2>
         <p v-if="approval.detail" class="runner-approval-detail" tabindex="0">{{ approval.detail }}</p>
@@ -164,19 +150,6 @@ async function rename(): Promise<void> {
         </template>
       </Composer>
     </footer>
-    <ModalShell v-if="renaming && active" title="重命名本机会话" @close="renaming = false">
-      <form id="runner-rename-form" class="runner-form" @submit.prevent="rename">
-        <VTextField v-model="titleDraft" label="会话名称" density="compact" variant="outlined" hide-details :readonly="!!sessionJob" />
-        <p v-if="error" class="runner-error" role="alert">{{ error }}</p>
-      </form>
-      <template #actions>
-        <VBtn type="button" variant="text" @click="renaming = false">{{ sessionJob ? '关闭' : '取消' }}</VBtn>
-        <VBtn type="submit" form="runner-rename-form" color="primary" variant="flat" :loading="loading?.action === 'rename'"
-          :disabled="!titleDraft.trim() || (!canOperate && sessionJob?.request.action !== 'rename')">
-          {{ sessionJob?.request.action === 'rename' && !sessionJob.promise ? '继续等待结果' : '保存名称' }}
-        </VBtn>
-      </template>
-    </ModalShell>
   </section>
 </template>
 
@@ -194,7 +167,6 @@ async function rename(): Promise<void> {
   padding-block-end: calc(var(--chat-space) / 2 + env(safe-area-inset-bottom, 0px)); }
 .runner-dock > :is(.runner-note, .runner-error) { padding-inline: var(--chat-inset); overflow-wrap: anywhere; }
 .runner-retry { justify-self: center; }
-.runner-form { display: grid; gap: var(--chat-space); }
 @media (max-width: 700px) {
   .runner-title { font-size: var(--md-type-title-small); }
   .runner-meta { font-size: var(--md-type-label-small); }

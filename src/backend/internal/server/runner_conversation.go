@@ -110,12 +110,23 @@ func (s *Server) pruneRunnerJobsLocked(entry *runnerConnection) {
 		if job.connection != entry || job.request.sharedBy(entry) {
 			continue
 		}
-		// 取消共享的快照可能先于回执到达。只保留已领取的移除任务及其无正文的成功回执。
-		if job.request.Action == "remove_workspace" && job.claimed && job.status.State != "failed" &&
-			entry.canManageWorkspaces() && job.request.canManageAgent(entry.agents) {
+		// 取消共享或删除会话的快照可能先到。只保留已领取的任务与不含原生数据的成功回执。
+		if job.claimed && job.status.State != "failed" && job.request.acceptsUnsharedReceipt(entry) {
 			continue
 		}
 		s.removeRunnerJobLocked(job)
+	}
+}
+
+func (req runnerConversationRequest) acceptsUnsharedReceipt(entry *runnerConnection) bool {
+	switch req.Action {
+	case "delete":
+		// 删掉最后一个会话时，工作区也可能消失，Agent 可能变为未共享。
+		return req.canManageAgent(entry.agents)
+	case "remove_workspace":
+		return entry.canManageWorkspaces() && req.canManageAgent(entry.agents)
+	default:
+		return false
 	}
 }
 
@@ -312,8 +323,8 @@ func (s *Server) completeRunnerConversation(w http.ResponseWriter, r *http.Reque
 			return conversationError(http.StatusUnprocessableEntity, "invalid", "无效的 Runner 会话结果")
 		}
 		if req.Result == nil {
-			if job.request.Action == "remove_workspace" && !job.request.sharedBy(entry) {
-				// 工作区已撤销时只接受不含原生数据的移除回执。
+			if job.request.acceptsUnsharedReceipt(entry) && !job.request.sharedBy(entry) {
+				// 共享已撤销，不能转发本机错误正文。
 				s.removeRunnerJobLocked(job)
 				return runnerConversationReply{status: http.StatusNoContent}
 			}

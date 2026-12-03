@@ -322,7 +322,8 @@ defineExpose({ setSessions });
       <VBtn v-else-if="imagesNextPage" class="image-task-more" type="button" size="small" variant="text" :loading="imagesReading"
         @click="emit('load-more-images')">加载更多绘图任务</VBtn>
     </div>
-    <ProjectRunners v-else :revision="runnersRevision" :selected="activeRunnerSession" :picking="pickingWorkspace"
+    <ProjectRunners :active="mode === 'project'" :collapsed="props.collapsed"
+      :revision="runnersRevision" :selected="activeRunnerSession" :picking="pickingWorkspace"
       @select="emit('select-runner-session', $event)" @manage="emit('manage-runner-project', $event)"
       @close-picker="closeWorkspacePicker" @created="(view, task) => { pickingWorkspace = false; emit('runner-project-created', view, task); }" />
     <div class="sidebar-footer">

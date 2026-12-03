@@ -38,6 +38,7 @@ func (req runnerConversationRequest) valid() bool {
 	workspace := req.AgentID != "" && req.WorkspaceID != ""
 	session := workspace && req.SessionID != ""
 	chatParams := req.Prompt != "" || req.Model != "" || req.Thinking != ""
+	noParams := !chatParams && req.Title == "" && req.Before == "" && req.Directory == ""
 	switch req.Action {
 	case "":
 		return session && req.Title == "" && req.Before == "" && req.Directory == "" &&
@@ -47,8 +48,12 @@ func (req runnerConversationRequest) valid() bool {
 		return session && !chatParams && req.Title == "" && req.Directory == "" && validRunnerHistoryCursor(req.Before)
 	case "rename":
 		return session && !chatParams && req.Before == "" && req.Directory == "" && validRunnerControlLabel(req.Title, 512)
+	case "delete":
+		return session && noParams
+	case "refresh_catalog":
+		return req.AgentID == "" && req.WorkspaceID == "" && req.SessionID == "" && noParams
 	case "create", "remove_workspace":
-		return workspace && req.SessionID == "" && !chatParams && req.Title == "" && req.Before == "" && req.Directory == ""
+		return workspace && req.SessionID == "" && noParams
 	case "browse":
 		return req.AgentID == "" && req.WorkspaceID == "" && req.SessionID == "" && !chatParams && req.Title == "" &&
 			(req.Directory == "" || validRunnerDirectoryToken(req.Directory)) &&
@@ -82,6 +87,8 @@ func (req runnerConversationRequest) catalogAgent(agents []runner.Agent) *runner
 
 func (req runnerConversationRequest) sharedBy(entry *runnerConnection) bool {
 	switch req.Action {
+	case "refresh_catalog":
+		return true // 设备级操作，尚未上报目录时也可以刷新。
 	case "browse":
 		return entry.canManageWorkspaces()
 	case "add_workspace":
@@ -171,12 +178,18 @@ func (res runnerConversationResult) validFor(req runnerConversationRequest) bool
 	if res.Directory != nil && req.Action != "browse" {
 		return false
 	}
-	if res.SyncPending && req.Action != "create" && req.Action != "rename" && req.Action != "add_workspace" && req.Action != "remove_workspace" {
-		return false
+	if res.SyncPending {
+		switch req.Action {
+		case "create", "rename", "add_workspace", "remove_workspace", "refresh_catalog", "delete":
+		default:
+			return false
+		}
 	}
 	switch req.Action {
 	case "browse":
 		return !page && !metadata && !identity && res.Directory != nil && res.Directory.validFor(req)
+	case "refresh_catalog", "delete":
+		return !page && !metadata && !identity && res.Messages == nil && res.Models == nil && res.ThinkingLevels == nil
 	case "add_workspace", "remove_workspace":
 		return !page && !metadata && !identity
 	case "rename":

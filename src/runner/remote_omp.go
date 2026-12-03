@@ -43,6 +43,8 @@ func remoteOMP(ctx context.Context, binary, cwd string, req remoteRequest, ask a
 		return view, err
 	case "rename":
 		return renameOMP(ctx, binary, dir, cwd, req.SessionID, req.Title)
+	case "delete":
+		return remoteView{}, deleteOMP(ctx, binary, dir, cwd, req.SessionID)
 	case "", "create":
 	default:
 		return remoteView{}, errors.New("不支持的 OMP 会话操作")
@@ -233,6 +235,8 @@ type ompTargetRevision struct {
 	Size int64 `json:"size"`
 }
 
+var errOMPTargetMissing = errors.New("现有 OMP 会话不在此工作区")
+
 func findOMPTarget(acp *stdioRPC, cwd, sessionID string, notify func(string, json.RawMessage) error) (ompTargetRevision, error) {
 	params := map[string]string{"cwd": cwd}
 	seen := make(map[string]struct{})
@@ -248,13 +252,16 @@ func findOMPTarget(acp *stdioRPC, cwd, sessionID string, notify func(string, jso
 		if err := acp.call("session/list", params, &page, notify); err != nil {
 			return ompTargetRevision{}, err
 		}
+		if page.Sessions == nil {
+			return ompTargetRevision{}, errors.New("OMP session/list 未返回会话数组")
+		}
 		for _, session := range page.Sessions {
 			if session.ID == sessionID && session.CWD == cwd {
 				return session.Meta, nil
 			}
 		}
 		if page.Next == nil {
-			return ompTargetRevision{}, errors.New("现有 OMP 会话不在此工作区")
+			return ompTargetRevision{}, errOMPTargetMissing
 		}
 		if _, ok := seen[*page.Next]; ok || *page.Next == "" {
 			return ompTargetRevision{}, errors.New("OMP 返回无效的会话分页游标")

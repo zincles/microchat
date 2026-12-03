@@ -93,6 +93,8 @@ func readOrSendCodex(rpc *stdioRPC, cwd string, req remoteRequest, ask askRemote
 			return remoteView{}, errors.New("Codex 未确认会话的新名称")
 		}
 		return remoteView{SessionID: thread.ID, Title: thread.Name}, nil
+	case "delete":
+		return remoteView{}, deleteCodexThread(rpc, thread, cwd)
 	case "":
 	default:
 		return remoteView{}, errors.New("未知的 Codex 会话操作")
