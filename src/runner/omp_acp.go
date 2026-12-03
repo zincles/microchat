@@ -10,12 +10,13 @@ import (
 	"os/exec"
 )
 
-type ompACP struct {
-	ctx    context.Context
-	send   *json.Encoder
-	frames *bufio.Scanner
-	nextID int
-	probe  bool
+type stdioRPC struct {
+	ctx         context.Context
+	send        *json.Encoder
+	frames      *bufio.Scanner
+	nextID      int
+	probe       bool
+	omitVersion bool
 }
 
 type ompInitialization struct {
@@ -30,9 +31,7 @@ type ompInitialization struct {
 	} `json:"agentCapabilities"`
 }
 
-func runOMP(ctx context.Context, executable string, probe bool, interact func(*ompACP, string) error) error {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+func runOMP(ctx context.Context, executable string, probe bool, interact func(*stdioRPC, string) error) error {
 	dir, err := os.MkdirTemp("", "microchat-omp-")
 	if err != nil {
 		return fmt.Errorf("创建 OMP 临时工作目录: %w", err)
@@ -45,6 +44,14 @@ func runOMP(ctx context.Context, executable string, probe bool, interact func(*o
 		// 主动探测额外使用临时存档目录；目录发现必须保留默认的会话查找位置。
 		args = append(args, "--session-dir", dir)
 	}
+	return runStdioRPC(ctx, "OMP", executable, dir, args, probe, func(rpc *stdioRPC) error {
+		return interact(rpc, dir)
+	})
+}
+
+func runStdioRPC(ctx context.Context, agent, executable, dir string, args []string, probe bool, interact func(*stdioRPC) error) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	cmd := exec.CommandContext(ctx, executable, args...)
 	cmd.Dir = dir
 	if probe {
@@ -61,7 +68,7 @@ func runOMP(ctx context.Context, executable string, probe bool, interact func(*o
 	}
 	defer stdout.Close()
 	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("启动本机 OMP: %w", err)
+		return fmt.Errorf("启动本机 %s: %w", agent, err)
 	}
 	stopIO := context.AfterFunc(ctx, func() {
 		_ = stdin.Close()
@@ -77,7 +84,7 @@ func runOMP(ctx context.Context, executable string, probe bool, interact func(*o
 
 	frames := bufio.NewScanner(stdout)
 	frames.Buffer(nil, 1<<20)
-	if err := interact(&ompACP{ctx: ctx, send: json.NewEncoder(stdin), frames: frames, probe: probe}, dir); err != nil {
+	if err := interact(&stdioRPC{ctx: ctx, send: json.NewEncoder(stdin), frames: frames, probe: probe, omitVersion: agent == "Codex"}); err != nil {
 		return err
 	}
 	if err := stdin.Close(); err != nil {
@@ -87,12 +94,12 @@ func runOMP(ctx context.Context, executable string, probe bool, interact func(*o
 		return err
 	}
 	if err := cmd.Wait(); err != nil {
-		return fmt.Errorf("结束本机 OMP: %w", err)
+		return fmt.Errorf("结束本机 %s: %w", agent, err)
 	}
 	return nil
 }
 
-func (a *ompACP) initialize() (ompInitialization, error) {
+func initializeOMP(a *stdioRPC) (ompInitialization, error) {
 	var init ompInitialization
 	if err := a.call("initialize", map[string]any{
 		"protocolVersion":    1,
@@ -107,14 +114,18 @@ func (a *ompACP) initialize() (ompInitialization, error) {
 	return init, nil
 }
 
-func (a *ompACP) call(method string, params, result any, notify func(string, json.RawMessage) error) error {
+func (a *stdioRPC) call(method string, params, result any, notify func(string, json.RawMessage) error) error {
 	a.nextID++
+	version := "2.0"
+	if a.omitVersion {
+		version = ""
+	}
 	request := struct {
-		Version string `json:"jsonrpc"`
+		Version string `json:"jsonrpc,omitempty"`
 		ID      int    `json:"id"`
 		Method  string `json:"method"`
 		Params  any    `json:"params"`
-	}{"2.0", a.nextID, method, params}
+	}{version, a.nextID, method, params}
 	if err := a.send.Encode(request); err != nil {
 		return fmt.Errorf("%s: %w", method, err)
 	}
@@ -133,14 +144,14 @@ func (a *ompACP) call(method string, params, result any, notify func(string, jso
 			if a.probe {
 				return fmt.Errorf("%s: 无效的 ACP 帧: %w", method, err)
 			}
-			return fmt.Errorf("%s: 无效的 ACP 帧", method)
+			return fmt.Errorf("%s: 无效的 RPC 帧", method)
 		}
 		if frame.Method != "" {
 			if frame.ID != nil {
 				if a.probe {
 					return fmt.Errorf("OMP 检查不提供主机能力: %s", frame.Method)
 				}
-				return fmt.Errorf("%s: OMP 请求了未提供的 ACP 主机能力", method)
+				return fmt.Errorf("%s: 本机代理请求了未提供的主机能力", method)
 			}
 			if notify != nil {
 				if err := notify(frame.Method, frame.Params); err != nil {
@@ -157,13 +168,13 @@ func (a *ompACP) call(method string, params, result any, notify func(string, jso
 			if a.probe {
 				return fmt.Errorf("%s: ACP 错误 %d: %s", method, frame.Error.Code, frame.Error.Message)
 			}
-			return fmt.Errorf("%s: ACP 错误 %d", method, frame.Error.Code)
+			return fmt.Errorf("%s: RPC 错误 %d", method, frame.Error.Code)
 		}
 		if err := json.Unmarshal(frame.Result, result); err != nil {
 			if a.probe {
 				return fmt.Errorf("%s: 无效的 ACP 结果: %w", method, err)
 			}
-			return fmt.Errorf("%s: 无效的 ACP 结果", method)
+			return fmt.Errorf("%s: 无效的 RPC 结果", method)
 		}
 		return nil
 	}

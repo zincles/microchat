@@ -16,15 +16,21 @@ CGO_ENABLED=0 go -C src/runner build -trimpath -ldflags='-s -w' -o ../../bin/age
 
 ## 浏览工作机会话目录
 
-在「项目」左栏展开设备，再展开智能体，就能查看它已分享的会话目录。目前 Runner 支持发现本机 PATH 中的 OMP。默认只报告智能体，不共享旧会话。如要共享一个项目下的会话，启动时在工作机明确指定目录：
+「项目」侧栏按 **主机 → Agent → 工作区 → 会话** 展开。Runner 从本机 PATH 发现 OMP 和 Codex。工作区对应 Agent 会话的实际工作目录；没有保存会话的工作区也会显示。默认不共享工作区，使用以下参数在工作机授权具体目录（每个参数可重复）：
 
 ```bash
-./bin/agent-runner -omp-project /path/to/project https://microchat.example.com
+./bin/agent-runner \
+  -omp-project /path/to/workspace-one \
+  -omp-project /path/to/workspace-two \
+  -codex-project /path/to/workspace-three \
+  https://microchat.example.com
 ```
 
 Runner 会解析符号链接，并按实际目录精确匹配；以别名路径保存的会话可能不会出现。
 
-只向该服务器分享此项目的会话 ID、标题和更新时间，最多 1000 条。能访问该 MicroChat 实例的人可以查看这些信息；只连接信任的服务器。目录随设备下线清除，不写入服务器数据库。Runner 通过 ACP `session/list` 读取目录，不调用模型，不上传项目路径、会话正文或凭据。网页还不能打开这些会话的正文或继续聊天。
+每个 Agent 可共享最多 10 个工作区，每个工作区显示最多 50 条已保存会话。服务器只收到目录末级名称和会话 ID、标题、更新时间，不收到本机完整路径、正文或凭据。能访问该 MicroChat 实例的人可查看这些信息；只连接信任的服务器。目录随设备下线清除，不写服务器数据库。
+
+OMP 用 ACP `session/list`，Codex 用 App Server `thread/list`。列目录不会发提示词或调用模型。网页目前只读，不能创建本机目录、打开会话正文或发送消息。服务端和工作机 Runner 要一同更新。
 
 ## 本机 OMP 连通性检查
 

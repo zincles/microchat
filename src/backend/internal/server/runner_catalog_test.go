@@ -48,7 +48,7 @@ func TestRunnerCatalogOwnedByOnlineRegistration(t *testing.T) {
 			t.Fatal("未通知目录失效")
 		}
 	}
-	const inventory = `{"agents":[{"id":"omp","name":"OMP","status":"ready","sessions":[{"id":"session-1","title":"测试会话","updated_at":"2026-12-03T01:02:03Z"}]}]}`
+	const inventory = `{"agents":[{"id":"omp","name":"OMP","status":"ready","workspaces":[{"id":"p1","name":"开发区","sessions":[{"id":"session-1","title":"测试会话","updated_at":"2026-12-03T01:02:03Z"}]},{"id":"p2","name":"空工作区","sessions":[]},{"id":"p3","name":"暂不可读","sessions":null}]}]}`
 	call("PUT", catalogPath, key, inventory, 404)
 	call("POST", listPath+"/heartbeat", key, string(body), 204)
 	t.Cleanup(func() { call("DELETE", devicePath, key, "", 204) })
@@ -61,8 +61,11 @@ func TestRunnerCatalogOwnedByOnlineRegistration(t *testing.T) {
 	changed()
 	out := call("GET", listPath, "", "", 200)
 	got := decodeBody[[]runnerView](t, out)
-	if len(got) != 1 || len(got[0].Agents) != 1 || len(got[0].Agents[0].Sessions) != 1 ||
-		got[0].Agents[0].Sessions[0].Title != "测试会话" || strings.Contains(out.Body.String(), key) {
+	if len(got) != 1 || len(got[0].Agents) != 1 || len(got[0].Agents[0].Workspaces) != 3 || strings.Contains(out.Body.String(), key) {
+		t.Fatalf("设备目录不完整或暴露密钥: %s", out.Body)
+	}
+	workspaces := got[0].Agents[0].Workspaces
+	if len(workspaces[0].Sessions) != 1 || workspaces[0].Sessions[0].Title != "测试会话" || workspaces[1].Sessions == nil || len(workspaces[1].Sessions) != 0 || workspaces[2].Sessions != nil {
 		t.Fatalf("设备目录不完整或暴露密钥: %s", out.Body)
 	}
 	call("POST", listPath+"/heartbeat", key, string(body), 204)
@@ -71,6 +74,13 @@ func TestRunnerCatalogOwnedByOnlineRegistration(t *testing.T) {
 	case e := <-events:
 		t.Fatalf("目录未变仍收到事件 %s", e.Name)
 	default:
+	}
+	// 读取恢复后，空工作区必须从「不可读」变成「没有会话」。
+	call("PUT", catalogPath, key, strings.Replace(inventory, `"sessions":null`, `"sessions":[]`, 1), 204)
+	changed()
+	got = decodeBody[[]runnerView](t, call("GET", listPath, "", "", 200))
+	if got[0].Agents[0].Workspaces[2].Sessions == nil {
+		t.Fatal("仍然将已读取的空工作区标为不可读")
 	}
 	call("DELETE", devicePath, key, "", 204)
 	changed()

@@ -11,19 +11,28 @@ import (
 	"os/exec"
 	"path/filepath"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 const (
-	catalogInterval = 30 * time.Second
-	ompListTimeout  = 10 * time.Second
-	catalogLimit    = 1000
+	catalogInterval       = 30 * time.Second
+	workspaceListTimeout  = 10 * time.Second
+	workspaceLimit        = 10
+	workspaceSessionLimit = 50
 )
 
 type catalogAgent struct {
+	ID         string             `json:"id"`
+	Name       string             `json:"name"`
+	Status     string             `json:"status"`
+	Workspaces []catalogWorkspace `json:"workspaces,omitzero"`
+}
+
+type catalogWorkspace struct {
 	ID       string           `json:"id"`
 	Name     string           `json:"name"`
-	Status   string           `json:"status"`
-	Sessions []catalogSession `json:"sessions,omitzero"`
+	Sessions []catalogSession `json:"sessions"`
 }
 
 type catalogSession struct {
@@ -32,9 +41,36 @@ type catalogSession struct {
 	UpdatedAt string `json:"updated_at,omitempty"`
 }
 
-func resolveOMPProject(dir string) (string, error) {
+type localProject struct {
+	ID, Name, Dir string
+}
+
+type projectList []localProject
+
+func (projects *projectList) add(dir string) error {
+	resolved, err := resolveProject(dir)
+	if err != nil {
+		return err
+	}
+	for _, project := range *projects {
+		if project.Dir == resolved {
+			return nil
+		}
+	}
+	if len(*projects) == workspaceLimit {
+		return fmt.Errorf("每个代理最多共享 %d 个工作区", workspaceLimit)
+	}
+	name := filepath.Base(resolved)
+	if filepath.Dir(resolved) == resolved || !validLabel(name, 255) {
+		return errors.New("目录需要合法的工作区名称（不支持根目录）")
+	}
+	*projects = append(*projects, localProject{ID: uuid.NewString(), Name: name, Dir: resolved})
+	return nil
+}
+
+func resolveProject(dir string) (string, error) {
 	if dir == "" {
-		return "", errors.New("-omp-project 需要指定目录")
+		return "", errors.New("需要指定目录")
 	}
 	// 先按文件系统语义处理符号链接，不能先用 Abs 消掉链接后的 ..。
 	resolved, err := filepath.EvalSymlinks(dir)
@@ -56,12 +92,12 @@ func resolveOMPProject(dir string) (string, error) {
 		return "", err
 	}
 	if !info.IsDir() {
-		return "", errors.New("-omp-project 必须指定目录")
+		return "", errors.New("工作区必须是目录")
 	}
 	return resolved, nil
 }
 
-func runCatalog(ctx context.Context, client *http.Client, header http.Header, endpoint, project string, registered <-chan struct{}) {
+func runCatalog(ctx context.Context, client *http.Client, header http.Header, endpoint string, ompProjects, codexProjects projectList, registered <-chan struct{}) {
 	select {
 	case <-ctx.Done():
 		return
@@ -69,13 +105,22 @@ func runCatalog(ctx context.Context, client *http.Client, header http.Header, en
 	}
 	ticker := time.NewTicker(catalogInterval)
 	defer ticker.Stop()
-	var discoveryProblem, reportProblem string
+	var ompProblem, codexProblem, reportProblem string
 	for ctx.Err() == nil {
-		agents, err := discoverOMP(ctx, project)
+		agents := make([]catalogAgent, 0, 2)
+		omp, ompErr := discoverAgent(ctx, "omp", "OMP", ompProjects, readOMPWorkspace)
+		if omp != nil {
+			agents = append(agents, *omp)
+		}
+		codex, codexErr := discoverAgent(ctx, "codex", "Codex", codexProjects, readCodexWorkspace)
+		if codex != nil {
+			agents = append(agents, *codex)
+		}
 		if ctx.Err() != nil {
 			return
 		}
-		logCatalogFailure("OMP 目录发现", err, &discoveryProblem)
+		logCatalogFailure("OMP 目录发现", ompErr, &ompProblem)
+		logCatalogFailure("Codex 目录发现", codexErr, &codexProblem)
 		payload, err := json.Marshal(struct {
 			Agents []catalogAgent `json:"agents"`
 		}{agents})
@@ -113,57 +158,72 @@ func logCatalogFailure(action string, err error, previous *string) {
 	}
 }
 
-func discoverOMP(ctx context.Context, project string) ([]catalogAgent, error) {
-	executable, err := exec.LookPath("omp")
-	if errors.Is(err, exec.ErrNotFound) {
-		return []catalogAgent{}, nil
+func discoverAgent(ctx context.Context, id, name string, projects projectList, readWorkspace func(context.Context, string, string) ([]catalogSession, error)) (*catalogAgent, error) {
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
-	agents := []catalogAgent{{ID: "omp", Name: "OMP", Status: "unavailable"}}
+	executable, err := exec.LookPath(id)
+	if errors.Is(err, exec.ErrNotFound) {
+		return nil, nil
+	}
+	agent := &catalogAgent{ID: id, Name: name, Status: "unavailable"}
 	if err != nil {
-		return agents, fmt.Errorf("在 PATH 查找 OMP: %w", err)
+		return agent, fmt.Errorf("在 PATH 查找 %s: %w", name, err)
 	}
 	// PATH 可含相对目录；切换到临时工作目录前先固定可执行文件位置。
 	executable, err = filepath.Abs(executable)
 	if err != nil {
-		return agents, fmt.Errorf("定位 OMP 可执行文件: %w", err)
+		return agent, fmt.Errorf("定位 %s 可执行文件: %w", name, err)
 	}
-	if project != "" {
-		if resolved, err := resolveOMPProject(project); err != nil || resolved != project {
-			return agents, errors.New("-omp-project 指定的目录不再可用")
+	if len(projects) == 0 {
+		agent.Status = "not_shared"
+		return agent, nil
+	}
+	agent.Status = "ready"
+	agent.Workspaces = make([]catalogWorkspace, len(projects))
+	var failures []error
+	for i, project := range projects {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
 		}
+		workspace := &agent.Workspaces[i]
+		workspace.ID, workspace.Name = project.ID, project.Name
+		if resolved, err := resolveProject(project.Dir); err != nil || resolved != project.Dir {
+			failures = append(failures, fmt.Errorf("工作区 %q 的目录不再可用", project.Name))
+			continue
+		}
+		workspaceCtx, cancel := context.WithTimeout(ctx, workspaceListTimeout)
+		sessions, err := readWorkspace(workspaceCtx, executable, project.Dir)
+		if workspaceCtx.Err() != nil {
+			err = workspaceCtx.Err()
+		}
+		cancel()
+		if err != nil {
+			failures = append(failures, fmt.Errorf("工作区 %q: %w", project.Name, err))
+			continue
+		}
+		workspace.Sessions = sessions
 	}
-	ctx, cancel := context.WithTimeout(ctx, ompListTimeout)
-	defer cancel()
+	return agent, errors.Join(failures...)
+}
+
+func readOMPWorkspace(ctx context.Context, executable, project string) ([]catalogSession, error) {
 	var sessions []catalogSession
-	err = runOMP(ctx, executable, false, func(acp *ompACP, _ string) error {
-		init, err := acp.initialize()
+	err := runOMP(ctx, executable, false, func(acp *stdioRPC, _ string) error {
+		init, err := initializeOMP(acp)
 		if err != nil {
 			return err
 		}
 		if init.AgentCapabilities.SessionCapabilities.List == nil {
 			return errors.New("OMP 未声明 ACP session/list 支持")
 		}
-		if project != "" {
-			sessions, err = listOMPSessions(acp, project)
-		}
+		sessions, err = listOMPSessions(acp, project)
 		return err
 	})
-	if err != nil {
-		if ctx.Err() != nil {
-			err = ctx.Err()
-		}
-		return agents, err
-	}
-	if project == "" {
-		agents[0].Status = "not_shared"
-	} else {
-		agents[0].Status = "ready"
-		agents[0].Sessions = sessions
-	}
-	return agents, nil
+	return sessions, err
 }
 
-func listOMPSessions(acp *ompACP, project string) ([]catalogSession, error) {
+func listOMPSessions(acp *stdioRPC, project string) ([]catalogSession, error) {
 	request := struct {
 		CWD    string  `json:"cwd"`
 		Cursor *string `json:"cursor,omitempty"`
@@ -206,7 +266,7 @@ func listOMPSessions(acp *ompACP, project string) ([]catalogSession, error) {
 				}
 			}
 			sessions = append(sessions, s)
-			if len(sessions) == catalogLimit {
+			if len(sessions) == workspaceSessionLimit {
 				return sessions, nil
 			}
 		}

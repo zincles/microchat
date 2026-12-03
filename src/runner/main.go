@@ -21,14 +21,11 @@ import (
 )
 
 func main() {
-	var project string
-	flag.Func("omp-project", "共享指定 OMP 项目的会话目录（解析符号链接；跳过以别名保存的会话）", func(dir string) error {
-		var err error
-		project, err = resolveOMPProject(dir)
-		return err
-	})
+	var ompProjects, codexProjects projectList
+	flag.Func("omp-project", "共享指定 OMP 工作区的会话目录（可重复）", ompProjects.add)
+	flag.Func("codex-project", "共享指定 Codex 工作区的会话目录（可重复）", codexProjects.add)
 	flag.Usage = func() {
-		fmt.Fprintln(flag.CommandLine.Output(), "用法: agent-runner [-omp-project <目录>] <MicroChat 的 HTTP 或 HTTPS 地址>")
+		fmt.Fprintln(flag.CommandLine.Output(), "用法: agent-runner [-omp-project <目录>]... [-codex-project <目录>]... <MicroChat 的 HTTP 或 HTTPS 地址>")
 		fmt.Fprintln(flag.CommandLine.Output(), "      agent-runner omp-check")
 		flag.PrintDefaults()
 	}
@@ -40,8 +37,8 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if flag.Arg(0) == "omp-check" {
-		if project != "" {
-			log.Fatal("-omp-project 仅适用于连接 MicroChat")
+		if len(ompProjects)+len(codexProjects) != 0 {
+			log.Fatal("项目共享选项仅适用于连接 MicroChat")
 		}
 		if err := checkOMP(ctx, os.Stdout); err != nil {
 			log.Fatal(err)
@@ -73,7 +70,7 @@ func main() {
 	go func() {
 		defer close(catalogDone)
 		endpoint := serverURL.JoinPath("/api/v1/runners", device.ID, "catalog").String()
-		runCatalog(ctx, options.HTTPClient, options.HTTPHeader, endpoint, project, registered)
+		runCatalog(ctx, options.HTTPClient, options.HTTPHeader, endpoint, ompProjects, codexProjects, registered)
 	}()
 	defer func() {
 		stop()

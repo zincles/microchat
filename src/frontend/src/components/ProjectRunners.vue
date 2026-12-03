@@ -57,18 +57,25 @@ watch([() => props.revision, retry], async (_current, _previous, onCleanup) => {
         <template v-else>
           <details v-for="agent in device.agents" :key="agent.id" class="runner-agent">
             <summary>{{ agent.name }}</summary>
-            <p v-if="agent.status === 'not_shared'" class="catalog-note">设备本地未开启会话共享</p>
-            <p v-else-if="agent.status === 'unavailable'" class="catalog-note">暂时无法读取会话列表</p>
+            <p v-if="agent.status === 'not_shared'" class="catalog-note">设备本地未开启工作区共享</p>
+            <p v-else-if="agent.status === 'unavailable'" class="catalog-note">暂时无法读取工作区列表</p>
             <template v-else-if="agent.status === 'ready'">
-              <p v-if="agent.sessions.length === 0" class="catalog-note">暂无已保存的会话</p>
-              <ul v-else class="runner-sessions" aria-label="已保存的会话">
-                <li v-for="session in agent.sessions" :key="session.id">
-                  {{ session.title?.trim() || '未命名会话' }}
-                  <time v-if="session.updated_at" :datetime="session.updated_at" class="session-time">
-                    更新于 {{ sessionTime(session.updated_at) }}
-                  </time>
-                </li>
-              </ul>
+              <p v-if="agent.workspaces.length === 0" class="catalog-note">暂无共享的工作区</p>
+              <template v-else>
+                <details v-for="workspace in agent.workspaces" :key="workspace.id" class="runner-workspace">
+                  <summary>{{ workspace.name }}</summary>
+                  <p v-if="workspace.sessions === null" class="catalog-note">暂时无法读取此工作区的会话</p>
+                  <p v-else-if="workspace.sessions.length === 0" class="catalog-note">暂无已保存的会话</p>
+                  <ul v-else class="runner-sessions" aria-label="已保存的会话">
+                    <li v-for="session in workspace.sessions" :key="session.id">
+                      {{ session.title?.trim() || '未命名会话' }}
+                      <time v-if="session.updated_at" :datetime="session.updated_at" class="session-time">
+                        更新于 {{ sessionTime(session.updated_at) }}
+                      </time>
+                    </li>
+                  </ul>
+                </details>
+              </template>
             </template>
           </details>
         </template>
@@ -89,7 +96,8 @@ watch([() => props.revision, retry], async (_current, _previous, onCleanup) => {
 }
 .runner-device summary:hover,
 .runner-device[open] > summary,
-.runner-agent[open] > summary { background: var(--hover); }
+.runner-agent[open] > summary,
+.runner-workspace[open] > summary { background: var(--hover); }
 .runner-device summary:focus-visible { outline: 2px solid var(--md-primary); outline-offset: -2px; }
 .runner-device dl {
   display: grid;
@@ -101,7 +109,9 @@ watch([() => props.revision, retry], async (_current, _previous, onCleanup) => {
 }
 .runner-device dd { margin: 0; overflow-wrap: anywhere; }
 .runner-catalog { padding-inline: var(--chat-space); }
-.runner-agent + .runner-agent { margin-top: calc(var(--chat-space) / 2); }
+.runner-agent + .runner-agent,
+.runner-workspace + .runner-workspace { margin-top: calc(var(--chat-space) / 2); }
+.runner-workspace { margin-inline-start: var(--chat-space); }
 .catalog-note, .runner-sessions {
   margin: 0;
   padding-block: calc(var(--chat-space) / 2);

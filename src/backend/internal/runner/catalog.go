@@ -11,10 +11,16 @@ const (
 )
 
 type Agent struct {
+	ID         string      `json:"id"`
+	Name       string      `json:"name"`
+	Status     string      `json:"status"`
+	Workspaces []Workspace `json:"workspaces,omitzero"`
+}
+
+type Workspace struct {
 	ID       string    `json:"id"`
 	Name     string    `json:"name"`
-	Status   string    `json:"status"`
-	Sessions []Session `json:"sessions,omitzero"`
+	Sessions []Session `json:"sessions"`
 }
 
 type Session struct {
@@ -40,41 +46,57 @@ func ValidCatalog(agents []Agent) bool {
 		seenAgents[a.ID] = struct{}{}
 		switch a.Status {
 		case "ready":
-			if a.Sessions == nil {
+			if len(a.Workspaces) == 0 || len(a.Workspaces) > 10 {
 				return false
 			}
 		case "not_shared", "unavailable":
-			if a.Sessions != nil {
+			if a.Workspaces != nil {
 				return false
 			}
 		default:
 			return false
 		}
-		count += len(a.Sessions)
-		if count > 1000 {
+		seenWorkspaces := make(map[string]struct{}, len(a.Workspaces))
+		for _, workspace := range a.Workspaces {
+			if !validLabel(workspace.ID, 128) || !validLabel(workspace.Name, 255) || len(workspace.Sessions) > 50 {
+				return false
+			}
+			if _, ok := seenWorkspaces[workspace.ID]; ok {
+				return false
+			}
+			seenWorkspaces[workspace.ID] = struct{}{}
+			count += len(workspace.Sessions)
+			if count > 1000 || !validSessions(workspace.Sessions) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func validSessions(sessions []Session) bool {
+	seen := make(map[string]struct{}, len(sessions))
+	for _, s := range sessions {
+		if !validLabel(s.ID, 128) || (s.Title != "" && !validLabel(s.Title, 512)) {
 			return false
 		}
-		seenSessions := make(map[string]struct{}, len(a.Sessions))
-		for _, s := range a.Sessions {
-			if !validLabel(s.ID, 128) || (s.Title != "" && !validLabel(s.Title, 512)) {
+		if s.UpdatedAt != "" {
+			if _, err := time.Parse(time.RFC3339Nano, s.UpdatedAt); err != nil {
 				return false
 			}
-			if s.UpdatedAt != "" {
-				if _, err := time.Parse(time.RFC3339Nano, s.UpdatedAt); err != nil {
-					return false
-				}
-			}
-			if _, ok := seenSessions[s.ID]; ok {
-				return false
-			}
-			seenSessions[s.ID] = struct{}{}
 		}
+		if _, ok := seen[s.ID]; ok {
+			return false
+		}
+		seen[s.ID] = struct{}{}
 	}
 	return true
 }
 
 func EqualCatalog(a, b []Agent) bool {
 	return (a == nil) == (b == nil) && slices.EqualFunc(a, b, func(a, b Agent) bool {
-		return a.ID == b.ID && a.Name == b.Name && a.Status == b.Status && slices.Equal(a.Sessions, b.Sessions)
+		return a.ID == b.ID && a.Name == b.Name && a.Status == b.Status && slices.EqualFunc(a.Workspaces, b.Workspaces, func(a, b Workspace) bool {
+			return a.ID == b.ID && a.Name == b.Name && (a.Sessions == nil) == (b.Sessions == nil) && slices.Equal(a.Sessions, b.Sessions)
+		})
 	})
 }

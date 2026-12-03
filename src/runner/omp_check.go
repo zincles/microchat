@@ -15,9 +15,9 @@ func checkOMP(ctx context.Context, out io.Writer) error {
 	var init ompInitialization
 	var stopReason string
 	var answer strings.Builder
-	err := runOMP(ctx, "omp", true, func(acp *ompACP, dir string) error {
+	err := runOMP(ctx, "omp", true, func(acp *stdioRPC, dir string) error {
 		var err error
-		init, err = acp.initialize()
+		init, err = initializeOMP(acp)
 		if err != nil {
 			return err
 		}

@@ -166,9 +166,15 @@ interface RunnerSession {
   updated_at?: string;
 }
 
+interface RunnerWorkspace {
+  id: string;
+  name: string;
+  sessions: RunnerSession[] | null;
+}
+
 type RunnerAgent = { id: string; name: string } & (
-  | { status: "ready"; sessions: RunnerSession[] }
-  | { status: "not_shared" | "unavailable"; sessions?: never }
+  | { status: "ready"; workspaces: RunnerWorkspace[] }
+  | { status: "not_shared" | "unavailable"; workspaces?: never }
 );
 
 export interface RunnerDevice {
