@@ -20,15 +20,38 @@ function supportsConversation(agentId: string): boolean {
   return agentId === "omp" || agentId === "codex";
 }
 
+// 目录不公开本机路径；同名项用已公开的短标识区分，前缀冲突才展示完整标识。
+function displayNames(items: { id: string; name: string }[]): Map<string, string> {
+  const counts = new Map<string, number>();
+  const prefixes = new Map<string, number>();
+  for (const { id, name } of items) {
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+    const prefix = id.slice(0, 8);
+    prefixes.set(prefix, (prefixes.get(prefix) ?? 0) + 1);
+  }
+  return new Map(items.map(({ id, name }) => {
+    const prefix = id.slice(0, 8);
+    return [id, counts.get(name) === 1 ? name : `${name} · ${prefixes.get(prefix) === 1 ? prefix : id}`];
+  }));
+}
+
 const picker = computed(() => {
-  const groups = (devices.value ?? []).flatMap((device) => (device.agents ?? []).flatMap((agent) => {
+  const catalog = devices.value ?? [];
+  const runnerNames = displayNames(catalog);
+  const groups = catalog.flatMap((device) => (device.agents ?? []).flatMap((agent) => {
     if (!supportsConversation(agent.id) || agent.status !== "ready" || agent.workspaces.length === 0) return [];
+    const runnerName = runnerNames.get(device.id) ?? device.name;
+    const workspaceNames = displayNames(agent.workspaces);
     return [{
-      key: JSON.stringify([device.id, agent.id]), title: `${device.name} / ${agent.name}`,
-      targets: agent.workspaces.map((workspace) => ({
-        action: "create" as const, runner_id: device.id, runnerName: device.name, agent_id: agent.id, agentName: agent.name,
-        workspace_id: workspace.id, workspaceName: workspace.name,
-      })),
+      key: JSON.stringify([device.id, agent.id]), title: `${runnerName} / ${agent.name}`,
+      targets: agent.workspaces.map((workspace) => {
+        const workspaceName = workspaceNames.get(workspace.id) ?? workspace.name;
+        return {
+          action: "create" as const, runner_id: device.id, runnerName, agent_id: agent.id, agentName: agent.name,
+          workspace_id: workspace.id, workspaceName,
+          recentTitle: workspaceName !== workspace.name ? workspace.sessions?.[0]?.title?.trim() : undefined,
+        };
+      }),
     }];
   }));
   return { groups, initial: props.selected, failed: failed.value, loading: devices.value === null,

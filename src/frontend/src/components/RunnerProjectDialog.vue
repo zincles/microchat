@@ -11,7 +11,7 @@ type WorkspaceAddress = Pick<CreateTarget, "runner_id" | "agent_id" | "workspace
 const props = defineProps<{
   task?: RunnerProjectAction;
   picker?: {
-    groups: { key: string; title: string; targets: CreateTarget[] }[];
+    groups: { key: string; title: string; targets: (CreateTarget & { recentTitle?: string })[] }[];
     initial?: WorkspaceAddress | null;
     loading: boolean;
     failed: boolean;
@@ -131,7 +131,7 @@ onMounted(start);
             <label v-for="choice in group.targets" :key="choice.workspace_id" class="runner-workspace-choice">
               <input type="radio" name="runner-workspace-choice" :checked="chosenKey === workspaceKey(choice)"
                 :aria-label="`${group.title} / ${choice.workspaceName}`" @change="chosenKey = workspaceKey(choice); error = ''" />
-              <span>{{ choice.workspaceName }}</span>
+              <span>{{ choice.workspaceName }}<small v-if="choice.recentTitle" class="runner-workspace-hint">最近会话：{{ choice.recentTitle }}</small></span>
             </label>
           </section>
         </fieldset>
@@ -197,6 +197,7 @@ onMounted(start);
 .runner-workspace-group h3 { font-size: var(--md-type-title-small); color: var(--md-on-surface-variant); }
 .runner-workspace-choice { display: flex; align-items: center; gap: var(--chat-space); min-height: max(48px, var(--chat-control)); padding: 0.35em var(--chat-space); border-radius: var(--md-shape-sm); cursor: pointer; }
 .runner-workspace-choice input { flex: none; }
+.runner-workspace-hint { display: block; color: var(--md-on-surface-variant); font-size: var(--md-type-label-small); }
 .runner-workspace-choice:hover { background: var(--hover); }
 .runner-workspace-choice:has(:checked) { background: var(--md-secondary-container); color: var(--md-on-secondary-container); }
 .runner-workspace-choice:has(:focus-visible) { outline: 2px solid var(--md-primary); outline-offset: -2px; }
