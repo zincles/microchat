@@ -47,7 +47,7 @@ MICROCHAT_RUNNER_CONTROL_KEY="$(cat ~/.config/microchat-runner/control-key)" \
 
 消息由工作机原生 Agent 执行。MicroChat 不注册工具、不改沙箱或工具配置，也不会自动审批。Agent 要求确认时，在网页上选择它提供的选项。若 Agent 请求本界面无法呈现的交互，请在本机继续；Codex 归档会话可读，需在本机取消归档后才能续聊。不要同时从网页和工作机续写同一个原生会话。若原生 Agent 未确认写入原会话，网页报错，不会自动重发。
 
-远程连接使用 HTTPS；本机直连可用回环地址。反代须覆盖 `X-Forwarded-Proto` 为真实外部协议，不得透传访客提供的同名头。反代在后端看来不是回环地址时，用 `MICROCHAT_RUNNER_TRUSTED_PROXIES` 明确列出后端所见代理 IP 或 CIDR，多项用逗号分隔；Compose 部署改此变量需重建容器。只信任实际 TLS 终结代理，不要信任整个互联网。正文和审批数据会经过 MicroChat 服务端，但不写入 SQLite；口令仅保存在当前网页内存中，任务结果在服务端仅短时保留。
+远程控制使用 HTTPS；仅当请求直接到达后端的回环地址时才允许 HTTP。宿主机打开 `http://127.0.0.1:8788` 不代表请求从容器内的回环接口到达；如果经容器端口转发后被拒绝，请使用 HTTPS 入口。反代须覆盖 `X-Forwarded-Proto` 为真实外部协议，不得透传访客提供的同名头。反代在后端看来不是回环地址时，用 `MICROCHAT_RUNNER_TRUSTED_PROXIES` 明确列出后端所见代理 IP 或 CIDR，多项用逗号分隔；Compose 部署改此变量需重建容器。只信任实际 TLS 终结代理，不要信任整个互联网。正文和审批数据会经过 MicroChat 服务端，但不写入 SQLite；口令仅保存在当前网页内存中，任务结果在服务端仅短时保留。
 
 ## 本机 OMP 连通性检查
 
