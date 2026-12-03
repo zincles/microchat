@@ -9,6 +9,12 @@ const props = defineProps<{ revision: number }>();
 const devices = shallowRef<RunnerDevice[] | null>(null);
 const failed = shallowRef(false);
 const retry = shallowRef(0);
+const dateFormat = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" });
+
+function sessionTime(value: string): string {
+  const time = Date.parse(value);
+  return Number.isFinite(time) ? dateFormat.format(time) : value;
+}
 
 watch([() => props.revision, retry], async (_current, _previous, onCleanup) => {
   const request = new AbortController();
@@ -45,6 +51,28 @@ watch([() => props.revision, retry], async (_current, _previous, onCleanup) => {
         <dt>操作系统</dt><dd>{{ device.os }}</dd>
         <dt>架构</dt><dd>{{ device.arch }}</dd>
       </dl>
+      <div class="runner-catalog">
+        <p v-if="device.agents == null" class="catalog-note">设备尚未上报 Agent 列表</p>
+        <p v-else-if="device.agents.length === 0" class="catalog-note">设备未发现受支持的 Agent</p>
+        <template v-else>
+          <details v-for="agent in device.agents" :key="agent.id" class="runner-agent">
+            <summary>{{ agent.name }}</summary>
+            <p v-if="agent.status === 'not_shared'" class="catalog-note">设备本地未开启会话共享</p>
+            <p v-else-if="agent.status === 'unavailable'" class="catalog-note">暂时无法读取会话列表</p>
+            <template v-else-if="agent.status === 'ready'">
+              <p v-if="agent.sessions.length === 0" class="catalog-note">暂无已保存的会话</p>
+              <ul v-else class="runner-sessions" aria-label="已保存的会话">
+                <li v-for="session in agent.sessions" :key="session.id">
+                  {{ session.title?.trim() || '未命名会话' }}
+                  <time v-if="session.updated_at" :datetime="session.updated_at" class="session-time">
+                    更新于 {{ sessionTime(session.updated_at) }}
+                  </time>
+                </li>
+              </ul>
+            </template>
+          </details>
+        </template>
+      </div>
     </details>
   </section>
 </template>
@@ -59,7 +87,9 @@ watch([() => props.revision, retry], async (_current, _previous, onCleanup) => {
   cursor: pointer;
   overflow-wrap: anywhere;
 }
-.runner-device summary:hover, .runner-device[open] summary { background: var(--hover); }
+.runner-device summary:hover,
+.runner-device[open] > summary,
+.runner-agent[open] > summary { background: var(--hover); }
 .runner-device summary:focus-visible { outline: 2px solid var(--md-primary); outline-offset: -2px; }
 .runner-device dl {
   display: grid;
@@ -70,4 +100,17 @@ watch([() => props.revision, retry], async (_current, _previous, onCleanup) => {
   font-size: var(--md-type-body-medium);
 }
 .runner-device dd { margin: 0; overflow-wrap: anywhere; }
+.runner-catalog { padding-inline: var(--chat-space); }
+.runner-agent + .runner-agent { margin-top: calc(var(--chat-space) / 2); }
+.catalog-note, .runner-sessions {
+  margin: 0;
+  padding-block: calc(var(--chat-space) / 2);
+  font-size: var(--md-type-body-medium);
+  overflow-wrap: anywhere;
+}
+.catalog-note { padding-inline: var(--chat-space); }
+.runner-sessions { padding-inline: calc(2 * var(--chat-space)) var(--chat-space); }
+.runner-sessions li + li { margin-top: calc(var(--chat-space) / 2); }
+.catalog-note, .session-time { color: var(--md-on-surface-variant); }
+.session-time { display: block; }
 </style>

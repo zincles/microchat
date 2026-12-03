@@ -160,11 +160,23 @@ export interface LivePresenceEvent {
   online_clients: number;
 }
 
+interface RunnerSession {
+  id: string;
+  title?: string;
+  updated_at?: string;
+}
+
+type RunnerAgent = { id: string; name: string } & (
+  | { status: "ready"; sessions: RunnerSession[] }
+  | { status: "not_shared" | "unavailable"; sessions?: never }
+);
+
 export interface RunnerDevice {
   id: string;
   name: string;
   os: string;
   arch: string;
+  agents?: RunnerAgent[] | null;
 }
 
 export interface SearchSource {

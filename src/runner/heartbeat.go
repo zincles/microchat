@@ -13,7 +13,7 @@ import (
 
 const heartbeatInterval = 15 * time.Second
 
-func runHTTP(ctx context.Context, server *url.URL, client *http.Client, header http.Header, device deviceInfo) error {
+func runHTTP(ctx context.Context, server *url.URL, client *http.Client, header http.Header, device deviceInfo, registered chan<- struct{}) error {
 	payload, err := json.Marshal(device)
 	if err != nil {
 		return err
@@ -23,6 +23,8 @@ func runHTTP(ctx context.Context, server *url.URL, client *http.Client, header h
 		return err
 	}
 	log.Printf("已通过 HTTP 心跳连接 MicroChat，设备 %s (%s/%s)", device.Name, device.OS, device.Arch)
+	signalRegistration(registered)
+	connected := true
 	delay := heartbeatInterval
 	for {
 		select {
@@ -36,8 +38,13 @@ func runHTTP(ctx context.Context, server *url.URL, client *http.Client, header h
 			if ctx.Err() == nil {
 				log.Printf("Runner 心跳失败: %v，3 秒后重试", err)
 			}
+			connected = false
 			delay = 3 * time.Second
 			continue
+		}
+		if !connected {
+			signalRegistration(registered)
+			connected = true
 		}
 		delay = heartbeatInterval
 	}

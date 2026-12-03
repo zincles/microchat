@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"flag"
 	"fmt"
 	"log"
@@ -20,9 +21,16 @@ import (
 )
 
 func main() {
+	var project string
+	flag.Func("omp-project", "共享指定 OMP 项目的会话目录（解析符号链接；跳过以别名保存的会话）", func(dir string) error {
+		var err error
+		project, err = resolveOMPProject(dir)
+		return err
+	})
 	flag.Usage = func() {
-		fmt.Fprintln(flag.CommandLine.Output(), "用法: agent-runner <MicroChat 的 HTTP 或 HTTPS 地址>")
+		fmt.Fprintln(flag.CommandLine.Output(), "用法: agent-runner [-omp-project <目录>] <MicroChat 的 HTTP 或 HTTPS 地址>")
 		fmt.Fprintln(flag.CommandLine.Output(), "      agent-runner omp-check")
+		flag.PrintDefaults()
 	}
 	flag.Parse()
 	if flag.NArg() != 1 {
@@ -32,6 +40,9 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if flag.Arg(0) == "omp-check" {
+		if project != "" {
+			log.Fatal("-omp-project 仅适用于连接 MicroChat")
+		}
 		if err := checkOMP(ctx, os.Stdout); err != nil {
 			log.Fatal(err)
 		}
@@ -46,23 +57,35 @@ func main() {
 		log.Fatalf("读取设备名称: %v", err)
 	}
 	device := deviceInfo{ID: uuid.NewString(), Name: strings.TrimSpace(host), OS: runtime.GOOS, Arch: runtime.GOARCH}
-	if !validDeviceName(device.Name) {
+	if !validLabel(device.Name, 255) {
 		log.Fatal("设备名称不符合 Runner 上报要求")
 	}
 	options := &websocket.DialOptions{
 		HTTPClient: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		HTTPHeader: make(http.Header),
 	}
+	options.HTTPHeader.Set("X-MicroChat-Runner-Key", rand.Text())
 	if cookie := os.Getenv("MICROCHAT_RUNNER_COOKIE"); cookie != "" {
 		options.HTTPHeader.Set("Cookie", cookie)
 	}
+	registered := make(chan struct{}, 1)
+	catalogDone := make(chan struct{})
+	go func() {
+		defer close(catalogDone)
+		endpoint := serverURL.JoinPath("/api/v1/runners", device.ID, "catalog").String()
+		runCatalog(ctx, options.HTTPClient, options.HTTPHeader, endpoint, project, registered)
+	}()
+	defer func() {
+		stop()
+		<-catalogDone
+	}()
 	for {
-		err := connect(ctx, serverURL.JoinPath(connectPath).String(), options, device)
+		err := connect(ctx, serverURL.JoinPath(connectPath).String(), options, device, registered)
 		if ctx.Err() != nil {
 			return
 		}
 		log.Printf("WebSocket 连接中断: %v，尝试 HTTP 心跳", err)
-		err = runHTTP(ctx, serverURL, options.HTTPClient, options.HTTPHeader, device)
+		err = runHTTP(ctx, serverURL, options.HTTPClient, options.HTTPHeader, device, registered)
 		if ctx.Err() != nil {
 			return
 		}
@@ -84,7 +107,7 @@ func parseServerURL(raw string) (*url.URL, error) {
 	return u, nil
 }
 
-func connect(ctx context.Context, endpoint string, options *websocket.DialOptions, device deviceInfo) error {
+func connect(ctx context.Context, endpoint string, options *websocket.DialOptions, device deviceInfo, registered chan<- struct{}) error {
 	handshake, cancel := context.WithTimeout(ctx, handshakeTimeout)
 	defer cancel()
 	conn, response, err := websocket.Dial(handshake, endpoint, options)
@@ -108,5 +131,6 @@ func connect(ctx context.Context, endpoint string, options *websocket.DialOption
 	}
 	cancel()
 	log.Printf("已连接 MicroChat，设备 %s (%s/%s)", device.Name, device.OS, device.Arch)
+	signalRegistration(registered)
 	return maintain(ctx, conn)
 }

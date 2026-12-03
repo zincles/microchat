@@ -3,6 +3,7 @@ package server
 import (
 	"cmp"
 	"context"
+	"crypto/subtle"
 	"net/http"
 	"slices"
 	"sync"
@@ -18,6 +19,8 @@ const runnerLease = 45 * time.Second
 
 type runnerConnection struct {
 	device    runner.Device
+	key       string
+	agents    []runner.Agent
 	cancel    context.CancelFunc
 	expiresAt time.Time
 	timer     *time.Timer
@@ -28,7 +31,15 @@ type runnerConnections struct {
 	byID map[string]*runnerConnection
 }
 
+func (entry *runnerConnection) owns(key string) bool {
+	return subtle.ConstantTimeCompare([]byte(entry.key), []byte(key)) == 1
+}
+
 func (s *Server) connectRunner(w http.ResponseWriter, r *http.Request) {
+	key, ok := runnerKey(w, r)
+	if !ok {
+		return
+	}
 	conn, err := websocket.Accept(w, r, nil)
 	if err != nil {
 		return
@@ -45,12 +56,20 @@ func (s *Server) connectRunner(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	entry := &runnerConnection{device: device, cancel: cancel}
+	entry := &runnerConnection{device: device, key: key, cancel: cancel}
 	s.runners.mu.Lock()
 	if s.runners.byID == nil {
 		s.runners.byID = make(map[string]*runnerConnection)
 	}
 	previous := s.runners.byID[device.ID]
+	if previous != nil {
+		if !previous.owns(key) {
+			s.runners.mu.Unlock()
+			_ = conn.Close(websocket.StatusPolicyViolation, "runner registration key mismatch")
+			return
+		}
+		entry.agents = previous.agents
+	}
 	s.runners.byID[device.ID] = entry
 	if previous != nil && previous.timer != nil {
 		previous.timer.Stop()
@@ -88,6 +107,10 @@ func (s *Server) runnerHeartbeat(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "unauthorized", "Runner 心跳须为同源请求")
 		return
 	}
+	key, ok := runnerKey(w, r)
+	if !ok {
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, runner.MessageLimit)
 	var device runner.Device
 	if !decodeJSON(w, r, &device) {
@@ -103,13 +126,20 @@ func (s *Server) runnerHeartbeat(w http.ResponseWriter, r *http.Request) {
 		s.runners.byID = make(map[string]*runnerConnection)
 	}
 	entry := s.runners.byID[device.ID]
+	if entry != nil && !entry.owns(key) {
+		s.runners.mu.Unlock()
+		writeError(w, http.StatusForbidden, "unauthorized", "Runner 登记密钥不匹配")
+		return
+	}
 	var cancel context.CancelFunc
 	changed := entry == nil || entry.device != device
 	if entry == nil || entry.cancel != nil {
+		next := &runnerConnection{key: key}
 		if entry != nil {
 			cancel = entry.cancel
+			next.agents = entry.agents
 		}
-		entry = &runnerConnection{}
+		entry = next
 		s.runners.byID[device.ID] = entry
 		entry.timer = time.AfterFunc(runnerLease, func() { s.expireRunner(device.ID, entry) })
 	}
@@ -149,6 +179,11 @@ func (s *Server) releaseRunner(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("runner_id")
 	s.runners.mu.Lock()
 	entry := s.runners.byID[id]
+	if entry != nil && !entry.owns(r.Header.Get(runner.CatalogKeyHeader)) {
+		s.runners.mu.Unlock()
+		writeError(w, http.StatusForbidden, "unauthorized", "Runner 登记密钥不匹配")
+		return
+	}
 	removed := entry != nil && entry.timer != nil
 	if removed {
 		entry.timer.Stop()
@@ -161,14 +196,19 @@ func (s *Server) releaseRunner(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+type runnerView struct {
+	runner.Device
+	Agents []runner.Agent `json:"agents"`
+}
+
 func (s *Server) listRunners(w http.ResponseWriter, _ *http.Request) {
 	s.runners.mu.Lock()
-	devices := make([]runner.Device, 0, len(s.runners.byID))
+	devices := make([]runnerView, 0, len(s.runners.byID))
 	for _, entry := range s.runners.byID {
-		devices = append(devices, entry.device)
+		devices = append(devices, runnerView{Device: entry.device, Agents: entry.agents})
 	}
 	s.runners.mu.Unlock()
-	slices.SortFunc(devices, func(a, b runner.Device) int {
+	slices.SortFunc(devices, func(a, b runnerView) int {
 		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID))
 	})
 	w.Header().Set("Cache-Control", "no-store")

@@ -24,8 +24,9 @@ type deviceInfo struct {
 	Arch string `json:"arch"`
 }
 
-func validDeviceName(name string) bool {
-	return name != "" && len(name) <= 255 && utf8.ValidString(name) && strings.IndexFunc(name, unicode.IsControl) == -1
+func validLabel(value string, limit int) bool {
+	return value != "" && len(value) <= limit && utf8.ValidString(value) &&
+		strings.TrimSpace(value) == value && strings.IndexFunc(value, unicode.IsControl) == -1
 }
 
 func maintain(ctx context.Context, conn *websocket.Conn) error {
