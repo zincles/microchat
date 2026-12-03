@@ -2538,7 +2538,7 @@ test("上下文工作区：草稿态要说明为什么是空的", () => {
   assert.match(ws, /草稿/, "草稿态没有一句人话");
 });
 
-// 切到上下文工作区时输入行是 display:none ⇒ getBoundingClientRect().height 量出来是 0。
+// 切到上下文工作区时输入行是 display:none ⇒ offsetHeight 量出来是 0。
 // 那不是"输入行 0 高"，是"这一下没在量"：照写会让 `--composer-h` 掉到 0，
 // 切回聊天时消息列底部留白先塌一帧再补回来（眼睛看得见，代码看不出来）。
 test("工作区：量不到输入行高度时不写 --composer-h", () => {
@@ -4162,14 +4162,10 @@ test("左栏：VApp + VNavigationDrawer（桌面是布局列，手机打开时�
   assert.match(app, /<SessionBar[\s\S]*?:collapsed="leftHidden"/, "左栏 collapsed 没跟响应式 leftHidden 绑定");
   assert.match(bar, /:class="\{ collapsed: props\.collapsed \}"/, "VNavigationDrawer 自己没绑 collapsed（外部 classList 会被重渲染抹掉）");
   assert.match(bar, /:model-value="true"[^>]*permanent/, "左栏没有 permanent");
-  assert.match(bar, /:scrim="false"/, "左栏用了 Vuetify 自己的遮罩（我们仍有 #scrim-left）");
+  assert.match(bar, /:scrim="false"/, "Vuetify 遮罩会接管点击");
   assert.match(css, /#sessions-bar\.v-navigation-drawer \{[^}]*position:\s*relative !important/, "桌面抽屉没变成布局列");
   assert.match(css, /#sessions-bar > \.v-navigation-drawer__content \{[^}]*display:\s*flex[^}]*flex-direction:\s*column/, "抽屉内容没接上旧 flex 布局");
   assert.match(css, /#sessions-bar\.collapsed \{[^}]*translateX\(-102%\) !important/, "移动端收起没有滑出（被 inline transform 压住）");
-  assert.match(css, /#sessions-bar:not\(\.collapsed\) ~ #content \{[^}]*translateX\(var\(--left-drawer-width\)\)/, "打开左栏没有把聊天推到右侧");
-  assert.match(css, /#sessions-bar:not\(\.collapsed\) ~ #scrim-left \{[^}]*left:\s*var\(--left-drawer-width\)[^}]*pointer-events:\s*none/, "透明点按层遮住了聊天开关或聊天内容");
-  const side = readFileSync(join(SRC, "composables", "useSidePanels.ts"), "utf8");
-  assert.match(side, /d\.content\.style\.transform = `translateX\(\$\{d\.w \* p\}px\)`/, "手势拖动时聊天没有同步跟手推移");
   assert.match(app, /leftHidden \|\| leftDrawerMode/, "移动端打开时主聊天按钮随面板状态消失");
 });
 

@@ -6,10 +6,8 @@
 // 2026-10-29：右侧载荷栏搬进上下文工作区 ⇒ 只剩左抽屉；`pickDrag` 仍保留通用形状，
 // 但输入永远是"没有右抽屉、也没开着"。
 //
-// 手势判定全在 utils/swipe.ts（纯函数）；这里只碰 DOM：跟手期间写内联 transform
-// （transition 先掐掉，并用 watchDrag 守住 —— Vuetify 每次重渲染都会把内联 transform
-// 写回 translateX(0px)，不守就会被覆写成一帧"完全打开"），松手清内联、按结果落
-// collapsed 类 —— CSS 的 200ms 过渡完成吸附。
+// 手势判定在 utils/swipe.ts。跟手期间直接更新抽屉位移和主界面开度，
+// watchDrag 防止 Vuetify 重渲染覆写抽屉位移。松手后由 collapsed 类驱动 CSS 吸附。
 import { ref } from "vue";
 import { barLeftHidden, saveBarLeftHidden } from "../utils/prefs.ts";
 import { classifyAxis, pickDrag, dragProgress, resolveRelease } from "../utils/swipe.ts";
@@ -30,7 +28,6 @@ interface PanelDrag {
   pick: Drag | null;
   el: HTMLElement | null;
   content: HTMLElement | null;
-  scrim: HTMLElement | null;
   w: number;
   p: number;
   lastT: number;
@@ -91,11 +88,7 @@ export function useSidePanels({ isOverlayOpen, onWorkspaceContext }: SidePanelOp
     const off = d.pick?.bar === "left" ? -102 : 102; // 与 CSS 的 collapsed 位移一致
     d.tf = `translateX(${off * (1 - p)}%)`;
     d.el.style.transform = d.tf;
-    if (d.content && d.pick?.bar === "left") d.content.style.transform = `translateX(${d.w * p}px)`;
-    if (d.scrim) {
-      d.scrim.style.left = `${d.w * p}px`;
-      d.scrim.style.opacity = String(p);
-    }
+    d.content?.style.setProperty("--left-drawer-progress", String(p));
   }
 
   // watchDrag：跟手期间**守住**内联 transform。
@@ -128,7 +121,7 @@ export function useSidePanels({ isOverlayOpen, onWorkspaceContext }: SidePanelOp
     panelDrag = {
       listeners,
       x0: t.clientX, y0: t.clientY, axis: null, pick: null,
-      el: null, scrim: null, content: null, w: 0, p: 0, lastT: Date.now(), v: 0,
+      el: null, content: null, w: 0, p: 0, lastT: Date.now(), v: 0,
       tf: "", watch: null,
     };
     // 流式 Markdown 可能替换触点下的节点。后续事件仍发给原触点，但从脱离页面的节点无法冒泡到 document。
@@ -161,12 +154,10 @@ export function useSidePanels({ isOverlayOpen, onWorkspaceContext }: SidePanelOp
       d.pick = pick;
       d.p = pick.base; // 起点开度（开=0 / 关=1）；别动 d.lastT（第一枚 move 的 dt≈0）
       d.el = left;
-      d.scrim = document.getElementById("scrim-left");
       d.content = document.getElementById("content");
       d.w = d.el?.getBoundingClientRect().width || 300;
       if (d.el) d.el.style.transition = "none";
-      if (d.scrim) d.scrim.style.transition = "none";
-      if (d.content) d.content.style.transition = "none";
+      d.content?.classList.add("drawer-dragging");
       watchDrag(d); // 先盯住：下面的 applySideToggle 会触发重渲染，会覆写内联 transform
       applySideToggle("sessions-bar", false); // 拖起来先亮出来，位置全由内联管（下面马上写）
     }
@@ -195,8 +186,8 @@ export function useSidePanels({ isOverlayOpen, onWorkspaceContext }: SidePanelOp
     const open = resolveRelease(d.p, useVelocity && fresh ? d.v : 0) === "open";
     d.el.style.transition = ""; // 先还 CSS 过渡，再清内联 —— 吸附动画由它完成
     d.el.style.transform = "";
-    if (d.scrim) { d.scrim.style.transition = ""; d.scrim.style.left = ""; d.scrim.style.opacity = ""; }
-    if (d.content) { d.content.style.transition = ""; d.content.style.transform = ""; }
+    d.content?.classList.remove("drawer-dragging");
+    d.content?.style.removeProperty("--left-drawer-progress");
     applySideToggle("sessions-bar", !open);
   }
 

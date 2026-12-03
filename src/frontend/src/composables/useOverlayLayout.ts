@@ -12,12 +12,13 @@ export function useOverlayLayout() {
     if (!app || !chat || !controls || !form || !overlays) return;
     const above = controls.getBoundingClientRect();
     const rect = form.getBoundingClientRect();
-    const h = rect.height;
-    // 聊天和上下文共用控件的让位高度；隐藏时保留上一次的值。
-    if (above.height > 0) chat.style.setProperty("--chat-controls-h", `${Math.round(above.height)}px`);
+    // 为布局留出未缩放的高度，浮层位置仍使用屏幕坐标。
+    const h = form.offsetHeight;
+    const controlsHeight = controls.offsetHeight;
+    if (controlsHeight > 0) chat.style.setProperty("--chat-controls-h", `${controlsHeight}px`);
     if (h <= 0) return;
     const root = app.getBoundingClientRect();
-    chat.style.setProperty("--composer-h", `${Math.round(h)}px`);
+    chat.style.setProperty("--composer-h", `${h}px`);
 
     // #app 随视觉视口平移，是 fixed 的包含块；不能拿 window.innerHeight 当底边。
     overlays.style.setProperty("--composer-bottom", `${root.bottom - rect.top}px`);

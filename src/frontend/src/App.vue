@@ -1899,7 +1899,6 @@ onUnmounted(() => {
         @favorite-change="changeFavorite"
         @open-update="() => { accountOpen = false; openManage('update'); }"
       />
-      <div id="scrim-left" @click="toggleLeft"></div>
       <div id="content">
       <AccountPane v-if="accountOpen" @back="leaveAccount">
         <template #sidebar-toggle>
