@@ -353,6 +353,12 @@ export interface Accepted {
   turn: TurnStatus;
 }
 
+/** 草稿首发：一次请求创建会话并受理首条消息。 */
+export interface StartSessionResponse {
+  session: Session;
+  accepted: Accepted;
+}
+
 export interface StreamSlice {
   text: string;
   /** 服务端实际读取的 UTF-8 字节起点；旧服务端没有这一项。 */

@@ -1581,8 +1581,8 @@ function onComposerKeydown(e: KeyboardEvent, value: string): void {
     }
   }
 }
-// sendFromDraft：草稿的第一句 —— 建会话（带草稿里选的 model/agent）→ 受理 → 轮询。
-// 只有"受理"失败才回滚（删掉刚建的空会话、退回草稿）；轮询掉线不回滚（消息已入库）。
+// sendFromDraft：一个请求创建草稿会话并受理第一句，避免等待两个跨境 RTT。
+// 受理失败时服务端不保留这条临时会话；流式断开不回滚（消息已经存档）。
 async function sendFromDraft(text: string, receipt: DraftReceipt): Promise<void> {
   const id = composerKey.value;
   const my = epoch;
@@ -1594,22 +1594,14 @@ async function sendFromDraft(text: string, receipt: DraftReceipt): Promise<void>
   if (Array.isArray(draftPrefs.native_tools_disabled) && draftPrefs.native_tools_disabled.length) {
     body.native_tools_disabled = draftPrefs.native_tools_disabled;
   }
-  // 草稿这条路是**两个** back-to-back 请求（建会话 → 受理）⇒ 远端 1s+ 时足足两秒没反应。
-  // 先画再说：建会话失败就撤掉并退回草稿（连输入框里的字一起还回去）。
   const optimistic = addMessage("你", text, "user");
   const live = startSendingBubble();
   localRev++;
   submittingDraft = id;
   pendingSends++;
-  let s, accepted;
+  let response: Awaited<ReturnType<typeof api.startSession>>;
   try {
-    s = await api.createSession(body);
-    try {
-      accepted = await api.sendMessage(s.id, text);
-    } catch (err) {
-      await api.deleteSession(s.id).catch(() => {});
-      throw err;
-    }
+    response = await api.startSession(body, text);
   } catch (err) {
     receipt.reject();
     dropOptimistic(optimistic);
@@ -1620,6 +1612,7 @@ async function sendFromDraft(text: string, receipt: DraftReceipt): Promise<void>
     pendingSends--;
   }
   receipt.accept();
+  const { session: s, accepted } = response;
   draftId = null;
   refreshTasks();
   refreshSessionsBar();

@@ -75,6 +75,7 @@ func New(st *store.Store, cfg config.Config, paths config.Paths, chatService *ch
 	s.mux.HandleFunc("POST /api/v1/update/rebase", s.updateRebase)
 	s.mux.HandleFunc("GET /api/v1/sessions", s.listSessions)
 	s.mux.HandleFunc("POST /api/v1/sessions", s.createSession)
+	s.mux.HandleFunc("POST /api/v1/sessions/start", s.startSession)
 	s.mux.HandleFunc("POST /api/v1/sessions/import-st", s.importSt)
 	s.mux.HandleFunc("POST /api/v1/sessions/import-json", s.importJSON)
 	s.mux.HandleFunc("PATCH /api/v1/sessions/{session_id}", s.updateSession)
@@ -508,36 +509,46 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
+	session, ok := s.createSessionRecord(w, req)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusCreated, session)
+	s.live.PublishSessionChanged(session.ID)
+}
+
+// createSessionRecord：创建会话及其开场白。普通创建与草稿首发共用校验和落库规则；
+// 成功后由调用方决定回 201，还是继续受理首条用户消息。
+func (s *Server) createSessionRecord(w http.ResponseWriter, req CreateSessionReq) (*model.Session, bool) {
 	id := ""
 	if req.ID != nil && strings.TrimSpace(*req.ID) != "" {
 		normalized, ok := normalizeUUIDv7(strings.TrimSpace(*req.ID))
 		if !ok {
 			writeError(w, http.StatusBadRequest, "invalid", "id 要是 UUIDv7（草稿铸的那个）")
-			return
+			return nil, false
 		}
 		id = normalized
 		existing, err := s.store.GetSession(id)
 		if err != nil {
 			writeStoreError(w, err)
-			return
+			return nil, false
 		}
 		if existing != nil {
 			writeError(w, http.StatusConflict, "conflict", "这个 id 已经有会话了")
-			return
+			return nil, false
 		}
 	}
-	// 缺省每次现读（`PUT /config/defaults` 改完**当场生效** —— 启动快照会把它冻住，
-	// 那正是"改完缺省、新会话还是 dummy"那类 bug 的来源）。口径与草稿预演同一处。
+	// 缺省每次现读配置；与草稿预演使用同一套默认值。
 	seed, err := s.newSessionSeed(id, req.Provider, req.Model, req.AgentID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
-		return
+		return nil, false
 	}
 	if req.ThinkingLevel != nil {
 		level, ok := normalizeThinkingLevel(seed.Model, *req.ThinkingLevel)
 		if !ok {
 			writeError(w, http.StatusUnprocessableEntity, "invalid", thinkingError(seed.Model, *req.ThinkingLevel))
-			return
+			return nil, false
 		}
 		seed.ThinkingLevel = level
 	}
@@ -548,12 +559,12 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 	session, err := s.store.CreateSessionWithID(id, seed.Provider, seed.Model, req.SystemPrompt, title)
 	if err != nil {
 		writeStoreError(w, err)
-		return
+		return nil, false
 	}
 	if seed.AgentID != session.AgentID {
 		if err := s.store.SetSessionAgent(session.ID, seed.AgentID); err != nil {
 			writeStoreError(w, err)
-			return
+			return nil, false
 		}
 		session.AgentID = seed.AgentID
 	}
@@ -561,7 +572,7 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		if err := s.store.SetSessionThinking(session.ID, seed.ThinkingLevel); err != nil {
 			_ = s.store.DeleteSession(session.ID)
 			writeStoreError(w, err)
-			return
+			return nil, false
 		}
 		session.ThinkingLevel = seed.ThinkingLevel
 	}
@@ -570,13 +581,11 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		if err := s.store.SetSessionNativeToolsDisabled(session.ID, disabled); err != nil {
 			_ = s.store.DeleteSession(session.ID)
 			writeStoreError(w, err)
-			return
+			return nil, false
 		}
 		session.NativeToolsDisabled = disabled
 	}
-	// 首段对话（`agent.first_message`，2026-10-11 用户定）：新会话把它插成**第一条 assistant 消息**
-	// （idx 1）。插失败就把刚建的会话删掉（草稿铸的 id 还能重试），不留半截会话。
-	// 导入（自己带消息表）与 Copy（复制既有会话）**都不走这儿** —— 不会被这条打扰。
+	// 若 Agent 配有开场白，先保存为 idx 1；首句失败时删除整条临时会话。
 	if first := s.loadAgents().FirstMessageOf(session.AgentID); first != "" {
 		greeting := model.Message{
 			ID:        uuid.Must(uuid.NewV7()).String(),
@@ -587,11 +596,10 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		if _, err := s.store.InsertMessage(greeting); err != nil {
 			_ = s.store.DeleteSession(session.ID)
 			writeStoreError(w, err)
-			return
+			return nil, false
 		}
 	}
-	writeJSON(w, http.StatusCreated, session)
-	s.live.PublishSessionChanged(session.ID)
+	return &session, true
 }
 
 // loadAgents：读 `agents.json`（读不到就算空的 —— 文件可以缺失）。

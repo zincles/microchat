@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"microchat/internal/chat"
+	"microchat/internal/model"
 	"microchat/internal/store"
 	"microchat/internal/turn"
 )
@@ -18,6 +20,53 @@ import (
 // 正文必填（缺了 / 只有空白 ⇒ 422）：空消息不是"发了一句空的"，是调用方写错了。
 type SendReq struct {
 	Content *string `json:"content"`
+}
+
+// StartSessionReq：草稿首发的一次请求。会话选项与首条消息由服务端一次性处理。
+type StartSessionReq struct {
+	Session *CreateSessionReq `json:"session"`
+	Content *string           `json:"content"`
+}
+
+type StartSessionResponse struct {
+	Session  model.Session `json:"session"`
+	Accepted chat.Accepted `json:"accepted"`
+}
+
+// startSession：创建草稿对应的会话并立即受理第一条消息，省去创建与发送之间的一个 RTT。
+func (s *Server) startSession(w http.ResponseWriter, r *http.Request) {
+	var req StartSessionReq
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if req.Session == nil {
+		missingField(w, "session")
+		return
+	}
+	if req.Content == nil || trimSpace(*req.Content) == "" {
+		missingField(w, "content")
+		return
+	}
+	session, ok := s.createSessionRecord(w, *req.Session)
+	if !ok {
+		return
+	}
+	accepted, err := s.chat.Accept(*session, *req.Content)
+	switch {
+	case errors.Is(err, turn.ErrRerollBusy), errors.Is(err, turn.ErrBusy):
+		// 另一个客户端已经开始使用这条会话，不能随本次失败删掉它。
+		writeError(w, http.StatusConflict, "conflict", "这个会话正在运行其他任务")
+		return
+	case err != nil:
+		if deleteErr := s.store.DeleteSession(session.ID); deleteErr != nil {
+			writeStoreError(w, deleteErr)
+			return
+		}
+		s.live.PublishSessionDeleted(session.ID)
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, StartSessionResponse{Session: *session, Accepted: accepted})
 }
 
 // sendMessage：**受理与生成分开** —— 立刻 202 回执（含 `turn.message_id`），生成在后台跑。

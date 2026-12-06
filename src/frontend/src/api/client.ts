@@ -20,6 +20,7 @@ import type {
   CreateProviderRequest,
   CreateSegmentRequest,
   CreateSessionRequest,
+  StartSessionResponse,
   DefaultsConfig,
   DeletionPlan,
   DraftOutgoingRequest,
@@ -341,6 +342,9 @@ export function createApi({ base, token = "", fetchFn = fetch }: CreateApiOption
     answerRunnerApproval: (runnerId: string, jobId: string, id: string, optionId: string, signal: AbortSignal) =>
       call<null>("POST", `${runnerConversationPath(runnerId)}/${enc(jobId)}/approval`, { id, option_id: optionId }, runnerOptions(signal)),
     createSession: (body: CreateSessionRequest = {}) => call<Session>("POST", "/sessions", body),
+    // 草稿首句：创建会话、落用户消息并受理生成，一次网络往返完成。
+    startSession: (session: CreateSessionRequest, content: string) =>
+      call<StartSessionResponse>("POST", "/sessions/start", { session, content }),
     // deleteSession：删整条会话（后端不代建 —— 删完进哪条由调用方定）。
     deleteSession: (id: string) => call<null>("DELETE", `/sessions/${enc(id)}`),
     listMessages: (id: string) => call<Message[]>("GET", `/sessions/${enc(id)}/messages`),

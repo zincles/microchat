@@ -62,3 +62,27 @@ test("history endpoints expose response revision headers and tolerate older serv
     "http://x/api/v1/sessions/s/messages/batch",
   ]);
 });
+
+test("草稿首发用单个请求创建会话并受理消息", async () => {
+  const requests: Array<{ url: string; init?: RequestInit }> = [];
+  const api = createApi({
+    base: "http://x/api/v1",
+    fetchFn: async (input, init) => {
+      requests.push({ url: String(input), init });
+      return new Response(JSON.stringify({
+        session: { id: "s1" },
+        accepted: { user: { id: "m1", content: "你好" }, backend: "dummy", turn: { phase: "pending", message_id: "a1" } },
+      }), { status: 202, headers: { "Content-Type": "application/json" } });
+    },
+  });
+
+  const result = await api.startSession({ id: "s1", provider: "dummy", model: "dummy" }, "你好");
+  assert.equal(result.session.id, "s1");
+  assert.equal(result.accepted.user?.content, "你好");
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0]?.url, "http://x/api/v1/sessions/start");
+  assert.equal(requests[0]?.init?.method, "POST");
+  assert.deepEqual(JSON.parse(String(requests[0]?.init?.body)), {
+    session: { id: "s1", provider: "dummy", model: "dummy" }, content: "你好",
+  });
+});
