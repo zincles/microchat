@@ -62,6 +62,34 @@ func remoteCodexHistory(rpc *stdioRPC, thread codexThread, before string) ([]rem
 	return page.messages, before, nil
 }
 
+func codexUserTurns(rpc *stdioRPC, thread codexThread) (int, error) {
+	if thread.HistoryMode != "paginated" {
+		return codexRolloutUserTurns(rpc.ctx, thread)
+	}
+	// 只解码原生项的类型；没有文本的用户输入也占一轮。
+	type itemKind struct {
+		Item struct {
+			Type string `json:"type"`
+		} `json:"item"`
+	}
+	turns := 0
+	seen := make(map[string]struct{})
+	cursor := ""
+	for {
+		result, err := listCodexHistoryItem[itemKind](rpc, thread.ID, cursor, seen)
+		if err != nil {
+			return 0, err
+		}
+		if len(result.Data) != 0 && result.Data[0].Item.Type == "userMessage" {
+			turns++
+		}
+		cursor = result.NextCursor
+		if cursor == "" {
+			return turns, nil
+		}
+	}
+}
+
 type codexHistoryPage struct {
 	messages []remoteMessage
 	bytes    int
@@ -175,27 +203,9 @@ func (page *codexHistoryPage) native(rpc *stdioRPC, cursor *codexHistoryCursor) 
 	}
 	seen := make(map[string]struct{})
 	for !page.full() {
-		var result struct {
-			Data       []codexItemEntry `json:"data"`
-			NextCursor string           `json:"nextCursor"`
-		}
-		// 逐项读取，既不会跳过原生页的余项，也不会一次传回多个大工具输出。
-		if err := rpc.call("thread/items/list", struct {
-			ThreadID      string `json:"threadId"`
-			Cursor        string `json:"cursor,omitempty"`
-			SortDirection string `json:"sortDirection"`
-			Limit         int    `json:"limit"`
-		}{cursor.Thread, cursor.Native, "desc", 1}, &result, nil); err != nil {
+		result, err := listCodexHistoryItem[codexItemEntry](rpc, cursor.Thread, cursor.Native, seen)
+		if err != nil {
 			return false, err
-		}
-		if result.Data == nil || len(result.Data) > 1 {
-			return false, errors.New("Codex 返回了无效历史页")
-		}
-		if result.NextCursor != "" {
-			if _, repeat := seen[result.NextCursor]; repeat || result.NextCursor == cursor.Native {
-				return false, errors.New("Codex 返回重复历史游标")
-			}
-			seen[result.NextCursor] = struct{}{}
 		}
 		cursor.Native = result.NextCursor
 		if len(result.Data) != 0 {
@@ -216,4 +226,32 @@ func (page *codexHistoryPage) native(rpc *stdioRPC, cursor *codexHistoryCursor) 
 		}
 	}
 	return true, nil
+}
+
+type codexItemPage[T any] struct {
+	Data       []T    `json:"data"`
+	NextCursor string `json:"nextCursor"`
+}
+
+func listCodexHistoryItem[T any](rpc *stdioRPC, thread, cursor string, seen map[string]struct{}) (codexItemPage[T], error) {
+	var result codexItemPage[T]
+	// 逐项读取，既不会跳过原生页的余项，也不会一次传回多个大工具输出。
+	if err := rpc.call("thread/items/list", struct {
+		ThreadID      string `json:"threadId"`
+		Cursor        string `json:"cursor,omitempty"`
+		SortDirection string `json:"sortDirection"`
+		Limit         int    `json:"limit"`
+	}{thread, cursor, "desc", 1}, &result, nil); err != nil {
+		return result, err
+	}
+	if result.Data == nil || len(result.Data) > 1 {
+		return result, errors.New("Codex 返回了无效历史页")
+	}
+	if result.NextCursor != "" {
+		if _, repeat := seen[result.NextCursor]; repeat || result.NextCursor == cursor {
+			return result, errors.New("Codex 返回重复历史游标")
+		}
+		seen[result.NextCursor] = struct{}{}
+	}
+	return result, nil
 }

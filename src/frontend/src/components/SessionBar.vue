@@ -6,6 +6,7 @@ import ProjectRunners from "./ProjectRunners.vue";
 import SessionSearch from "./SessionSearch.vue";
 import SidebarToggle from "./SidebarToggle.vue";
 import SidebarBusy from "./SidebarBusy.vue";
+import SidebarTitle from "./SidebarTitle.vue";
 import { ICONS } from "../assets/icons.ts";
 import { groupSessions } from "../utils/sessionGroups.ts";
 import { sessionTitle } from "../utils/format.ts";
@@ -24,6 +25,7 @@ const emit = defineEmits<{
   "select-runner-session": [target: RunnerConversationTarget];
   "manage-runner-project": [task: RunnerProjectAction];
   "runner-project-created": [view: RunnerConversationView, task: RunnerProjectAction];
+  "runner-availability": [online: boolean | null];
   "load-more-images": [];
   "refresh-images": [];
   "open-settings": [];
@@ -290,9 +292,9 @@ defineExpose({ setSessions });
           @touchstart.passive="prefetchNow(s)"
         >
           <button class="session-main" type="button" :data-session-id="s.id" :aria-current="s.id === currentId ? 'true' : undefined"
-            :aria-label="s.favorite ? `${sessionTitle(s.title)}，已收藏` : undefined" @click="$emit('select', s.id)">
+            :title="sessionTitle(s.title)" :aria-label="s.favorite ? `${sessionTitle(s.title)}，已收藏` : undefined" @click="$emit('select', s.id)">
             <span v-if="s.favorite" class="favorite-indicator" aria-hidden="true">★</span>
-            <span class="title">{{ sessionTitle(s.title) }}</span>
+            <SidebarTitle :text="sessionTitle(s.title)" :moving="!props.collapsed && s.id === currentId" />
           </button>
           <!-- 前台会话操作借用同一枚环，不把等待误报成模型任务。 -->
           <SidebarBusy v-if="pendingActions.has(s.id) || busySet.has(s.id)" :label="pendingActions.get(s.id) ?? '正在运行任务'" />
@@ -311,7 +313,7 @@ defineExpose({ setSessions });
       <div v-for="job in imageRows" :key="job.id" class="session-item" :class="{ sel: job.id === activeImageId }">
         <button class="session-main" type="button" :data-image-id="job.id" :title="job.title"
           :aria-current="job.id === activeImageId ? 'true' : undefined" @click="emit('select-image', job.id)">
-          <span class="title">{{ job.title }}</span>
+          <SidebarTitle :text="job.title" :moving="!props.collapsed && job.id === activeImageId" />
         </button>
         <SidebarBusy v-if="job.status === 'running'" label="正在生成图片" />
         <span v-else-if="job.status === 'failed'" class="image-task-state">失败</span>
@@ -324,6 +326,7 @@ defineExpose({ setSessions });
     <ProjectRunners :active="mode === 'project'" :collapsed="props.collapsed"
       :revision="runnersRevision" :selected="activeRunnerSession" :picking="pickingWorkspace"
       @select="emit('select-runner-session', $event)" @manage="emit('manage-runner-project', $event)"
+      @availability="emit('runner-availability', $event)"
       @close-picker="closeWorkspacePicker" @created="(view, task) => { pickingWorkspace = false; emit('runner-project-created', view, task); }" />
     <div class="sidebar-footer">
       <button type="button" class="account-button" :title="`账户；在线客户端 ${onlineClients ?? '未知'}`"

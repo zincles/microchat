@@ -217,9 +217,8 @@ code, pre, kbd, samp { font-family: var(--app-font-mono, ui-monospace, SFMono-Re
 /* 已结束的队列那格显示结局（成功 / 取消 / 失败）—— 与原子任务的时长同一列。 */
 .task-queue.done { opacity: 0.7; }
 /* 工作区切换共用一个胶囊表面，保留 Vuetify 的键盘交互与选中指示器。 */
-:is(.workspace-tabs, .workspace-summary) { flex: none; margin-inline-start: auto; border-radius: var(--md-shape-full);
-  background: var(--md-surface-container); box-shadow: var(--md-elev-1); }
-.workspace-tabs { overflow: hidden; }
+.workspace-tabs { flex: none; margin-inline-start: auto; border-radius: var(--md-shape-full);
+  background: var(--md-surface-container); box-shadow: var(--md-elev-1); overflow: hidden; }
 #app .workspace-controls .workspace-tabs .v-tab {
   min-width: calc(var(--md-touch-target) + 1.5 * var(--chat-space));
   padding-inline: var(--chat-space);
@@ -510,6 +509,8 @@ code, pre, kbd, samp { font-family: var(--app-font-mono, ui-monospace, SFMono-Re
 .compact-actions-buttons .v-btn { flex: none; }
 /* 压缩页顶上那行：左边是总量，右边是「折叠全部」（2026-10-29）。 */
 .ctree-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0.5em; margin: 1em 0 0.6em; }
+.ctree-overview { flex: 1 1 16em; min-width: 0; }
+.ctree-overview h3 { margin: 0; font-size: var(--md-type-title-small); }
 .ctree-total { color: var(--md-on-surface); font-size: var(--md-type-label-medium); }
 /* 压缩那发的载荷（「看载荷」按钮拉回来的那一发）—— 复用 .pv-* 那套渲染，只补它自己的头。
    放"载荷 tab"里也行，但那是**这一轮要发的**；压缩是另一发，混在一起会让人认错。 */
@@ -517,22 +518,29 @@ code, pre, kbd, samp { font-family: var(--app-font-mono, ui-monospace, SFMono-Re
 .cp-head { display: flex; align-items: center; gap: 0.4em; margin: 0 0 0.4em; }
 .cp-title { flex: 1; color: var(--tg-text); font-size: 0.9em; }
 .ctree-legend { color: var(--md-on-surface-variant); font-size: var(--md-type-label-small); margin-top: 0.7em; }
-.ctree-row { position: relative; display: flex; align-items: center; gap: 0.35em; min-height: 2.4em; padding: 0.25em 0.35em; border-radius: var(--md-shape-sm); overflow: hidden; transition: background-color var(--md-dur-150) var(--md-ease-standard); }
+.ctree-row { position: relative; display: flex; align-items: center; gap: 0.35em; min-height: 2.4em; padding: 0.25em 0.35em 0.25em var(--ctree-indent); border-radius: var(--md-shape-sm); overflow: hidden; transition: background-color var(--md-dur-150) var(--md-ease-standard); }
 .ctree-row:hover { background: color-mix(in srgb, var(--md-on-surface) 6%, transparent); }
-.ctree-bar { position: absolute; left: 0; top: 0; bottom: 0; background: color-mix(in srgb, var(--md-on-surface) 8%, transparent); border-radius: var(--md-shape-sm); pointer-events: none; }
+.ctree-bar { position: absolute; inset-inline-start: var(--ctree-indent); top: 0; bottom: 0; background: color-mix(in srgb, var(--md-on-surface) 8%, transparent); border-radius: var(--md-shape-sm); pointer-events: none; }
 .ctree-row.sum .ctree-bar { background: color-mix(in srgb, var(--md-primary) 18%, transparent); }
 .ctree-row.used .ctree-label { color: var(--md-primary); }
-.ctree-tw { flex: none; width: 1.8em !important; min-width: 1.8em !important; height: 1.8em !important; min-height: 1.8em !important; color: var(--md-on-surface-variant); padding: 0; font-size: 0.9em; }
+.ctree-tw { flex: none; inline-size: 1.25em; color: var(--md-on-surface-variant); text-align: center; }
 /* 标签 = 名字（`#3 你` / `#3–12 摘要×2`）+ 一行原文预览（2026-10-29 用户定：
  * 「条目不是简单的 #3 你，而是 #3 你 XXXXX…（原文前 n 个字符）」，为了能一眼定位）。
  * **名字永不截断**（编号就是锚），被截的只能是预览那半 —— 所以拆成两个 flex 子项，
  * 而不是让外层一个 ellipsis 把名字也吃掉。`position: relative` 留着：容量条是绝对定位的底层。 */
 .ctree-label { position: relative; flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 0.35em; color: var(--md-on-surface); }
+button.ctree-label { font: inherit; text-align: start; min-height: 2.4em; padding: 0; background: transparent; border: 0; }
+button.ctree-label:focus-visible { outline-offset: -2px; }
 .ctree-name { flex: none; white-space: nowrap; }
 /* 预览：提示色 + 小一档（它是线索，不是正文），超宽就省略号。
  * 前面一个小圆点是分隔符 —— 不靠它的话 "你 你推开门…" 会读成两个"你"连在一起。 */
 .ctree-preview { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--md-on-surface-variant); }
 .ctree-preview::before { content: "·"; margin-right: 0.3em; opacity: 0.55; }
+@media (max-width: 700px) {
+  .ctree-label { flex-wrap: wrap; align-content: center; }
+  .ctree-name { flex-shrink: 1; white-space: normal; overflow-wrap: anywhere; }
+  .ctree-preview { flex-basis: 100%; padding-inline-start: 1.6em; }
+}
 .ctree-tag { flex: none; font-style: normal; font-size: var(--md-type-label-small); color: var(--md-primary); border: 1px solid currentColor; border-radius: var(--md-shape-full); padding: 0 0.35em; }
 .ctree-tag.dirty { color: var(--md-error); }
 .ctree-size { position: relative; flex: none; color: var(--md-on-surface-variant); font-size: var(--md-type-label-small); font-variant-numeric: tabular-nums; }
@@ -710,9 +718,7 @@ code, pre, kbd, samp { font-family: var(--app-font-mono, ui-monospace, SFMono-Re
 .session-item { display: flex; gap: 0.22em; align-items: center; padding: 0.32em 0.4em; border-radius: var(--r-btn); cursor: pointer; white-space: nowrap; overflow: hidden; color: var(--tg-text); font-size: 0.92em; line-height: 1.2; }
 .session-item:hover { background: var(--mix-6); }
 .session-item.sel { background: var(--mix-10); color: var(--tg-text); }
-/* 标题 + 第二行（条数/最近活动）。第二行是为了**定位**：十条同标题的会话只看名字分不出来。 */
 .session-main { flex: 1; min-width: 0; display: flex; align-items: center; }
-.session-main .title { overflow: hidden; text-overflow: ellipsis; line-height: 1.2; }
 /* 行内环（2026-11-05 用户定）：这条会话此刻有任务在跑。
  * 用边框旋转而不是 SVG —— 尺寸只由字号决定（外框定宽高，不会因为 line-height 变形成椭圆），
  * 深浅主题也不用第二套颜色。与「选项」键并存：环是状态、键是入口，别拿一个替掉另一个。
@@ -1425,7 +1431,7 @@ button:active { background: color-mix(in srgb, var(--md-on-secondary-container) 
  * 幽灵族正是要把它摘掉。 */
 .icon-btn, .link-btn, button:has(> svg) { display: inline-flex; align-items: center; justify-content: center; }
 .icon-btn > svg, button > svg { display: block; }
-.icon-btn, .link-btn, .ctree-tw, .ctree-undo,
+.icon-btn, .link-btn, .ctree-undo,
 .collapse-all, .session-item .item-btn,
 .model-item {
   background: none;
@@ -1553,7 +1559,6 @@ button.danger:hover { background: color-mix(in srgb, var(--md-error) 8%, transpa
 #sessions-bar .session-main::before { content: ""; position: absolute; inset: 0; }
 #sessions-bar .session-main:focus-visible { outline: none; }
 #sessions-bar .favorite-indicator { flex: none; margin-inline-end: 0.28em; color: var(--md-favorite); line-height: 1; }
-#sessions-bar .session-main .title { overflow: hidden; text-overflow: ellipsis; line-height: 1.35; }
 /* 保留盒子以固定标题宽度，并让键盘仍能聚焦藏起的菜单键。 */
 #sessions-bar .session-item .item-btn {
   position: relative; z-index: 1; flex: none; width: var(--chat-action); height: var(--chat-action); padding: var(--chat-action-inset);
@@ -2610,7 +2615,7 @@ body.theme-changing *::after {
   padding: 0;
 }
 .v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) .context-tabs:has(.v-tab:nth-child(4)) { --tab-count: 4; }
-.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) .compact-subtabs { --tab-count: 3; }
+.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) :is(.compact-subtabs, .runner-tabs) { --tab-count: 3; }
 .v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) :is(.workspace-tabs, .context-tabs, .compact-subtabs) .v-slide-group__content {
   display: grid;
   grid-template-columns: repeat(var(--tab-count), minmax(0, 1fr));

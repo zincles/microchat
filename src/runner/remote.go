@@ -40,20 +40,24 @@ type remoteRequest struct {
 	Title       string `json:"title,omitempty"`
 	Before      string `json:"before,omitempty"`
 	Directory   string `json:"directory,omitempty"`
+	FilePath    string `json:"file_path,omitempty"`
 }
 
 type remoteView struct {
-	Messages       []remoteMessage  `json:"messages"`
-	Models         []remoteModel    `json:"models"`
-	Model          string           `json:"model,omitempty"`
-	Thinking       string           `json:"thinking,omitempty"`
-	ThinkingLevels []remoteOption   `json:"thinking_levels,omitempty"`
-	SessionID      string           `json:"session_id,omitempty"`
-	Title          string           `json:"title,omitempty"`
-	Before         string           `json:"before,omitempty"`
-	Directory      *remoteDirectory `json:"directory,omitempty"`
-	SyncPending    bool             `json:"sync_pending,omitempty"`
-	ReadOnly       bool             `json:"read_only,omitempty"`
+	Messages       []remoteMessage       `json:"messages,omitzero"`
+	Models         []remoteModel         `json:"models,omitzero"`
+	Model          string                `json:"model,omitempty"`
+	Thinking       string                `json:"thinking,omitempty"`
+	ThinkingLevels []remoteOption        `json:"thinking_levels,omitempty"`
+	SessionID      string                `json:"session_id,omitempty"`
+	Title          string                `json:"title,omitempty"`
+	Before         string                `json:"before,omitempty"`
+	Directory      *remoteDirectory      `json:"directory,omitempty"`
+	Info           *remoteSessionInfo     `json:"info,omitempty"`
+	Files          *remoteWorkspaceFiles `json:"files,omitempty"`
+	File           *remoteWorkspaceFile   `json:"file,omitempty"`
+	SyncPending    bool                  `json:"sync_pending,omitempty"`
+	ReadOnly       bool                  `json:"read_only,omitempty"`
 }
 
 type remoteMessage struct {
@@ -87,23 +91,36 @@ type localCatalog struct {
 }
 
 func (c *localCatalog) locate(req remoteRequest) (string, error) {
+	dir, _, err := c.locateSession(req)
+	return dir, err
+}
+
+func (c *localCatalog) locateSession(req remoteRequest) (string, catalogSession, error) {
 	if c != nil {
 		for _, agent := range c.agents {
 			if agent.ID != req.AgentID || agent.Status != "ready" {
 				continue
 			}
 			for _, workspace := range agent.Workspaces {
-				if workspace.ID != req.WorkspaceID || (req.Action != "create" && !slices.ContainsFunc(workspace.Sessions, func(s catalogSession) bool { return s.ID == req.SessionID })) {
+				if workspace.ID != req.WorkspaceID {
 					continue
 				}
-				if dir, err := resolveProject(workspace.dir); err == nil && dir == workspace.dir {
-					return dir, nil
+				var session catalogSession
+				if req.Action != "create" {
+					index := slices.IndexFunc(workspace.Sessions, func(s catalogSession) bool { return s.ID == req.SessionID })
+					if index < 0 {
+						continue
+					}
+					session = workspace.Sessions[index]
 				}
-				return "", errors.New("本机工作区目录已移动或不可用")
+				if dir, err := resolveProject(workspace.dir); err == nil && dir == workspace.dir {
+					return dir, session, nil
+				}
+				return "", catalogSession{}, errors.New("本机工作区目录已移动或不可用")
 			}
 		}
 	}
-	return "", errors.New("会话不在本机当前分享的工作区目录中")
+	return "", catalogSession{}, errors.New("会话不在本机当前分享的工作区目录中")
 }
 
 func runRemote(ctx context.Context, client *http.Client, header http.Header, endpoint *url.URL, catalog *atomic.Pointer[localCatalog], workspaces *runnerWorkspaces, refresh chan<- catalogRefresh) {
@@ -179,6 +196,8 @@ func handleRemote(ctx context.Context, client *http.Client, header http.Header, 
 		response.Result = struct {
 			SyncPending bool `json:"sync_pending,omitempty"`
 		}{view.SyncPending}
+	} else if req.Action == "session_info" || req.Action == "workspace_files" || req.Action == "workspace_file" {
+		response.Result = &view
 	} else {
 		if view.Messages == nil {
 			view.Messages = []remoteMessage{}
@@ -239,7 +258,12 @@ func publishCatalogNow(ctx context.Context, refresh chan<- catalogRefresh, w *ru
 }
 
 func executeRemoteJob(ctx context.Context, catalog *localCatalog, workspaces *runnerWorkspaces, req remoteRequest, ask askRemote, publish func(string)) (remoteView, error) {
+	if req.FilePath != "" && req.Action != "workspace_files" && req.Action != "workspace_file" {
+		return remoteView{}, errors.New("Runner 操作不接受文件路径")
+	}
 	switch req.Action {
+	case "session_info", "workspace_files", "workspace_file":
+		return executeWorkspaceRead(ctx, catalog, req)
 	case "refresh_catalog", "delete":
 		if req.Prompt != "" || req.Model != "" || req.Thinking != "" || req.Title != "" || req.Before != "" || req.Directory != "" {
 			return remoteView{}, errors.New("Runner 操作携带了多余的参数")
@@ -271,6 +295,10 @@ func runNativeConversation(ctx context.Context, catalog *localCatalog, req remot
 	if err != nil {
 		return remoteView{}, err
 	}
+	return runNativeConversationInWorkspace(ctx, dir, req, ask, publish)
+}
+
+func runNativeConversationInWorkspace(ctx context.Context, dir string, req remoteRequest, ask askRemote, publish func(string)) (remoteView, error) {
 	var run func(context.Context, string, string, remoteRequest, askRemote, func(string)) (remoteView, error)
 	switch req.AgentID {
 	case "omp":

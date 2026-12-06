@@ -1,18 +1,21 @@
 <script setup lang="ts">
 import { computed, shallowRef, watch } from "vue";
-import { VBtn, VList, VListItem, VMenu } from "vuetify/components";
+import { VBtn, VListItem, VTab, VTabs, VTabsWindow, VTabsWindowItem } from "vuetify/components";
 import type { RunnerConversationTarget, RunnerConversationView, RunnerProjectAction, StreamEffect } from "../api/types.ts";
-import { ICONS } from "../assets/icons.ts";
 import { useRunnerConversation } from "../composables/useRunnerConversation.ts";
 import { wantsSend } from "../utils/prefs.ts";
 import Composer from "./Composer.vue";
 import RunnerTranscript from "./RunnerTranscript.vue";
+import RunnerSessionDetails from "./RunnerSessionDetails.vue";
+import RunnerFiles from "./RunnerFiles.vue";
 import ToolbarMenu from "./ToolbarMenu.vue";
 
-const { target, initial, streamEffect } = defineProps<{
+const { target, initial, streamEffect, active, runnerOnline } = defineProps<{
   target: RunnerConversationTarget | null;
   initial?: RunnerConversationView;
   streamEffect?: StreamEffect;
+  active: boolean;
+  runnerOnline: boolean | null;
 }>();
 defineSlots<{ "sidebar-toggle"?: () => unknown }>();
 const emit = defineEmits<{ manage: [task: RunnerProjectAction] }>();
@@ -20,6 +23,8 @@ const emit = defineEmits<{ manage: [task: RunnerProjectAction] }>();
 const { view, history, deviceJob, sessionJob, approval, approvalError,
   loading, answering, error, canOperate, address, submit, load, answer, send } = useRunnerConversation(target, initial);
 const draft = shallowRef("");
+const projectTab = shallowRef<"chat" | "info" | "files">("chat");
+const connectCommand = `./script/run_runner.sh '${window.location.origin}'`;
 const title = computed(() => view.value?.title?.trim() || target?.title || "项目会话");
 const model = computed(() => view.value?.model ?? null);
 const thinking = computed(() => view.value?.thinking ?? null);
@@ -38,7 +43,6 @@ const pendingReply = computed(() => {
 const loadingHistory = computed(() => !!loading.value && !view.value && !pendingReply.value);
 const canReload = computed(() => !loading.value && !deviceJob.value?.promise && (!deviceJob.value || !!sessionJob.value));
 const reloadLabel = computed(() => sessionJob.value ? "继续等待结果" : view.value ? "刷新历史" : "读取会话");
-const locationLabel = computed(() => target ? `${target.workspaceName} · ${target.agentName} · ${target.runnerName}` : "");
 const status = computed(() => {
   if (loading.value?.action === "history") return "正在读取更早的消息…";
   if (loading.value?.action === "rename") return "正在保存会话名称…";
@@ -108,26 +112,32 @@ function openRename(): void {
             :aria-selected="item.id === model" :title="item.name" @click="changeModel(item.id)" />
         </ToolbarMenu>
       </span>
-      <div class="workspace-summary runner-summary">
-        <div class="runner-heading">
-          <h1 class="runner-title" :title="title">{{ title }}</h1>
-          <p v-if="target" class="runner-meta" :title="locationLabel">{{ locationLabel }}</p>
-        </div>
-        <VMenu v-if="target" location="bottom end" :offset="6">
-          <template #activator="{ props }">
-            <button v-bind="props" type="button" class="icon-btn runner-menu" aria-label="项目会话选项"
-              title="项目会话选项" v-html="ICONS.more" />
-          </template>
-          <VList density="compact" bg-color="surface-container" role="menu" aria-label="项目会话选项">
-            <VListItem role="menuitem" :title="reloadLabel" :disabled="!canReload" @click="load" />
-            <VListItem role="menuitem" title="重命名" :disabled="!canWrite" @click="openRename" />
-          </VList>
-        </VMenu>
-      </div>
+      <VTabs v-model="projectTab" class="workspace-tabs runner-tabs" height="var(--chat-nav-size)" color="primary" aria-label="项目工作区">
+        <VTab id="runner-chat-tab" value="chat" aria-controls="runner-chat-panel">聊天</VTab>
+        <VTab id="runner-info-tab" value="info" :disabled="!target" aria-controls="runner-info-panel">信息</VTab>
+        <VTab id="runner-files-tab" value="files" :disabled="!target" aria-controls="runner-files-panel">文件</VTab>
+      </VTabs>
     </header>
+    <VTabsWindow v-model="projectTab" class="workspace-window">
+      <VTabsWindowItem id="runner-chat-panel" value="chat" aria-labelledby="runner-chat-tab" eager>
+        <div class="workspace-pane">
     <RunnerTranscript :messages="history.messages" :agent-name="target?.agentName" :loaded="!!view"
       :before="history.before" :disabled="!canOperate" :loading="loading?.action === 'history'" :initial-loading="loadingHistory"
-      :pending="pendingReply" :stream-effect="streamEffect" @older="loadOlder" />
+      :pending="pendingReply" :stream-effect="streamEffect" @older="loadOlder">
+      <template #empty>
+        <section v-if="runnerOnline === false" class="draft-welcome runner-connect">
+          <h2>连接一台工作机</h2>
+          <p>在装有 Go 和 OMP 或 Codex 的工作机上，进入 MicroChat 仓库目录并运行：</p>
+          <pre><code>{{ connectCommand }}</code></pre>
+          <p>保持 Runner 运行，工作机就会出现在左栏。</p>
+          <a href="https://github.com/zincles/microchat/blob/main/docs/runner.md" target="_blank" rel="noreferrer">查看 Runner 安装说明</a>
+        </section>
+        <div v-else class="draft-welcome">
+          <h2>打开一个项目会话</h2>
+          <p class="dw-sub">在左栏选择工作区里的会话，或新建会话。</p>
+        </div>
+      </template>
+    </RunnerTranscript>
     <footer v-if="target" class="runner-dock">
       <p v-if="error" class="runner-error" role="alert">{{ error }}</p>
       <div v-if="approval" :key="approval.id" class="runner-approval" role="group" aria-labelledby="runner-approval-title">
@@ -153,21 +163,31 @@ function openRename(): void {
         </template>
       </Composer>
     </footer>
+        </div>
+      </VTabsWindowItem>
+      <VTabsWindowItem id="runner-info-panel" value="info" aria-labelledby="runner-info-tab">
+        <RunnerSessionDetails v-if="target" :target="target" :active="active && projectTab === 'info'"
+          :title="title" :model="view ? modelLabel : undefined" :thinking="view ? thinkingLabel : undefined" :read-only="view?.read_only">
+          <template #actions>
+            <VBtn type="button" variant="text" :disabled="!canReload" @click="load">{{ reloadLabel }}</VBtn>
+            <VBtn type="button" variant="text" :disabled="!canWrite" @click="openRename">重命名</VBtn>
+          </template>
+        </RunnerSessionDetails>
+      </VTabsWindowItem>
+      <VTabsWindowItem id="runner-files-panel" value="files" aria-labelledby="runner-files-tab">
+        <RunnerFiles v-if="target" :target="target" :active="active && projectTab === 'files'" />
+      </VTabsWindowItem>
+    </VTabsWindow>
   </section>
 </template>
 
 <style scoped>
 .runner-header { flex: none; }
-.runner-summary { display: flex; align-items: center; height: var(--chat-nav-size); max-width: 55%; min-width: 0; }
-.runner-heading { min-width: 0; padding-inline: var(--chat-space); }
-.runner-title, .runner-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.2; }
-.runner-title { font-size: var(--md-type-title-small); font-weight: 500; }
+.runner-connect { justify-content: center; align-items: flex-start; gap: calc(1.5 * var(--chat-space)); max-width: 34em; margin-inline: auto; text-align: start; }
+.runner-connect pre { max-width: 100%; margin: 0; padding: var(--chat-space); overflow: auto; border-radius: var(--md-shape-sm); background: var(--md-surface-container); }
+.runner-connect a { color: var(--md-primary); }
 .runner-role { font-size: var(--md-type-title-small); }
-.runner-meta { font-size: var(--md-type-label-small); color: var(--md-on-surface-variant); }
 .runner-note { font-size: var(--md-type-body-medium); color: var(--md-on-surface-variant); }
-.runner-menu { flex: none; width: var(--chat-nav-size); height: var(--chat-nav-size); padding: calc(var(--chat-nav-size) / 5); border-radius: var(--md-shape-full); }
-.runner-menu :deep(svg) { width: 100%; height: 100%; }
-.runner-menu:focus-visible { outline: 2px solid var(--md-primary); outline-offset: -2px; }
 .runner-dock { flex: none; display: grid; gap: calc(var(--chat-space) / 2); width: var(--chat-column); margin-inline: auto;
   padding-block-end: calc(var(--chat-space) / 2 + env(safe-area-inset-bottom, 0px)); }
 .runner-dock > :is(.runner-note, .runner-error) { padding-inline: var(--chat-inset); overflow-wrap: anywhere; }

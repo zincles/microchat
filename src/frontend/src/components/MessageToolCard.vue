@@ -2,6 +2,7 @@
 // 一条工具调用（服务端或本地）的卡片。正文时间线（按 text_offset）与旧版
 // “全部工具卡在正文上方”共用这一个组件，避免两套 summary/来源列表慢慢漂移。
 import { computed, shallowRef } from "vue";
+import { ICONS } from "../assets/icons.ts";
 import { nativeToolLabel, sourceLabel } from "../utils/format.ts";
 import { issueLabel } from "../utils/answerTranscript.ts";
 import type { MessageTool } from "../api/types.ts";
@@ -26,6 +27,7 @@ function onToggle(event: Event): void {
   <Transition :appear="live" enter-active-class="stream-block-in">
     <details class="tool-card" :class="{ 'tool-card-inline': inline }" @toggle="onToggle">
       <summary>
+        <span class="chat-step-icon" :class="{ 'tool-active': pending }" aria-hidden="true" v-html="ICONS.wrench"></span>
         <span class="tool-card-name">{{ name }}</span>
         <span v-if="tool.source" class="tool-card-source">{{ tool.source === "client" ? "本地" : "服务端" }}</span>
         <span v-if="issue" class="tool-issue">{{ issue }}</span>

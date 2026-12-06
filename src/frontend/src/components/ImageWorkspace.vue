@@ -78,6 +78,7 @@ const draft = reactive({ provider: "", prompt: "", model: "", family: "gpt-image
 const providers = shallowRef<ProviderView[]>([]);
 const providerError = shallowRef("");
 const loadingProviders = shallowRef(false);
+const resultDialog = shallowRef(false);
 const modelDialog = shallowRef(false);
 const manualModel = reactive({ provider: "", model: "", family: "gpt-image" as ImageFamily });
 const selectedId = shallowRef<string>();
@@ -164,6 +165,11 @@ const selected = computed(() => tab.value === "gallery"
 const previewUrl = computed(() => selected.value ? sharedApi().imageFileUrl(selected.value.id) : undefined);
 const downloadUrl = computed(() => selected.value ? sharedApi().imageFileUrl(selected.value.id, true) : undefined);
 const gallery = computed(() => history.value.map((job) => ({ job, url: sharedApi().imageFileUrl(job.id) })));
+const resultModel = computed(() => {
+  const job = selected.value;
+  const channel = providers.value.find((provider) => provider.id === job?.provider);
+  return modelLabel(channel?.models?.find((row) => row.upstream_id === job?.model)) || job?.model;
+});
 const resultProvider = computed(() => providerOptions.value.find((provider) => provider.value === selected.value?.provider)?.title ?? selected.value?.provider);
 const resultOptions = computed(() => {
   const job = selected.value;
@@ -447,7 +453,10 @@ onUnmounted(() => {
               <p v-else class="image-muted" role="status">生成已取消</p>
               <VBtn type="button" size="small" variant="text" class="image-panel-action" @click="reuse(workJob)">复用本次设置</VBtn>
             </section>
-            <p v-else-if="!selected && !reading && !variantsLoading && !historyError" class="image-empty">暂无生成结果</p>
+            <div v-else-if="!selected && !reading && !variantsLoading && !historyError" class="image-work-empty">
+              <h2 class="image-section-title">{{ workGroup ? '还没有生成结果' : '开始绘制' }}</h2>
+              <p class="image-muted">在下方输入提示词，再选择尺寸与质量。</p>
+            </div>
           </template>
         </div>
 
@@ -457,6 +466,9 @@ onUnmounted(() => {
               <span aria-hidden="true" v-html="ICONS.arrowLeft" />
             </VBtn>
             <div class="image-preview-actions">
+              <VBtn v-if="tab === 'work'" id="image-result-details" type="button" icon variant="text" title="提示词与生成设置" aria-label="提示词与生成设置">
+                <span aria-hidden="true" v-html="ICONS.info" />
+              </VBtn>
               <VBtn v-if="tab === 'work'" type="button" icon variant="text" title="重新生成" aria-label="重新生成" :disabled="!canRegenerate" @click="regenerate(selected)">
                 <span aria-hidden="true" v-html="ICONS.refresh" />
               </VBtn>
@@ -481,15 +493,25 @@ onUnmounted(() => {
             <img v-else :key="previewUrl" class="image-result" :src="previewUrl" :alt="`生成图片：${selected.prompt}`" @error="previewError = true" />
           </div>
           <p class="image-prompt" :title="selected.prompt">{{ selected.prompt }}</p>
-          <p class="image-muted" :title="`${selected.model} · ${resultProvider} · ${resultOptions}`">
-            {{ selected.model }} · {{ resultProvider }}
-            · {{ resultOptions }}
+          <p class="image-muted" :title="`${resultModel} · ${resultProvider} · ${resultOptions}`">
+            {{ resultModel }} · {{ resultProvider }} · {{ resultOptions }}
             <template v-if="selected.duration_ms !== undefined"> · {{ (selected.duration_ms / 1000).toFixed(1) }} 秒</template>
           </p>
+          <VDialog v-if="tab === 'work'" v-model="resultDialog" activator="#image-result-details" width="600" aria-labelledby="image-result-title">
+            <VSheet class="image-panel image-result-dialog">
+              <header>
+                <h2 id="image-result-title" class="image-section-title">提示词与生成设置</h2>
+                <VBtn type="button" variant="text" @click="resultDialog = false">关闭</VBtn>
+              </header>
+              <p class="image-muted">{{ resultModel }} · {{ resultProvider }} · {{ resultOptions }}</p>
+              <p class="image-prompt">{{ selected.prompt }}</p>
+              <VBtn class="image-panel-action" type="button" variant="tonal" @click="resultDialog = false; reuse(selected)">复用设置到输入框</VBtn>
+            </VSheet>
+          </VDialog>
         </section>
 
         <aside v-if="tab === 'work' && (variants.length || variantsError)" class="image-variants" aria-labelledby="image-variants-title">
-          <h2 id="image-variants-title" class="image-section-title">备选图</h2>
+          <h2 id="image-variants-title" class="image-section-title">备选图 <span class="image-muted">{{ variants.length }} 张已加载</span></h2>
           <div class="image-variant-list">
             <div v-for="job in variants" :key="job.id" class="image-variant-item">
               <button :id="`image-variant-${job.id}`" type="button" class="image-variant"
@@ -515,6 +537,10 @@ onUnmounted(() => {
         </aside>
 
         <section v-if="tab === 'gallery'" ref="gallery-panel" class="image-history" aria-label="生成记录" tabindex="-1">
+          <header class="image-gallery-heading">
+            <h2 class="image-section-title">生成记录</h2>
+            <p v-if="gallery.length" class="image-muted">已加载 {{ gallery.length }} 张 · 选择图片查看提示词</p>
+          </header>
           <ul v-if="gallery.length" class="image-list">
             <li v-for="{ job, url } in gallery" :key="job.id">
               <button :id="`image-entry-${job.id}`" type="button" class="image-entry" :aria-pressed="selected?.id === job.id" @click="selectImage(job)">
@@ -594,7 +620,9 @@ onUnmounted(() => {
   z-index: 6;
   transform: translateY(0);
 }
-.image-model-dialog { max-height: calc(100dvh - 24px); overflow: auto; padding: 20px; }
+.image-model-dialog, .image-result-dialog { max-height: calc(100dvh - 24px); overflow: auto; padding: 20px; }
+.image-result-dialog > header { display: flex; justify-content: space-between; align-items: center; gap: var(--chat-space); }
+.image-result-dialog .image-prompt { padding-block: var(--chat-space); border-block: 1px solid var(--md-outline-variant); line-height: 1.65; }
 .image-model-dialog :deep(.v-input) { min-width: 0; }
 .image-model-done { justify-self: end; min-height: var(--md-touch-target); }
 .image-scroll { min-height: 0; overflow: clip; }
@@ -622,6 +650,8 @@ onUnmounted(() => {
 .image-top:empty { display: none; }
 .image-section-title, .image-muted, .image-prompt, .image-preview-error { margin: 0; }
 .image-section-title { font-size: var(--md-type-title-medium); font-weight: 600; }
+.image-work-empty { display: grid; justify-items: center; gap: calc(var(--chat-space) / 2); padding-block: clamp(12px, 5dvh, 40px); text-align: center; }
+.image-gallery-heading { display: grid; gap: calc(var(--chat-space) / 2); }
 .image-preview { display: grid; min-width: 0; gap: 8px; overflow-wrap: anywhere; }
 .image-preview-tools { display: flex; align-items: center; }
 .image-preview-actions { display: flex; margin-inline-start: auto; }
@@ -658,6 +688,9 @@ onUnmounted(() => {
   padding: var(--chat-space);
   background: var(--md-surface-container-low);
   border-radius: var(--md-shape-lg);
+}
+.image-variants .image-section-title {
+  display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0.25em 0.6em;
 }
 .image-variant-list { display: flex; gap: var(--chat-space); min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 3px; }
 .image-variant-item { position: relative; flex: 0 0 clamp(44px, calc(var(--vvh, 100dvh) / 6), 84px); min-width: 0; }

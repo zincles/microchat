@@ -187,7 +187,7 @@ const stateText = (state: AdvancedChunk["state"] | AdvancedJob["state"] | string
         <VBtn variant="tonal" size="small" :loading="pending === 'preview'" :disabled="configLocked || !props.sessionId" @click="loadPreview">{{ repair ? "检查待补区间" : "查看压缩方案" }}</VBtn>
         <VBtn color="primary" variant="flat" size="small" :loading="pending === 'start'" :disabled="configLocked || !preview?.total_requests" @click="start">开始压缩</VBtn>
         <VBtn v-if="job?.state === 'running'" color="error" variant="text" size="small" :loading="pending === 'cancel'" :disabled="!!pending" @click="cancel">取消任务</VBtn>
-        <span class="status">{{ error }}</span>
+        <span v-if="error" class="status text-error" role="alert">{{ error }}</span>
       </div>
     </div>
 
@@ -227,7 +227,7 @@ const stateText = (state: AdvancedChunk["state"] | AdvancedJob["state"] | string
         <span v-if="failedChunks" class="adv-error">失败 {{ failedChunks }} 段</span>
         <span v-if="job.error" class="adv-error">{{ job.error }}</span>
       </div>
-      <div class="adv-progress" :aria-label="`已完成 ${progressPct}%`"><i :style="{ width: progressPct + '%' }" /></div>
+      <div class="adv-progress" role="progressbar" aria-label="历史压缩进度" :aria-valuenow="progressPct"><i :style="{ width: progressPct + '%' }" /></div>
       <ol class="adv-chunks">
         <li v-for="chunk in job.chunks" :key="chunk.index" class="adv-chunk">
           <span class="adv-dot" :class="chunk.state" />

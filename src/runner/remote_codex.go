@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -81,6 +82,16 @@ func readOrSendCodex(rpc *stdioRPC, cwd string, req remoteRequest, ask askRemote
 	case "history":
 		messages, before, err := remoteCodexHistory(rpc, thread, req.Before)
 		return remoteView{Messages: messages, Before: before}, err
+	case "session_info":
+		turns, err := codexUserTurns(rpc, thread)
+		if err != nil {
+			return remoteView{}, err
+		}
+		info := &remoteSessionInfo{Turns: turns}
+		if thread.UpdatedAt > 0 {
+			info.UpdatedAt = formatWorkspaceTime(time.Unix(thread.UpdatedAt, 0))
+		}
+		return remoteView{Info: info}, nil
 	case "rename":
 		if err := setCodexThreadName(rpc, thread.ID, req.Title); err != nil {
 			return remoteView{}, err

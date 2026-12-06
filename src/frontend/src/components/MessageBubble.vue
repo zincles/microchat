@@ -37,7 +37,7 @@ const props = withDefaults(defineProps<BubblePresentation & {
   promptId?: string | null; // 最新 AI 回复对应的用户输入（仅尾条 assistant 有）
   isLast?: boolean;
   passive?: boolean; // 原生项目历史不解释世界状态，也不激活外部链接、资源和图表。
-  streaming?: boolean; // 生成中（还没落库的那条）：发送与等待阶段显示星芒。
+  streaming?: boolean;
   streamEffect?: StreamEffect;
   // phase：sending = 正在向后端发送请求；waiting = 202 已受理、等 Provider 首字节。
   phase?: "sending" | "waiting" | string | null;
@@ -108,7 +108,7 @@ const typingHint = computed(() => {
 const toolHint = computed(() => props.candidate ? "" : toolRunHint(props.tool));
 // 流式期间还没正文 ⇒ 标签说"思考中…"；落库后才是"思考过程（2.1s）"。
 const thinkLabel = computed(() =>
-  props.streaming && !props.content ? "思考中…" : formatThinkLabel(props.reasoningMs),
+  props.streaming && !props.content && !props.tool && !props.tools.length ? "思考中…" : formatThinkLabel(props.reasoningMs),
 );
 const canEdit = computed(() => !!props.messageId);
 const compactReroll = computed(() => props.compactActions && props.reroll?.active && props.isLast && !props.flow && props.role !== "user");
@@ -301,19 +301,19 @@ watch(() => props.streaming, (s) => nextTick(() => {
       </div>
       <Transition :appear="streaming" :enter-active-class="streaming ? 'stream-block-in' : undefined">
         <details v-if="answerView === 'full' && reasoning" class="think">
-          <summary>{{ thinkLabel }}</summary>
+          <summary><span class="chat-step-icon" aria-hidden="true" v-html="ICONS.brain"></span>{{ thinkLabel }}</summary>
           <div class="think-body" v-patch-rendered-html="{ html: reasoningHtml, fade: fadeText }"></div>
         </details>
       </Transition>
       <Transition appear enter-active-class="stream-block-in">
         <div v-if="!progressShown && streaming && toolHint && !tools.length" class="tool-status" aria-live="polite">
-          <span class="tool-dot" aria-hidden="true"></span>
-          <i>{{ toolHint }}</i>
+          <span class="chat-step-icon" :class="{ 'tool-active': tool && !['done', 'completed'].includes(tool.state) }" aria-hidden="true" v-html="ICONS.wrench"></span>
+          <span>{{ toolHint }}</span>
         </div>
       </Transition>
       <template v-if="showToolDetails">
         <div v-if="legacyTools.length" class="tool-cards" aria-label="未记录位置的工具调用">
-          <MessageToolCard v-for="(tool, i) in legacyTools" :key="tool.id || i" :tool="tool" />
+          <MessageToolCard v-for="(tool, i) in legacyTools" :key="tool.id || i" :tool="tool" :live="streaming" />
         </div>
         <details v-else-if="!tools.length && sources.length" class="tool-sources" aria-label="搜索结果">
           <summary class="tool-sources-title">来源 {{ sources.length }}</summary>
@@ -331,7 +331,6 @@ watch(() => props.streaming, (s) => nextTick(() => {
       <span v-if="streaming" class="d-sr-only" role="status">{{ typingHint }}</span>
       <Transition name="typing-row" appear>
         <div v-if="typingHint" class="typing" aria-hidden="true">
-          <span class="typing-orbit" v-html="ICONS.spark"></span>
           <span class="typing-label">
             <Transition name="typing-phase">
               <span :key="typingHint">{{ typingHint }}</span>

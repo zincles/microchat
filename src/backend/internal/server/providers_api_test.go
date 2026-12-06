@@ -165,22 +165,44 @@ func TestCreateProvider(t *testing.T) {
 
 // PATCH：api_key 的 None/"" 语义（None = 不动 ✓ "" = 删除 ✓）。
 func TestUpdateProviderKeySemantics(t *testing.T) {
-	server, _ := newProvidersServer(t, `{"providers":[{"id":"x","vendor":"openai","api_key":"old"}]}`)
-	call(server, "PATCH", "/api/v1/providers/x", `{"name":"新名"}`)
-	var views []ProviderView
-	_ = json.Unmarshal(call(server, "GET", "/api/v1/providers", "").Body.Bytes(), &views)
-	if views[0].HasKey == false {
-		t.Fatal("没给 api_key 就不该动密钥")
+	t.Setenv("OPENAI_API_KEY", "environment-only-test-key")
+	server, _ := newProvidersServer(t, `{"providers":[{"id":"x","vendor":"openai","api_key":"saved-test-key"}]}`)
+	const path = "/api/v1/providers/x"
+	assertKey := func(want string) {
+		t.Helper()
+		response := call(server, "GET", path+"/api-key", "")
+		var key struct {
+			APIKey *string `json:"api_key"`
+		}
+		if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &key) != nil || key.APIKey == nil || *key.APIKey != want {
+			t.Fatalf("读取已保存密钥失败：状态码 %d", response.Code)
+		}
+		if cache := response.Header().Get("Cache-Control"); !strings.Contains(cache, "no-store") {
+			t.Fatalf("明文密钥响应可缓存：%q", cache)
+		}
 	}
-	call(server, "PATCH", "/api/v1/providers/x", `{"api_key":""}`)
-	_ = json.Unmarshal(call(server, "GET", "/api/v1/providers", "").Body.Bytes(), &views)
-	if views[0].HasKey {
-		t.Fatal("空串 = 删除密钥")
+	patch := func(body string) {
+		t.Helper()
+		if response := call(server, "PATCH", path, body); response.Code != http.StatusOK {
+			t.Fatalf("更新渠道失败：状态码 %d", response.Code)
+		}
 	}
-	call(server, "PATCH", "/api/v1/providers/x", `{"api_key":"new"}`)
-	_ = json.Unmarshal(call(server, "GET", "/api/v1/providers", "").Body.Bytes(), &views)
-	if !views[0].HasKey {
-		t.Fatal("给了就设置")
+	assertKey("saved-test-key")
+	patch(`{"name":"新名"}`)
+	assertKey("saved-test-key")
+	patch(`{"api_key":""}`)
+	assertKey("")
+	patch(`{"api_key":"new-test-key"}`)
+	assertKey("new-test-key")
+	if response := call(server, "GET", "/api/v1/providers/missing/api-key", ""); response.Code != http.StatusNotFound {
+		t.Fatalf("不存在的渠道状态码 = %d，期望 404", response.Code)
+	}
+	request := httptest.NewRequest(http.MethodGet, path+"/api-key", nil)
+	request.Header.Set("Origin", "https://other.example")
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusForbidden || strings.Contains(response.Body.String(), "new-test-key") {
+		t.Fatalf("跨站读取渠道密钥未被拒绝：状态码 %d", response.Code)
 	}
 }
 

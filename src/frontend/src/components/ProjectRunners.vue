@@ -7,6 +7,7 @@ import ModalShell from "./ModalShell.vue";
 import RequestLoading from "./RequestLoading.vue";
 import RunnerProjectDialog from "./RunnerProjectDialog.vue";
 import RunnerTreeMenu from "./RunnerTreeMenu.vue";
+import SidebarTitle from "./SidebarTitle.vue";
 import { sharedApi } from "../utils/prefs.ts";
 import type { RunnerConversationTarget, RunnerConversationView, RunnerDevice, RunnerProjectAction } from "../api/types.ts";
 
@@ -14,6 +15,7 @@ const props = defineProps<{ active: boolean; collapsed: boolean; revision: numbe
 const emit = defineEmits<{
   select: [target: RunnerConversationTarget]; manage: [task: RunnerProjectAction];
   closePicker: []; created: [view: RunnerConversationView, task: RunnerProjectAction];
+  availability: [online: boolean | null];
 }>();
 const devices = shallowRef<RunnerDevice[] | null>(null);
 const failed = shallowRef(false);
@@ -133,6 +135,7 @@ watch([() => props.active, () => props.revision, retry], async ([active], previo
     clearTimeout(deadline);
   }
 }, { immediate: true });
+watch([devices, failed], ([snapshot, error]) => emit("availability", !error && snapshot ? snapshot.length > 0 : null));
 </script>
 
 <template>
@@ -147,7 +150,7 @@ watch([() => props.active, () => props.revision, retry], async ([active], previo
     <div v-for="device in devices ?? []" :key="device.id" class="runner-node">
       <div class="runner-row" :class="{ highlighted: expanded.has(nodeKey(device.id)) }">
         <button type="button" class="runner-row-title" :title="device.name" :aria-expanded="expanded.has(nodeKey(device.id))" @click="toggle(device.id)">
-          <span class="runner-chevron" aria-hidden="true" v-html="ICONS.chevronRight" /><span class="runner-label">{{ device.name }}</span>
+          <span class="runner-chevron" aria-hidden="true" v-html="ICONS.chevronRight" /><SidebarTitle :text="device.name" />
         </button>
         <button type="button" class="icon-btn runner-row-action" :title="refreshJob(device.id) && !refreshJob(device.id)?.promise ? '继续等待目录刷新' : '刷新工作机'"
           :aria-label="`刷新工作机：${device.name}`" :aria-busy="!!refreshJob(device.id)?.promise" :disabled="!!control.pending(device.id) && !refreshJob(device.id) || !!refreshJob(device.id)?.promise"
@@ -160,7 +163,7 @@ watch([() => props.active, () => props.revision, retry], async ([active], previo
         <div v-for="agent in device.agents ?? []" :key="agent.id" class="runner-node">
           <div class="runner-row" :class="{ highlighted: expanded.has(nodeKey(device.id, agent.id)) }">
             <button type="button" class="runner-row-title" :title="agent.name" :aria-expanded="expanded.has(nodeKey(device.id, agent.id))" @click="toggle(device.id, agent.id)">
-              <span class="runner-chevron" aria-hidden="true" v-html="ICONS.chevronRight" /><span class="runner-label">{{ agent.name }}</span>
+              <span class="runner-chevron" aria-hidden="true" v-html="ICONS.chevronRight" /><SidebarTitle :text="agent.name" />
             </button>
             <button v-if="canAdd(device, agent)" type="button" class="icon-btn runner-row-action" title="添加工作区" :aria-label="`添加工作区：${device.name} / ${agent.name}`"
               @click="emit('manage', { action: 'add_workspace', ...agentAddress(device, agent) })" v-html="ICONS.plus" />
@@ -175,7 +178,7 @@ watch([() => props.active, () => props.revision, retry], async ([active], previo
                 <div class="runner-row" :class="{ highlighted: expanded.has(nodeKey(device.id, agent.id, workspace.id)) }">
                   <button type="button" class="runner-row-title" :title="workspace.name" :aria-expanded="expanded.has(nodeKey(device.id, agent.id, workspace.id))"
                     @click="toggle(device.id, agent.id, workspace.id)">
-                    <span class="runner-chevron" aria-hidden="true" v-html="ICONS.chevronRight" /><span class="runner-label">{{ workspace.name }}</span>
+                    <span class="runner-chevron" aria-hidden="true" v-html="ICONS.chevronRight" /><SidebarTitle :text="workspace.name" />
                   </button>
                   <RunnerTreeMenu v-if="active && !collapsed && supportsConversation(agent.id)" label="工作区选项" :name="workspace.name">
                     <VListItem role="menuitem" title="新建会话" @click="manageWorkspace('create', device, agent, workspace)" />
@@ -191,7 +194,8 @@ watch([() => props.active, () => props.revision, retry], async ([active], previo
                       <button type="button" class="runner-row-title runner-session" :title="session.title?.trim() || '未命名会话'"
                         :aria-current="isSelected(device.id, agent.id, workspace.id, session.id) ? 'true' : undefined"
                         @click="emit('select', sessionTarget(device, agent, workspace, session))">
-                        <span class="runner-label">{{ session.title?.trim() || '未命名会话' }}</span>
+                        <SidebarTitle :text="session.title?.trim() || '未命名会话'"
+                          :moving="active && !collapsed && isSelected(device.id, agent.id, workspace.id, session.id)" />
                       </button>
                       <RunnerTreeMenu v-if="active && !collapsed && supportsConversation(agent.id)" label="会话选项" :name="session.title?.trim() || '未命名会话'">
                         <VListItem role="menuitem" title="重命名" @click="manageSession('rename', device, agent, workspace, session)" />
@@ -232,7 +236,6 @@ watch([() => props.active, () => props.revision, retry], async ([active], previo
 .runner-row-title { display: flex; align-items: center; flex: 1 1 auto; min-width: 0; min-height: max(2.15em, var(--chat-action));
   gap: 0.25em; padding: 0 0.35em; border: 0; border-radius: inherit; background: transparent; color: inherit; text-align: start; font: inherit; }
 .runner-row-title:hover { background: transparent; }
-.runner-label { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .runner-chevron { display: inline-flex; flex: none; }
 .runner-chevron :deep(svg) { width: 1em; height: 1em; }
 .runner-row-title[aria-expanded="true"] .runner-chevron { transform: rotate(90deg); }

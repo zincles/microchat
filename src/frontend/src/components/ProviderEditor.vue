@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // Provider 编辑器（设置视图 Provider tab 内的二级页，列表 ⇄ 详情就地切换）：新建 / 改 vendor/protocol/端点/key。
-// isNew（boolean）：无 provider 快照=新建（空表单）；有=编辑（带入 provider，只发改过的格；key 另填=换，不填=不动）。
+// 无渠道快照时新建。编辑时单独读取已保存的密钥，保存只发改动字段。
 // 内置刷新模型列表 + 刷路由（编辑时直接点，不用退回一级）。
 import { VBtn, VTextField, VSelect, VTable, VTab, VTabs, VTabsWindow, VTabsWindowItem } from "vuetify/components";
 import { ref, shallowRef, computed, onMounted, onUnmounted, useId } from "vue";
@@ -38,6 +38,7 @@ const vendor = ref("");
 const protocol = ref("");
 const baseUrl = ref("");
 const key = ref("");
+const savedKey = shallowRef("");
 // filter：模型筛选器（只导入 id 命中任意一条规则的模型；空 = 不筛）。
 //
 // 多条规则用**半角逗号**分隔，命中任意一条就算中（2026-10-28 用户定：「deepseek,mimo 会吧
@@ -52,7 +53,6 @@ const baseFilter = ref("");
 // 从前这张表写死在前端，既漏了中文名、又把 `Validate` 一律拒绝的两个占位协议
 // （anthropic-messages / gemini-generate-content）摆进下拉 —— 那是递给人一个按下去必炸的选项。
 // 现在全从 `GET /providers/presets` 的 `protocol_options` 来（后端是唯一权威，契约测试钉着）。
-const hasKey = ref(false);
 // 模型列表：能看见"这次刷新导入了什么"，点每行可编辑该模型的用户列。
 const models = ref<ModelView[]>([]);
 const editingModel = ref<ModelView | null>(null);
@@ -65,11 +65,11 @@ const modelCount = computed(() => models.value.length);
 const presets = ref<PresetInfo[]>([]);
 const status = ref("");
 const statusTab = shallowRef<"upstream" | "models">("upstream");
-const loadingPresets = shallowRef(false);
-const presetsReady = shallowRef(false);
-const presetLoadError = shallowRef("");
+const loading = shallowRef(false);
+const ready = shallowRef(false);
+const loadError = shallowRef("");
 const action = shallowRef<"save" | "apply-rules" | "test" | "clear-key" | null>(null);
-const blocked = computed(() => !presetsReady.value || !!action.value || !!editingModel.value);
+const blocked = computed(() => !ready.value || !!action.value || !!editingModel.value);
 let active = true;
 
 const selectablePresets = computed(() => presets.value.filter((p) => p.vendor !== "dummy" || props.provider?.vendor === "dummy"));
@@ -168,18 +168,23 @@ function touchId(): void {
 }
 
 async function load(): Promise<void> {
-  if (loadingPresets.value) return;
-  loadingPresets.value = true;
+  if (loading.value) return;
+  loading.value = true;
+  loadError.value = "";
   try {
-    const pres = await api.providerPresets();
+    const provider = props.provider;
+    const [pres, credentials] = await Promise.all([
+      api.providerPresets(),
+      provider ? api.getProviderAPIKey(provider.id) : null,
+    ]);
     if (!active) return;
     fillForm(pres ?? []);
-    presetsReady.value = true;
-    presetLoadError.value = "";
+    key.value = savedKey.value = credentials?.api_key ?? "";
+    ready.value = true;
   } catch (e: unknown) {
-    if (active) presetLoadError.value = `载入失败：${e instanceof Error ? e.message : String(e)}`;
+    if (active) loadError.value = `载入失败：${e instanceof Error ? e.message : String(e)}`;
   } finally {
-    loadingPresets.value = false;
+    loading.value = false;
   }
 }
 
@@ -199,7 +204,6 @@ function fillForm(pres: PresetInfo[]): void {
   filter.value = p.model_filter ?? "";
   maxConcurrency.value = p.max_concurrency ?? 0;
   baseFilter.value = filter.value;
-  hasKey.value = !!p.has_key;
   models.value = p.models ?? [];
   customRules.value = p.model_define_rules ?? [];
   baseCustomRules.value = JSON.stringify(customRules.value);
@@ -240,7 +244,7 @@ async function save(source: "save" | "apply-rules" = "save"): Promise<void> {
       if (vendor.value !== (p.vendor ?? "")) body.vendor = vendor.value;
       if (protocol.value !== (p.protocol ?? "")) body.protocol = protocol.value;
       if (baseUrl.value.trim() !== (p.base_url ?? "")) body.base_url = baseUrl.value.trim();
-      if (key.value) body.api_key = key.value;
+      if (key.value !== savedKey.value) body.api_key = key.value;
       if (wanted !== baseFilter.value) body.model_filter = wanted;
       if (Number(maxConcurrency.value) !== Number(p.max_concurrency ?? 0)) {
         body.max_concurrency = Number(maxConcurrency.value) || 0;
@@ -249,6 +253,7 @@ async function save(source: "save" | "apply-rules" = "save"): Promise<void> {
         body.model_define_rules = customRules.value;
       }
       if (Object.keys(body).length) await api.patchProvider(p.id, body);
+      savedKey.value = key.value;
       if (body.new_id) savedID = body.new_id;
     }
     baseFilter.value = wanted;
@@ -304,7 +309,7 @@ async function testConnection(): Promise<void> {
       base_url: connectionBaseUrl.value,
       model_filter: filter.value.trim(),
     };
-    if (key.value) body.api_key = key.value;
+    if (key.value && key.value !== savedKey.value) body.api_key = key.value;
     const out = await api.testProvider(id, body);
     if (out?.ok) {
       status.value = `连接成功：${out.models} 个模型` +
@@ -327,7 +332,7 @@ async function clearKey(): Promise<void> {
   action.value = "clear-key";
   try {
     await api.patchProvider(props.provider!.id, { api_key: "" });
-    hasKey.value = false;
+    savedKey.value = "";
     key.value = "";
     status.value = "密钥已清";
   } catch (e: unknown) { status.value = `清密钥失败：${e instanceof Error ? e.message : String(e)}`; }
@@ -367,14 +372,14 @@ function onCustomRulesSaved(rules: ModelRule[]): void {
   <div class="detail-pane">
     <div class="panel-head">
       <SettingsBack :disabled="!!action" @back="emit('close')" />
-      <span class="status">{{ isNew ? "新建渠道" : presetsReady ? `渠道「${pid}」（${modelCount} 个模型）` : `渠道「${props.provider?.id ?? ''}」` }}</span>
+      <span class="status">{{ isNew ? "新建渠道" : ready ? `渠道「${pid}」（${modelCount} 个模型）` : `渠道「${props.provider?.id ?? ''}」` }}</span>
     </div>
-    <RequestLoading v-if="!presetsReady && !presetLoadError && loadingPresets" label="正在读取渠道预设…" />
-    <div v-else-if="!presetsReady && presetLoadError" class="row">
-      <span class="status" role="status">{{ presetLoadError }}</span>
-      <VBtn variant="text" size="small" type="button" :loading="loadingPresets" :disabled="loadingPresets" @click="load">重新载入</VBtn>
+    <RequestLoading v-if="loading" label="正在读取渠道设置…" />
+    <div v-else-if="loadError" class="row">
+      <span class="status" role="status">{{ loadError }}</span>
+      <VBtn variant="text" size="small" type="button" @click="load">重新载入</VBtn>
     </div>
-    <template v-else-if="presetsReady">
+    <template v-else-if="ready">
     <VTabs v-model="tab" class="agent-tabs" density="compact" align-tabs="start">
       <VTab value="upstream" :disabled="!!action && tab !== 'upstream'">上游</VTab>
       <VTab value="models" :disabled="!!action && tab !== 'models'">模型配置</VTab>
@@ -405,8 +410,8 @@ function onCustomRulesSaved(rules: ModelRule[]): void {
       </div>
     </template>
     <div class="field provider-field">
-      <span class="provider-field-label"><label :for="`${fieldId}-key`">API Key</label><HelpTip label="API Key 说明" :text="hasKey ? '留空会保留已保存的密钥。' : curPreset?.key_env ? `也可以在服务器上配置环境变量 ${curPreset.key_env}。` : '服务商无需密钥时可以留空。'" /></span>
-      <VTextField :id="`${fieldId}-key`" v-model="key" density="compact" variant="outlined" hide-details :readonly="blocked" :placeholder="hasKey ? '已设置，留空保留' : undefined" type="password" />
+      <span class="provider-field-label"><label :for="`${fieldId}-key`">API Key</label><HelpTip label="API Key 说明" :text="savedKey ? '可以直接复制。清空后保存会移除已配置的密钥。' : curPreset?.key_env ? `也可以在服务器上配置环境变量 ${curPreset.key_env}。` : '服务商无需密钥时可以留空。'" /></span>
+      <VTextField :id="`${fieldId}-key`" v-model="key" density="compact" variant="outlined" hide-details :readonly="blocked" type="text" autocomplete="off" autocapitalize="none" :spellcheck="false" />
     </div>
     <h3>模型导入与并发</h3>
     <div class="field provider-field">
@@ -421,7 +426,7 @@ function onCustomRulesSaved(rules: ModelRule[]): void {
       <VBtn color="primary" variant="flat" size="small" type="button" :loading="action === 'save'" :disabled="blocked" @click="save()">保存并刷新</VBtn>
       <VBtn variant="text" size="small" type="button" :loading="action === 'test'" :disabled="blocked" @click="testConnection">测试连通性</VBtn>
       <HelpTip label="保存与测试说明" text="保存会写入配置并重新拉取模型。测试只读取一次模型列表，不会保存配置或改动已导入的模型。" />
-      <VBtn color="error" variant="text" size="small" v-if="!isNew && (hasKey || key)" type="button" :loading="action === 'clear-key'" :disabled="blocked" @click="clearKey">清密钥</VBtn>
+      <VBtn color="error" variant="text" size="small" v-if="!isNew && (savedKey || key)" type="button" :loading="action === 'clear-key'" :disabled="blocked" @click="clearKey">清密钥</VBtn>
       <span v-if="statusTab === 'upstream'" class="status" role="status">{{ status }}</span>
     </div>
     </VTabsWindowItem>

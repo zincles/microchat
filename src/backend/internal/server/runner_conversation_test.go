@@ -310,9 +310,10 @@ func TestRunnerConversationOneShotAndApprovals(t *testing.T) {
 	}
 	wantRunnerConversationCode(t, a, http.StatusOK)
 	wantRunnerConversationCode(t, b, http.StatusNoContent)
+	type claimRequest runnerConversationRequest
 	item := decodeBody[struct {
 		ID string `json:"id"`
-		runnerConversationRequest
+		claimRequest
 	}](t, a)
 	if "/"+item.ID != job || item.AgentID != "omp" || item.WorkspaceID != "p1" || item.SessionID != "s1" || item.Prompt != "继续聊天" || item.Model != "local/model" {
 		t.Fatalf("工作内容与浏览器请求不符：%s", a.Body)

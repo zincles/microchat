@@ -48,12 +48,12 @@ export interface SessionWindow {
   windowCache: Map<string, WindowSnapshot<AppRow, ChatSegment>>;
   toRow: (m: Message) => AppRow;
   fetchWindow: (id: string, opts?: { from?: number | null; limit?: number }) => Promise<WindowSnapshot<AppRow, ChatSegment>>;
-  loadWindow: (opts?: { reset?: boolean; resume?: boolean; scroll?: boolean; onlyIfUnchanged?: boolean }) => Promise<boolean>;
+  loadWindow: (opts?: { reset?: boolean; resume?: boolean; scroll?: boolean | "keep"; onlyIfUnchanged?: boolean; beforeApply?: Promise<void> }) => Promise<boolean>;
   restoreCachedWindow: (id: string) => boolean;
   hasHistoryRevision: (revision?: string) => boolean;
   applyMessageDeletion: (id: string, plan: DeletionPlan) => void;
   reloadWindow: (opts?: { scroll?: boolean; onlyIfUnchanged?: boolean }) => Promise<boolean>;
-  reloadWindowKeepingScroll: (opts?: { onlyIfUnchanged?: boolean }) => Promise<boolean>;
+  reloadWindowKeepingScroll: (opts?: { onlyIfUnchanged?: boolean; beforeApply?: Promise<void> }) => Promise<boolean>;
   rememberReadingPosition: () => void;
   restoreReadingPosition: () => void;
   forgetReadingPosition: (id: string) => void;
@@ -368,8 +368,8 @@ export function useSessionWindow({
     void refreshSummaryMsgs(id);
   }
 
-  async function loadWindow({ reset = false, resume = false, scroll = true, onlyIfUnchanged = false }: {
-    reset?: boolean; resume?: boolean; scroll?: boolean | "keep"; onlyIfUnchanged?: boolean;
+  async function loadWindow({ reset = false, resume = false, scroll = true, onlyIfUnchanged = false, beforeApply }: {
+    reset?: boolean; resume?: boolean; scroll?: boolean | "keep"; onlyIfUnchanged?: boolean; beforeApply?: Promise<void>;
   } = {}): Promise<boolean> {
     const sid = getSessionID();
     const my = getEpoch();
@@ -381,6 +381,7 @@ export function useSessionWindow({
       from: resume ? resumeFrom(sid) : reset ? null : previousFrom,
       limit: windowLimit.value,
     });
+    if (beforeApply) await beforeApply;
     if (my !== getEpoch() || sid !== getSessionID()) return false;
     if (deletion !== lastDeletion) {
       // 必须刷新的调用重新取数；若已发起新轮，就由新轮收尾对齐历史。
@@ -420,8 +421,8 @@ export function useSessionWindow({
     return loadWindow({ reset: false, ...opts });
   }
 
-  async function reloadWindowKeepingScroll({ onlyIfUnchanged = false }: { onlyIfUnchanged?: boolean } = {}): Promise<boolean> {
-    return loadWindow({ scroll: "keep", onlyIfUnchanged });
+  async function reloadWindowKeepingScroll({ onlyIfUnchanged = false, beforeApply }: { onlyIfUnchanged?: boolean; beforeApply?: Promise<void> } = {}): Promise<boolean> {
+    return loadWindow({ scroll: "keep", onlyIfUnchanged, beforeApply });
   }
 
   function prefetchSession(id: string): void {

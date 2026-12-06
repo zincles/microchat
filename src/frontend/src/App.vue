@@ -16,7 +16,7 @@ import { createSessionDrafts, type DraftReceipt } from "./utils/sessionDrafts.ts
 import { sharedApi, previewOn, payloadPreviewOn, wantsSend, apiBaseCandidates, saveNetPrefs, lastSessionId, saveLastSession, commandMenuOn, applyTextScale, applyFonts, chromeHideOn, syncPrefs, prefsSnapshot, userName as macroUserName } from "./utils/prefs.ts";
 import { macroMap } from "./utils/macros.ts";
 import { formatDebugPayload } from "./utils/flow.ts";
-import { deletionPlanSummary, whoText } from "./utils/format.ts";
+import { deletionPlanSummary, modelLabel, providerDisplayName } from "./utils/format.ts";
 import ChatControls from "./components/ChatControls.vue";
 import ContextRing from "./components/ContextRing.vue";
 import AgentMenu from "./components/AgentMenu.vue";
@@ -62,7 +62,7 @@ import type { LiveSessionEvent } from "./api/types.ts";
 import { useSessionActions } from "./composables/useSessionActions.ts";
 import type {
   CreateImageRequest, CreateSessionRequest, DeletionPlan, FlowActiveNode, FlowRunTrace, Message,
-  RunnerConversationTarget, RunnerConversationView, RunnerProjectAction, SessionView, TurnStatus,
+  RunnerConversationTarget, RunnerConversationView, RunnerProjectAction, SessionStatus, SessionView, TurnStatus,
 } from "./api/types.ts";
 import type { ChatSummary } from "./utils/chatrows.ts";
 import type {
@@ -174,6 +174,7 @@ const sidebarMode = shallowRef<"chat" | "image" | "project">("chat");
 const runnerTarget = shallowRef<RunnerConversationTarget | null>(null);
 const runnerInitial = shallowRef<RunnerConversationView>();
 const runnerProjectTask = shallowRef<RunnerProjectAction>();
+const runnerOnline = shallowRef<boolean | null>(null);
 const runnerTargetKey = computed(() => {
   const target = runnerTarget.value;
   return target ? JSON.stringify([target.runner_id, target.agent_id, target.workspace_id, target.session_id]) : "";
@@ -598,18 +599,18 @@ function showTurnFailure(st: TurnStatus): void {
 async function onTurnFinished(sid: string, st: TurnStatus): Promise<void> {
   if (sessionID !== sid) return;
   const my = epoch;
-  await waitTypewriter();
-  if (my !== epoch) return;
-  if (!await reloadWindowKeepingScroll() || my !== epoch) return;
-  refreshMacros();
+  // 终帧到达时后端已写完：存档读取与显字收尾并行，只延后落屏。
+  const windowReady = reloadWindowKeepingScroll({ beforeApply: waitTypewriter() });
+  void refreshSessionsBar();
+  void refreshContextUsage(sid);
+  void refreshStateView(sid);
+  if (!await windowReady || my !== epoch) return;
   resetTypewriter();
   if (st.phase === "error") {
     showTurnFailure(st);
     toast(`失败：${st.error || "未知"}`, "error");
   }
-  refreshStatusline(st.phase, st.elapsed_ms);
-  refreshSessionsBar();
-  refreshStateView(sid);
+  refreshStatusline(st.phase, st.elapsed_ms, { withContext: false });
   refreshRerolls();
   if (previewOn()) void refreshHistoryPreview(false);
 }
@@ -853,15 +854,18 @@ async function refreshFlowCalls(): Promise<void> {
     if (flowCallsPollEpoch === my) flowCallsPollEpoch = null;
   }
 }
-// 空草稿首屏的两格（2026-11-02）：当前助手名 + 会话模型。
-// 模型显示上游 id（顶栏那份是 prettify 后的名字）—— 草稿还没有模型列表可查，
-// 而这一行是"我马上要跟谁说话"，宁可给原始 id 也不留空。
 const draftAgentName = computed(() => agentLabelOf(sessionInfo.agent_id) || "默认助手");
 const macroValues = computed(() => {
   macroRev.value; // 依赖：prefs/agent 变化时重算
   return macroMap(macroUserName(), agentLabelOf(sessionInfo.agent_id), sessionInfo.model);
 });
-const draftModelName = computed(() => whoText(sessionInfo.provider, sessionInfo.model, "未选模型"));
+const draftModelName = computed(() => {
+  const row = currentModelRow.value;
+  if (!row) return !sessionInfo.model ? "未选模型" : vueModels.value.length ? "模型不在列表中" : "暂无模型信息";
+  // 没有配置渠道名时，短字母标识按缩写显示；不拿模型品牌冒充渠道。
+  const id = /^[a-z]{1,3}$/.test(row.provider) ? row.provider.toUpperCase() : row.provider;
+  return `${providerDisplayName({ alias: row.alias, name: row.provider_name, id })} / ${modelLabel(row)}`;
+});
 const chatRows = computed(() => {
   // 草稿里把首段**合成气泡先画出来**（发送后它就是库里的 #1，编号顺延天然给它 1；
   // 换 agent 就换首段）。draft 是普通变量 ⇒ 判断放在这儿（chatRows 每次都重算）。
@@ -1207,6 +1211,9 @@ async function startDraft() {
   summaryMsgs.clear();
   openSummaries.clear();
   paintSessionHeader();
+  fillModelSelect();
+  fillAgentSelect();
+  void refreshSessionsBar();
   const d = await api.getDefaults().catch(() => null);
   if (my !== epoch || !draft) return; // 期间切去别的会话/又开了新草稿：这一发作废
   // 只保留显式选过的组合；继承配置的草稿在入口重新读取当前默认值。
@@ -1221,11 +1228,9 @@ async function startDraft() {
     native_tools_disabled: draftPrefs.native_tools_disabled,
   });
   paintSessionHeader();
-  fillModelSelect();
-  fillAgentSelect();
+  statusAgent.value = agentLabelOf(sessionInfo.agent_id);
   refreshStatusline("idle");
   void refreshFlowCalls();
-  refreshSessionsBar();
   refreshRerolls();
   // 人可能正站在上下文工作区里换会话（左栏点一下就换）⇒ 当前 tab 要跟着换上新的，
   // 否则那块地方会一直显示上一条会话的账本（静默的错，看不出来）。
@@ -1287,7 +1292,7 @@ async function refreshSessionsBar(): Promise<SessionView[] | null> {
     sessionsLoading.value = false;
   }
 }
-async function enterSession(id: string, preloaded: SessionView[] | null = null): Promise<void> {
+async function enterSession(id: string, preloaded: SessionView[] | null = null, preloadedStatus?: Promise<SessionStatus | null>): Promise<void> {
   activeChatMenu.value = null;
   rememberReadingPosition();
   const my = ++epoch;
@@ -1309,6 +1314,8 @@ async function enterSession(id: string, preloaded: SessionView[] | null = null):
   resetTypewriter();
   summaryMsgs.clear();
   openSummaries.clear();
+    const entryRev = localRev;
+    const status = preloadedStatus ?? api.status(id).catch(() => null);
   // 开机恢复那条路已经拉过一次 `/sessions`（boot），别在同一毫秒再要一遍 ——
   // 远端部署时那是一整个 RTT + 一份完整会话列表。
   // 同理，点左栏切会话时列表**就在屏幕上**（sessionsCache）⇒ 直接用，别先问一遍再画：
@@ -1327,39 +1334,31 @@ async function enterSession(id: string, preloaded: SessionView[] | null = null):
   // 手里这份列表可能是几分钟前的（别的设备改了标题、新建了会话）—— 后台补一次，
   // 不挡这一屏（有 10 秒保鲜期，切来切去不会每点一下发一个请求）。
   if (Date.now() - sessionsFetchedAt > SESSIONS_FRESH_MS) refreshSessionsBar();
-  // 回看缓存（2026-11-05 用户定）：这条会话上一屏还留着 ⇒ 先原样画出来，**不挂骨架**，
-  // 等 status 说空闲再在后台对一次账。1s+ 延迟下，切回来是"几乎是瞬间"而不是先白一秒。
-  const cached = restoreCachedWindow(id);
-  if (cached) {
-    loadingSession.value = false; // 一屏已经在了，骨架没有意义
-  } else {
-    const ok = await loadWindow({ resume: true, scroll: false });
-    if (my !== epoch || !ok) return;
-  }
-  loadingSession.value = false;
-  restoreReadingPosition();
-  refreshStatusline("idle");
-  refreshRerolls();
+    const cached = restoreCachedWindow(id);
+    const windowReady = cached ? null : loadWindow({ resume: true, scroll: false });
+    if (cached) loadingSession.value = false;
+    refreshStatusline("idle");
   // 载荷/状态/树都只在"人正看着工作区"时才拉（2026-11-02）：换会话时从前无条件
   // `POST /outgoing` + `GET /state`，而聊天界面根本用不到它们 —— 远端部署时那是两次
   // 重装配（列消息 + 现演状态 + 拼整段出站）+ 两个 RTT。
   refreshContextLazy();
-  // 这一轮还在跑？（刷新页面、切走又回来）—— status 是权威：把合成的流气泡与轮询接回来。
-  // reply 落库前消息列里本来就没有它，不接的话界面装 idle、发送才知道 409。
-  api.status(id).then(async (st) => {
-    if (my !== epoch) return;
-    if (st?.phase === "pending" || st?.phase === "streaming") {
-      if (!hasLivePoll()) {
+    if (windowReady && (!await windowReady || my !== epoch)) return;
+    loadingSession.value = false;
+    restoreReadingPosition();
+    refreshRerolls();
+    // 状态请求与窗口并行；接流等存档落屏后再做，迟到的窗口不会覆盖正在增长的气泡。
+    void status.then(async (st) => {
+      if (my !== epoch || entryRev !== localRev || !st || hasLivePoll()) return;
+      if (st.phase === "pending" || st.phase === "streaming") {
         dropStreamBubbles();
-        pollTurn(id, st.message_id).catch(() => {});
+        void pollTurn(id, st.message_id).catch(() => {});
+        // 轮询收尾会重新读取存档，不和它并发对账。
+        return;
       }
-      // 轮询收尾会自己重拉窗口 ⇒ 别再叠一次后台对账跟它抢着写消息列。
-      return;
-    }
-    // 缓存那一屏是旧的：空闲时后台对一次（等待期间人动过消息列 ⇒ 这一发作废）。
-    if (!hasHistoryRevision(st.history_revision)) await reloadWindowKeepingScroll({ onlyIfUnchanged: true });
-    if (my === epoch) showTurnFailure(st);
-  }).catch(() => {});
+      // 空闲时才检查归档版本；不覆盖等待期间的新发送或编辑。
+      if (!hasHistoryRevision(st.history_revision)) await reloadWindowKeepingScroll({ onlyIfUnchanged: true });
+      if (my === epoch) showTurnFailure(st);
+    }).catch(() => {});
   } finally {
     if (my === epoch) loadingSession.value = false;
   }
@@ -1378,6 +1377,7 @@ async function boot() {
   const last = lastSessionId();
   const firstBase = apiBaseCandidates()[0];
   const warmApi = createApi({ base: firstBase });
+  const warmStatus = last ? warmApi.status(last).catch(() => null) : undefined;
   const warm = Promise.all([
     warmApi.getChat().catch(() => null),
     last ? warmApi.listSessions().catch(() => []) : Promise.resolve([]),
@@ -1426,7 +1426,7 @@ async function boot() {
   if (last) sessionsFetchedAt = Date.now();
   applyChatConfig(chatCfg);
   if (last && sessions.some((s) => s.id === last)) {
-    await enterSession(last, sessions);
+    await enterSession(last, sessions, winner === firstBase ? warmStatus : undefined);
     return;
   }
   await startDraft();
@@ -1458,6 +1458,7 @@ async function refreshContextUsage(sid: string): Promise<void> {
   const seq = ++contextUsageSeq;
   const current = () => my === epoch && seq === contextUsageSeq;
   if (!contextUsageLoaded && !contextUsageError.value) contextUsageLoading.value = true;
+  void refreshMacros();
   try {
     const ctx = await api.context(sid);
     if (!current()) return;
@@ -1467,10 +1468,7 @@ async function refreshContextUsage(sid: string): Promise<void> {
   } catch (err: unknown) {
     if (current() && !contextUsageLoaded) contextUsageError.value = `上下文占用读取失败：${errText(err)}`;
   } finally {
-    if (current()) {
-      contextUsageLoading.value = false;
-      void refreshMacros();
-    }
+    if (current()) contextUsageLoading.value = false;
   }
 }
 async function refreshStateView(id: string | null = null, foreground = false): Promise<void> {
@@ -1892,6 +1890,7 @@ onUnmounted(() => {
         @select-runner-session="openRunnerSession"
         @manage-runner-project="runnerProjectTask = $event"
         @runner-project-created="finishRunnerProject"
+        @runner-availability="runnerOnline = $event"
         @load-more-images="imageJobs.loadMore()"
         @refresh-images="imageJobs.refresh()"
         @open-settings="() => { accountOpen = false; openSettings(); }"
@@ -1913,7 +1912,7 @@ onUnmounted(() => {
         </template>
       </ImageWorkspace>
       <RunnerConversation v-if="projectVisible || runnerTarget" v-show="projectVisible" :key="runnerTargetKey" :target="runnerTarget"
-        :initial="runnerInitial" :stream-effect="streamEffect" @manage="runnerProjectTask = $event">
+        :initial="runnerInitial" :stream-effect="streamEffect" :active="projectVisible" :runner-online="runnerOnline" @manage="runnerProjectTask = $event">
         <template #sidebar-toggle>
           <SidebarToggle v-if="projectVisible && (leftHidden || leftDrawerMode)" id="sidebar-open" @click="toggleLeftFromButton" />
         </template>
@@ -1950,7 +1949,7 @@ onUnmounted(() => {
           </div>
           <div v-if="emptyDraft" class="draft-welcome">
             <h2>{{ brandPrefs.welcome_text }}</h2>
-            <p class="dw-sub">{{ draftAgentName }}<span class="dw-sep">·</span>{{ draftModelName }}</p>
+            <p class="dw-sub dw-identity"><span>{{ draftAgentName }}</span> <span>{{ draftModelName }}</span></p>
           </div>
           <VBtn
             v-if="olderSegments > 0"

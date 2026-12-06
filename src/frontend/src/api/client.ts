@@ -532,6 +532,8 @@ export function createApi({ base, token = "", fetchFn = fetch }: CreateApiOption
     putDefaults: (body: Partial<DefaultsConfig>) =>
       call<DefaultsConfig>("PUT", "/config/defaults", body),
     providers: () => call<ProviderView[]>("GET", "/providers"),
+    getProviderAPIKey: (id: string) =>
+      call<{ api_key: string }>("GET", `/providers/${enc(id)}/api-key`, undefined, { cache: "no-store" }),
     // importSt：ST JSONL 原文导入（体不是 JSON，走 callText；title 走 ?title=）。
     importSt: (text: string, title?: string) =>
       callText<ImportStResult>(

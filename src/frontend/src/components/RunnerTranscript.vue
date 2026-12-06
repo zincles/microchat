@@ -53,9 +53,10 @@ watch([() => messages, () => before, () => pending], async ([next, cursor, reply
         <span class="sk-line sk-b"></span>
         <span class="sk-line sk-c"></span>
       </div>
-      <div v-else-if="!agentName || (loaded && !messages.length && !pending)" class="draft-welcome">
-        <h2>{{ agentName ? '开始对话' : '打开一个项目会话' }}</h2>
-        <p class="dw-sub">{{ agentName ? `消息将在工作机上交给 ${agentName}。` : '在左栏选择工作区里的会话，或新建会话。' }}</p>
+      <slot v-else-if="!agentName" name="empty" />
+      <div v-else-if="loaded && !messages.length && !pending" class="draft-welcome">
+        <h2>开始对话</h2>
+        <p class="dw-sub">消息将在工作机上交给 {{ agentName }}。</p>
       </div>
       <VBtn v-if="before" class="runner-older" type="button" variant="outlined" size="small"
         :disabled="disabled" :loading="loading" @click="emit('older')">↑ 加载更早的消息</VBtn>

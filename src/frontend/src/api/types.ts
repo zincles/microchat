@@ -200,6 +200,9 @@ export type RunnerConversationRequest =
   | (RunnerSessionAddress & { action: "history"; before: string })
   | (RunnerSessionAddress & { action: "rename"; title: string })
   | (RunnerSessionAddress & { action: "delete" })
+  | (RunnerSessionAddress & { action: "session_info" })
+  | (RunnerSessionAddress & { action: "workspace_files"; file_path?: string; before?: string })
+  | (RunnerSessionAddress & { action: "workspace_file"; file_path: string })
   | (RunnerWorkspaceAddress & { action: "create" | "remove_workspace" })
   | { action: "browse"; directory?: string; before?: string }
   | { action: "add_workspace"; agent_id: string; directory: string }
@@ -243,6 +246,25 @@ export interface RunnerDirectory {
   next?: string;
 }
 
+export interface RunnerSessionInfo {
+  path: string;
+  turns: number;
+  updated_at?: string;
+}
+
+export interface RunnerWorkspaceFiles {
+  path: string;
+  entries: { name: string; kind: "directory" | "file"; size?: number; updated_at?: string }[];
+  next?: string;
+}
+
+export interface RunnerWorkspaceFile {
+  path: string;
+  kind: "text" | "binary";
+  text?: string;
+  truncated?: boolean;
+}
+
 export interface RunnerConversationView {
   messages?: RunnerMessage[];
   models?: { id: string; name: string; thinking_levels?: RunnerOption[] }[];
@@ -253,6 +275,9 @@ export interface RunnerConversationView {
   title?: string;
   before?: string;
   directory?: RunnerDirectory;
+  info?: RunnerSessionInfo;
+  files?: RunnerWorkspaceFiles;
+  file?: RunnerWorkspaceFile;
   sync_pending?: boolean;
   read_only?: boolean;
 }

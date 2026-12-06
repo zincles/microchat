@@ -18,17 +18,76 @@ func (page *codexHistoryPage) rollout(ctx context.Context, thread codexThread, c
 	if cursor.Native != "" || cursor.Turn != "" || cursor.Item != "" || (continued && cursor.Offset <= 0) {
 		return false, errCodexHistoryCursor
 	}
+	history, err := openCodexRolloutHistory(thread, cursor.Offset, continued)
+	if err != nil {
+		return false, err
+	}
+	defer history.reader.file.Close()
+	for !page.full() && history.end > history.reader.floor {
+		end := history.end
+		message, err := history.next(ctx, true)
+		if err != nil {
+			return false, err
+		}
+		if cursor.End != 0 && message.Text == "" {
+			return false, errCodexHistoryCursor
+		}
+		left, err := page.append(thread.ID, "", strconv.FormatInt(history.end, 10), message, cursor.End)
+		if err != nil {
+			return false, err
+		}
+		if left != 0 {
+			cursor.Offset, cursor.End = end, left
+			return true, nil
+		}
+		cursor.End = 0
+	}
+	cursor.Offset = history.end
+	return history.end > history.reader.floor, nil
+}
+
+func codexRolloutUserTurns(ctx context.Context, thread codexThread) (int, error) {
+	history, err := openCodexRolloutHistory(thread, 0, false)
+	if err != nil {
+		return 0, err
+	}
+	defer history.reader.file.Close()
+	turns := 0
+	for history.end > history.reader.floor {
+		message, err := history.next(ctx, false)
+		if err != nil {
+			return 0, err
+		}
+		if message.Role == "user" {
+			turns++
+		}
+	}
+	return turns, nil
+}
+
+type codexRolloutHistory struct {
+	reader   codexRolloutReader
+	end      int64
+	skipped  uint64
+	explicit bool
+}
+
+func openCodexRolloutHistory(thread codexThread, offset int64, continued bool) (_ *codexRolloutHistory, resultErr error) {
 	if !filepath.IsAbs(thread.Path) || filepath.Ext(thread.Path) != ".jsonl" {
-		return false, errors.New("Codex 未返回本机历史文件")
+		return nil, errors.New("Codex 未返回本机历史文件")
 	}
 	f, err := os.Open(thread.Path)
 	if err != nil {
-		return false, errors.New("无法打开本机 Codex 历史文件")
+		return nil, errors.New("无法打开本机 Codex 历史文件")
 	}
-	defer f.Close()
+	defer func() {
+		if resultErr != nil {
+			_ = f.Close()
+		}
+	}()
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() {
-		return false, errors.New("无法读取本机 Codex 历史文件")
+		return nil, errors.New("无法读取本机 Codex 历史文件")
 	}
 	first, err := bufio.NewReader(f).ReadBytes('\n')
 	var meta struct {
@@ -39,98 +98,103 @@ func (page *codexHistoryPage) rollout(ctx context.Context, thread codexThread, c
 		} `json:"payload"`
 	}
 	if err != nil || json.Unmarshal(first, &meta) != nil || meta.Type != "session_meta" || meta.Payload.ID != thread.ID || !codexCWDMatches(meta.Payload.CWD, thread.CWD) {
-		return false, errors.New("Codex 历史文件不属于指定会话")
+		return nil, errors.New("Codex 历史文件不属于指定会话")
 	}
 	floor := int64(len(first))
 	end := info.Size()
 	if continued {
-		if cursor.Offset <= floor || cursor.Offset > end {
-			return false, errCodexHistoryCursor
+		if offset <= floor || offset > end {
+			return nil, errCodexHistoryCursor
 		}
-		end = cursor.Offset
+		end = offset
 	}
-	reader := codexRolloutReader{file: f, floor: floor}
+	history := &codexRolloutHistory{reader: codexRolloutReader{file: f, floor: floor}, end: end}
 	if end > floor {
-		if err := reader.load(end); err != nil {
-			return false, err
+		if err := history.reader.load(end); err != nil {
+			return nil, err
 		}
-		if reader.chunk[end-reader.base-1] != '\n' {
+		if history.reader.chunk[end-history.reader.base-1] != '\n' {
 			if continued {
-				return false, errCodexHistoryCursor
+				return nil, errCodexHistoryCursor
 			}
 			// 正在追加的最后一条记录还没提交；下一次打开再读它。
-			end, err = reader.lineStart(end)
+			history.end, err = history.reader.lineStart(end)
 			if err != nil {
-				return false, err
+				return nil, err
 			}
 		}
 	}
+	return history, nil
+}
 
-	var skipped uint64
-	explicit := false
-	for end > floor && !page.full() {
-		if err := ctx.Err(); err != nil {
-			return false, err
-		}
-		start, err := reader.lineStart(end - 1)
-		if err != nil {
-			return false, err
-		}
-		line, err := reader.line(start, end-1)
-		if err != nil {
-			return false, err
-		}
-		var event struct {
+type codexRolloutEvent struct {
+	Type     string `json:"type"`
+	NumTurns uint32 `json:"num_turns"`
+}
+
+func (history *codexRolloutHistory) next(ctx context.Context, withText bool) (remoteMessage, error) {
+	if err := ctx.Err(); err != nil {
+		return remoteMessage{}, err
+	}
+	end := history.end
+	start, err := history.reader.lineStart(end - 1)
+	if err != nil {
+		return remoteMessage{}, err
+	}
+	line, err := history.reader.line(start, end-1)
+	if err != nil {
+		return remoteMessage{}, err
+	}
+	history.end = start
+	var recordType, text string
+	var event codexRolloutEvent
+	if withText {
+		var record struct {
 			Type    string `json:"type"`
 			Payload struct {
-				Type     string `json:"type"`
-				Text     string `json:"message"`
-				NumTurns uint32 `json:"num_turns"`
+				codexRolloutEvent
+				Text string `json:"message"`
 			} `json:"payload"`
 		}
-		// Codex 也会跳过损坏的单条记录。已发出的继续位置不能被这样静默跳过。
-		var message remoteMessage
-		if json.Unmarshal(line, &event) == nil && event.Type == "event_msg" {
-			switch event.Payload.Type {
-			case "thread_rolled_back":
-				skipped += uint64(event.Payload.NumTurns)
-				explicit = false
-			case "task_complete", "turn_complete", "turn_aborted":
-				explicit = true
-			case "task_started", "turn_started":
-				if skipped > 0 {
-					skipped--
-				}
-				explicit = false
-			case "user_message":
-				if skipped == 0 {
-					message = remoteMessage{Role: "user", Text: event.Payload.Text}
-				} else if !explicit {
-					// 更早的 rollout 没有显式的轮次开始事件。
-					skipped--
-				}
-			case "agent_message":
-				if skipped == 0 {
-					message = remoteMessage{Role: "assistant", Text: event.Payload.Text}
-				}
-			}
+		err = json.Unmarshal(line, &record)
+		recordType, text, event = record.Type, record.Payload.Text, record.Payload.codexRolloutEvent
+	} else {
+		var record struct {
+			Type    string            `json:"type"`
+			Payload codexRolloutEvent `json:"payload"`
 		}
-		if cursor.End != 0 && message.Text == "" {
-			return false, errCodexHistoryCursor
-		}
-		left, err := page.append(thread.ID, "", strconv.FormatInt(start, 10), message, cursor.End)
-		if err != nil {
-			return false, err
-		}
-		if left != 0 {
-			cursor.Offset, cursor.End = end, left
-			return true, nil
-		}
-		cursor.End = 0
-		end = start
+		err = json.Unmarshal(line, &record)
+		recordType, event = record.Type, record.Payload
 	}
-	cursor.Offset = end
-	return end > floor, nil
+	// Codex 也会跳过损坏的单条记录。已发出的继续位置由调用方另行验证。
+	if err != nil || recordType != "event_msg" {
+		return remoteMessage{}, nil
+	}
+	switch event.Type {
+	case "thread_rolled_back":
+		history.skipped += uint64(event.NumTurns)
+		history.explicit = false
+	case "task_complete", "turn_complete", "turn_aborted":
+		history.explicit = true
+	case "task_started", "turn_started":
+		if history.skipped > 0 {
+			history.skipped--
+		}
+		history.explicit = false
+	case "user_message":
+		if history.skipped == 0 {
+			return remoteMessage{Role: "user", Text: text}, nil
+		}
+		if !history.explicit {
+			// 更早的 rollout 没有显式的轮次开始事件。
+			history.skipped--
+		}
+	case "agent_message":
+		if history.skipped == 0 {
+			return remoteMessage{Role: "assistant", Text: text}, nil
+		}
+	}
+	return remoteMessage{}, nil
 }
 
 // 从尾部定位换行，不用 Scanner 的整行上限，也不把前面的日志读进内存。

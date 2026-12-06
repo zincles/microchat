@@ -14,7 +14,7 @@
   border-radius: var(--composer-radius);
   transition: border-color var(--md-dur-150) var(--md-ease-standard);
 }
-.composer-shell:focus-within {
+.image-composer:focus-within {
   border-color: var(--md-primary);
 }
 .composer-shell:is(.v-theme--miuix-light, .v-theme--miuix-dark) {
@@ -24,7 +24,7 @@
   --composer-corner-inset: var(--chat-space);
   background-color: var(--md-surface-container);
 }
-.composer-shell:is(.v-theme--miuix-light, .v-theme--miuix-dark):focus-within {
+.image-composer:is(.v-theme--miuix-light, .v-theme--miuix-dark):focus-within {
   box-shadow: inset 0 0 0 var(--v-miuix-focus-width) var(--md-primary);
 }
 .composer-shell :deep(.v-field) {

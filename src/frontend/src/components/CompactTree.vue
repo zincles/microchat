@@ -63,17 +63,13 @@ const maxRaw = computed<number>(() => {
 });
 // 缩进：**每层 1.8em**（1em 时 340px 面板里几乎看不出层级，2026-10-10 用户点名要更明显）。
 const INDENT_EM = 1.8;
-function indentStyle(depth: number): { paddingLeft: string } {
-  return { paddingLeft: `calc(0.15em + ${depth * INDENT_EM}em)` };
+function indentStyle(depth: number): { '--ctree-indent': string } {
+  return { '--ctree-indent': `min(calc(0.15em + ${depth * INDENT_EM}em), 20%)` };
 }
 // 容量条从**缩进起点**画起（都从最左起会把层级感抹平）：宽度 = 行宽的占比 × 剩余空间。
-function barStyle(n: TreeNode, depth: number): { left: string; width: string } {
+function barStyle(n: TreeNode): { width: string } {
   const pct = Math.max(0.02, n.rawChars / maxRaw.value);
-  const indent = depth * INDENT_EM;
-  return {
-    left: `calc(0.15em + ${indent}em)`,
-    width: `calc((100% - ${indent}em - 0.5em) * ${pct})`,
-  };
+  return { width: `calc((100% - var(--ctree-indent) - 0.5em) * ${pct})` };
 }
 </script>
 
@@ -86,18 +82,12 @@ function barStyle(n: TreeNode, depth: number): { left: string; width: string } {
       :class="{ sum: r.n.kind === 'summary', used: r.n.used }"
       :style="indentStyle(r.depth)"
     >
-      <span class="ctree-bar" :style="barStyle(r.n, r.depth)"></span>
-      <VBtn
-        v-if="r.n.children.length"
-        icon
-        variant="text"
-        size="x-small"
-        class="ctree-tw"
-        :title="collapsed.has(r.n.id) ? '展开' : '折叠'"
-        @click="toggle(r.n.id)"
-      >{{ collapsed.has(r.n.id) ? "▸" : "▾" }}</VBtn>
-      <span v-else class="ctree-tw"></span>
-      <span class="ctree-label" :title="r.n.kind === 'summary' ? `摘要 ${r.n.id}` : `消息 ${r.n.id}`">
+      <span class="ctree-bar" :style="barStyle(r.n)"></span>
+      <component :is="r.n.children.length ? 'button' : 'span'" class="ctree-label"
+        :type="r.n.children.length ? 'button' : undefined"
+        :aria-expanded="r.n.children.length ? !collapsed.has(r.n.id) : undefined"
+        @click="r.n.children.length && toggle(r.n.id)">
+        <span class="ctree-tw" aria-hidden="true">{{ r.n.children.length ? (collapsed.has(r.n.id) ? '▸' : '▾') : '' }}</span>
         <!-- 名字（编号 + 角色 / 区间 + 层数）**永不截断** —— 它就是定位用的锚。
              2026-10-29：名字后面跟一段原文预览，否则只剩 "#3 你"，翻十条一模一样。 -->
         <span class="ctree-name">
@@ -105,7 +95,7 @@ function barStyle(n: TreeNode, depth: number): { left: string; width: string } {
           <template v-else>#{{ r.n.idx }} {{ r.n.role === "user" ? "你" : "助手" }}</template>
         </span>
         <span v-if="r.n.preview && (r.n.kind !== 'summary' || !collapsed.has(r.n.id))" class="ctree-preview">{{ r.n.preview }}</span>
-      </span>
+      </component>
       <i v-if="r.n.used" class="ctree-tag" title="装配真的跳到这里（这一坨发出的就是这份）">发</i>
       <i v-if="r.n.dirty" class="ctree-tag dirty" title="被盖的消息改过：摘要已过期（装配照用）">脏</i>
       <span class="ctree-size" :title="r.n.kind === 'summary' ? `压缩后 ≈${r.n.tokens} tok（原文 ${r.n.rawChars} 字）` : `原文 ${r.n.rawChars} 字`">

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
+import { setImmediate } from "node:timers/promises";
 import { effectScope, nextTick, shallowRef, watch } from "vue";
 import { useSessionWindow, type SessionWindowDeps } from "../src/composables/useSessionWindow.ts";
 import type { Message, Summary } from "../src/api/types.ts";
@@ -146,6 +147,22 @@ test("后台对账续用响应回来时的可见行，不把等网络时向上�
   gate.resolve();
   assert.equal(await loading, true);
   assert.equal(pane.scrollTop, 325);
+});
+
+test("显字未结束时先读取已归档回复，结束后才替换流式气泡", async (t) => {
+  const animation = Promise.withResolvers<void>();
+  const archiveRead = Promise.withResolvers<void>();
+  const { view, messages } = fixture(t, { beforeLast: async () => archiveRead.resolve() });
+  messages[11] = { ...messages[11]!, role: "assistant", content: "整条归档回复" };
+  view.vueMessages.value = [{ id: "live", role: "assistant", who: "助手", stream: true, content: "整条归" }];
+  const refreshed = view.reloadWindowKeepingScroll({ beforeApply: animation.promise });
+  await archiveRead.promise;
+  await setImmediate();
+  assert.equal(view.vueMessages.value[0]?.content, "整条归");
+  animation.resolve();
+  assert.equal(await refreshed, true);
+  assert.equal(view.vueMessages.value.at(-1)?.content, "整条归档回复");
+  assert.ok(view.vueMessages.value.every(row => !row.stream));
 });
 
 test("旧请求与尚未执行的回位都不能动新会话；即使又回到相同 ID 也算新世代", async (t) => {

@@ -395,6 +395,23 @@ func ompLastUser(ctx context.Context, dir, cwd, sessionID string) (string, error
 	return "", err
 }
 
+// 按活动分支计数，保留纯附件轮次，也不把分片当作多条用户消息。
+func (j *ompJournal) userTurns(ctx context.Context) (int, error) {
+	r := &ompReverseLines{j: j, pending: j.info.Size()}
+	entry, _, _, err := r.activeLeaf(ctx)
+	turns := 0
+	for err == nil {
+		if entry.Type == "message" && entry.Message.Role == "user" {
+			turns++
+		}
+		entry, _, _, err = r.parent(ctx, entry.ParentID)
+	}
+	if err != io.EOF {
+		return 0, err
+	}
+	return turns, j.readableSnapshot()
+}
+
 var ompCursorKey = sync.OnceValues(func() ([32]byte, error) {
 	var key [32]byte
 	_, err := rand.Read(key[:])

@@ -82,15 +82,16 @@ func claimManagementJob(t *testing.T, d runnerConversationTestDevice, body strin
 	job := runnerConversationTestJob(t, d.conversation(http.MethodPost, "", body))
 	w := d.conversation(http.MethodGet, "/next", "")
 	wantRunnerConversationCode(t, w, http.StatusOK)
+	type claimRequest runnerConversationRequest
 	item := decodeBody[struct {
 		ID string `json:"id"`
-		runnerConversationRequest
+		claimRequest
 	}](t, w)
 	var request runnerConversationRequest
 	if err := json.Unmarshal([]byte(body), &request); err != nil {
 		t.Fatal(err)
 	}
-	if "/"+item.ID != job || item.runnerConversationRequest != request {
+	if "/"+item.ID != job || runnerConversationRequest(item.claimRequest) != request {
 		t.Fatalf("领取到错误的任务元组: %s", w.Body)
 	}
 	wantRunnerConversationCode(t, d.conversation(http.MethodPut, job+"/approval", conversationAsk), http.StatusConflict)

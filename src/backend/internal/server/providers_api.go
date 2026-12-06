@@ -178,6 +178,23 @@ func (s *Server) listProviders(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, views)
 }
 
+func (s *Server) getProviderAPIKey(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	if !localRequest(r) {
+		writeError(w, http.StatusForbidden, "unauthorized", "读取渠道密钥需要同源请求")
+		return
+	}
+	provider, found := s.providerByID(r.PathValue("provider_id"))
+	if !found {
+		writeError(w, http.StatusNotFound, "not_found", "渠道不存在")
+		return
+	}
+	// 编辑器显示写在渠道配置里的值。运行时的环境变量回退由 providers 处理。
+	writeJSON(w, http.StatusOK, struct {
+		APIKey string `json:"api_key"`
+	}{APIKey: provider.APIKey})
+}
+
 func (s *Server) createProvider(w http.ResponseWriter, r *http.Request) {
 	var req CreateProviderReq
 	if !decodeJSON(w, r, &req) {

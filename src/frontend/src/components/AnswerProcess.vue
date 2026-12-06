@@ -14,6 +14,8 @@ const action = computed(() => expanded.value ? "收起过程" : "查看过程");
 const last = computed(() => props.group.rows[props.group.rows.length - 1]);
 const signature = computed(() => assistantIdentity(last.value.msg.who, last.value.displayIdx));
 const live = computed(() => last.value.msg.stream || (!!props.rerollingId && last.value.msg.messageId === props.rerollingId));
+const hasTool = computed(() => props.group.rows.some(({ msg }) =>
+  (!props.rerollingId || msg.messageId !== props.rerollingId) && (msg.tool || msg.tools?.length || msg.kind === "tool_run")));
 const steps = computed(() => answerSteps(props.group, expanded.value, props.liveHasBody, props.rerollingId));
 </script>
 
@@ -24,6 +26,7 @@ const steps = computed(() => answerSteps(props.group, expanded.value, props.live
       <VBtn class="process-toggle" variant="text" size="small" :aria-label="`${label} · ${action}`" :aria-live="live ? 'polite' : undefined"
         :aria-expanded="expanded" :aria-controls="detailId" @click="expanded = !expanded">
         <span class="process-chevron" :class="{ expanded }" aria-hidden="true" v-html="ICONS.chevronRight"></span>
+        <span v-if="hasTool" class="chat-step-icon" aria-hidden="true" v-html="ICONS.wrench"></span>
         <span>{{ label }}</span><span class="process-action"> · {{ action }}</span>
       </VBtn>
     </div>
@@ -37,7 +40,7 @@ const steps = computed(() => answerSteps(props.group, expanded.value, props.live
 .answer-process { min-width: 0; }
 .answer-byline { display: flex; flex-wrap: wrap; align-items: center; gap: 0 0.65em; }
 #app .answer-byline .process-toggle { max-width: 100%; min-width: 0; height: auto; min-height: var(--chat-action); padding-inline: 0.3em; font-size: var(--md-type-label-medium); color: var(--md-on-surface-variant); text-transform: none; letter-spacing: normal; }
-.process-toggle :deep(.v-btn__content) { min-width: 0; white-space: normal; overflow-wrap: anywhere; flex-wrap: wrap; justify-content: flex-start; text-align: start; }
+.process-toggle :deep(.v-btn__content) { min-width: 0; white-space: normal; overflow-wrap: anywhere; flex-wrap: wrap; gap: 0.1em 0.35em; justify-content: flex-start; text-align: start; }
 .process-chevron { display: inline-flex; align-self: center; }
 .process-chevron.expanded { transform: rotate(90deg); }
 .process-action { white-space: pre; }

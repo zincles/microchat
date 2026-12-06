@@ -41,6 +41,17 @@ func remoteOMP(ctx context.Context, binary, cwd string, req remoteRequest, ask a
 		view, err := readOMPRemotePage(ctx, dir, cwd, req.SessionID, req.Before)
 		view.Title = ""
 		return view, err
+	case "session_info":
+		journal, err := findOMPJournal(ctx, dir, cwd, req.SessionID)
+		if err != nil {
+			return remoteView{}, err
+		}
+		defer journal.file.Close()
+		turns, err := journal.userTurns(ctx)
+		if err != nil {
+			return remoteView{}, err
+		}
+		return remoteView{Info: &remoteSessionInfo{Turns: turns, UpdatedAt: formatWorkspaceTime(journal.info.ModTime())}}, nil
 	case "rename":
 		return renameOMP(ctx, binary, dir, cwd, req.SessionID, req.Title)
 	case "delete":

@@ -56,10 +56,12 @@ const compactTab = ref("preview");
 // 切 tab 报给 App：压缩树看着才拉全量账本（窗口化的内存账，见 App.refreshTree）。
 function selectTab(t: unknown): void { tab.value = String(t ?? ""); emit("tab", tab.value); }
 const blocks = ref(""); // 压缩面板上的块数输入（空 = 用配置默认）
+const blockCount = computed(() => String(blocks.value).trim() ? Number(blocks.value) : null);
+const invalidBlocks = computed(() => blockCount.value !== null && (!Number.isSafeInteger(blockCount.value) || blockCount.value < 1));
+const compactControlsLocked = computed(() => !props.sessionId || props.sessionLoading || props.compactPreviewLoading || props.compactStarting);
 function doCompact(): void {
-  if (props.compactStarting || !props.sessionId) return;
-  const n = Number(blocks.value);
-  emit("compact", Number.isFinite(n) && n > 0 ? Math.floor(n) : null);
+  if (compactControlsLocked.value || invalidBlocks.value) return;
+  emit("compact", blockCount.value);
 }
 // 载荷预览开关（2026-11-04 用户定）：关掉后不请求 /outgoing，载荷 tab 只显示"已关闭"。
 const preview = ref(payloadPreviewOn());
@@ -200,15 +202,15 @@ function closeCompactPayload(): void {
   compactInfo.value = {};
   cpOpenMap.value = new Map();
 }
+watch(blockCount, closeCompactPayload);
 function setCompactWire(result?: PayloadPreview | null): void {
   compactInfo.value = result ?? {};
   cpOpenMap.value = new Map(); // 换一发 ⇒ 开合回到默认（长块默认折叠）
 }
 // previewCompact：把面板上那个块数（空 = 用配置默认）交给 App 去问后端。
 function previewCompact(): void {
-  if (props.compactPreviewLoading || !props.sessionId) return;
-  const n = Number(blocks.value);
-  emit("compact-payload", Number.isFinite(n) && n > 0 ? Math.floor(n) : null);
+  if (compactControlsLocked.value || invalidBlocks.value) return;
+  emit("compact-payload", blockCount.value);
 }
 
 defineExpose({ setTables, setTree, setCompactWire });
@@ -339,27 +341,30 @@ defineExpose({ setTables, setTree, setCompactWire });
       <VTabsWindow v-model="compactTab" class="compact-subwindow">
         <VTabsWindowItem value="preview">
           <div class="compact-preview-pane">
+      <div class="workspace-section-head"><h2>压缩历史</h2></div>
+      <p class="workspace-action-note">预览只查看范围和请求；开始压缩才调用模型。原始消息始终保留。</p>
       <div class="ctree-actions">
         <VTextField
           v-model="blocks"
           class="blocks-input"
-          :disabled="!sessionId"
+          :disabled="compactControlsLocked"
           type="number"
           min="1"
           density="compact"
           variant="outlined"
           hide-details
-          label="本次块数"
+          label="对话块数"
+          :error="invalidBlocks"
           :placeholder="defaultBlocks ? `默认 ${defaultBlocks}` : '使用默认值'"
           persistent-placeholder
           @keydown.enter.prevent="doCompact"
         />
         <div class="compact-actions-buttons">
-          <VBtn :loading="compactPreviewLoading" :disabled="!sessionId || compactPreviewLoading" variant="tonal" size="small" title="预览本次压缩请求，不调用模型、不写入摘要" @click="previewCompact">预览压缩请求</VBtn>
-          <VBtn :loading="compactStarting" :disabled="!sessionId || compactStarting" color="primary" variant="flat" size="small" title="调用模型生成摘要，成功后写入本次压缩结果" @click="doCompact">开始压缩</VBtn>
+          <VBtn :loading="compactPreviewLoading" :disabled="compactControlsLocked || invalidBlocks" variant="tonal" size="small" title="预览本次压缩请求，不调用模型、不写入摘要" @click="previewCompact">预览压缩请求</VBtn>
+          <VBtn :loading="compactStarting" :disabled="compactControlsLocked || invalidBlocks" color="primary" variant="flat" size="small" title="调用模型生成摘要，成功后写入本次压缩结果" @click="doCompact">开始压缩</VBtn>
         </div>
       </div>
-      <p class="workspace-action-note">预览可检查范围和请求。开始压缩会生成摘要，原始消息保留。</p>
+      <p v-if="invalidBlocks" class="workspace-action-note text-error" role="alert">请输入大于 0 的整数，或留空使用默认块数。</p>
       <div v-if="compactWire" id="compact-payload">
         <div class="cp-head">
           <span class="cp-title">本次压缩请求</span>
@@ -397,7 +402,10 @@ defineExpose({ setTables, setTree, setCompactWire });
         <div v-if="!tree" class="workspace-empty" role="status"><strong>暂无压缩结构</strong><p>建立会话并加载历史后，这里会显示消息与摘要的覆盖关系。</p></div>
         <template v-else>
         <div class="ctree-head">
-          <span v-if="totals" class="ctree-total">原文 {{ totals.rawChars }} 字 · 历史发送量 ≈{{ totals.sent }} tokens</span>
+          <div class="ctree-overview">
+            <h3>消息与摘要</h3>
+            <span v-if="totals" class="ctree-total">原文 {{ totals.rawChars.toLocaleString() }} 字 · 历史发送量约 {{ totals.sent.toLocaleString() }} tokens</span>
+          </div>
           <!-- 一键折叠（2026-10-29 用户定）。**只折叠、没有展开** —— 与载荷页同一个口径：
                收起是收拾，铺开是倾泻（这一页里常有一整份 system prompt 压出来的摘要）。
                全收起来了就禁用，不留一个"点了没反应"的样子。 -->
@@ -411,13 +419,14 @@ defineExpose({ setTables, setTree, setCompactWire });
             @click="collapseCompact"
           >折叠全部</VBtn>
         </div>
-        <CompactTree
+        <p v-if="!tree.length" class="workspace-action-note" role="status">当前会话还没有历史消息。</p>
+        <CompactTree v-else
           v-model:collapsed="treeCollapsed"
           :nodes="tree"
           :undo-loading-id="undoLoadingId"
           @undo="(id) => emit('undo', id)"
         />
-        <div class="ctree-legend">▾ 展开或折叠 · <i class="ctree-tag">发</i> 用于出站装配 · <i class="ctree-tag dirty">脏</i> 覆盖内容已改动，摘要仍沿用</div>
+        <div v-if="tree.length" class="ctree-legend">点击摘要查看覆盖范围。<i class="ctree-tag">发</i> 表示会发送给模型；<i class="ctree-tag dirty">脏</i> 表示原文已修改，但仍沿用该摘要。</div>
         </template>
       </template>
           </div>
