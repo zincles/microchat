@@ -9,21 +9,26 @@ import type { ModelBrowseMode, ModelChoice, ModelGroup } from "../utils/format.t
 import CloseButton from "./CloseButton.vue";
 import ModelIcon from "./ModelIcon.vue";
 
-const { groups, selected, loading, placeholder = "选择模型", menuName = "model", triggerId } = defineProps<{
+const { groups, selected, loading, placeholder = "选择模型", menuName = "model", triggerId, defaultModel, savingDefault, refreshing } = defineProps<{
   groups: ModelGroup[];
   selected: string;
   loading?: boolean;
   placeholder?: string;
   menuName?: "model" | "image-model";
   triggerId?: string;
+  defaultModel?: string;
+  savingDefault?: string;
+  refreshing?: boolean;
 }>();
 const emit = defineEmits<{
   select: [value: string];
   "edit-channel": [id: string];
   "add-channel": [];
+  "refresh-channels": [];
+  "save-model-default": [value: string];
+  open: [];
 }>();
 defineSlots<{
-  "current-action"?(): unknown;
   actions?(props: { close: () => void }): unknown;
 }>();
 
@@ -82,21 +87,11 @@ const modelTabs = computed(() => [
 ]);
 const selectedModelGroup = computed(() => browseGroups.value.find((g) => g.id === modelGroupId.value));
 const selectedModelTab = computed(() => selectedModelGroup.value?.id ?? "");
-const editChannelID = computed(() => {
-  const target = modelBrowse.value === "channel" ? selectedModelGroup.value?.items[0]?.value : undefined;
-  return parseModelKey(target ?? selected)?.provider ?? "";
-});
-const editChannelLabel = computed(() => {
-  if (!editChannelID.value) return "编辑渠道";
-  const group = modelBrowse.value === "channel" ? selectedModelGroup.value : undefined;
-  const channel = group?.label || curModelChoice.value?.alias || curModelChoice.value?.provider_name || editChannelID.value;
-  return `编辑渠道：${channel}`;
-});
-
-function openChannelEditor(): void {
-  if (!editChannelID.value) return;
+function openChannelEditor(value: string): void {
+  const channel = parseModelKey(value)?.provider;
+  if (!channel) return;
   close();
-  emit("edit-channel", editChannelID.value);
+  emit("edit-channel", channel);
 }
 
 function openNewChannel(): void {
@@ -202,6 +197,7 @@ function toggleModel(): void {
   modelQuery.value = "";
   modelGroupId.value = "";
   modelActive.value = -1;
+  emit("open");
   // 打开就聚焦搜索框：几百个模型，第一次动作必然是打字。
   nextTick(() => { if (modelOpen.value) modelSearchEl.value?.focus({ preventScroll: true }); });
 }
@@ -209,12 +205,6 @@ function pickModel(value: string): void {
   close();
   // 点当前那一项 = 什么都不做（别为了一次误点发一个 PATCH）。
   if (value && value !== selected) emit("select", value);
-}
-function modelItemDetail(model: ModelChoice): string {
-  const upstream = model.upstream_id !== model.label ? model.upstream_id : "";
-  if (modelBrowse.value === "channel") return upstream;
-  const channel = model.alias || model.provider_name;
-  return upstream ? `${channel} · ${upstream}` : channel;
 }
 function flatItemAt(index: number): ModelChoice | null {
   for (const g of visibleGroups.value) {
@@ -295,11 +285,13 @@ function onMenuEscape(event: KeyboardEvent): void {
       <VCard v-if="modelOpen" :id="panelId" v-click-outside="outside" class="agent-menu model-menu" role="dialog" :aria-labelledby="titleId" @focusout="onFocusOut">
         <div class="model-menu-head">
           <h2 :id="titleId">{{ placeholder }}</h2>
-          <VBtnToggle class="ui-mode-switch model-browse" :model-value="modelBrowse" mandatory variant="text"
-            role="group" aria-label="模型分组方式" @update:model-value="setModelBrowse">
-            <VBtn value="owner" :aria-pressed="modelBrowse === 'owner'">按归属</VBtn>
-            <VBtn value="channel" :aria-pressed="modelBrowse === 'channel'">按渠道</VBtn>
-          </VBtnToggle>
+          <VBtn class="model-action" icon variant="text" type="button" title="新增渠道" aria-label="新增渠道" @click="openNewChannel">
+            <span class="model-action-icon" aria-hidden="true" v-html="ICONS.plus" />
+          </VBtn>
+          <VBtn class="model-action" icon variant="text" type="button" :loading="refreshing"
+            title="刷新所有渠道的模型列表" aria-label="刷新所有渠道的模型列表" @click="emit('refresh-channels')">
+            <span class="model-action-icon" aria-hidden="true" v-html="ICONS.refresh" />
+          </VBtn>
           <CloseButton label="关闭模型选择器" @click="close" />
         </div>
         <input
@@ -311,99 +303,94 @@ function onMenuEscape(event: KeyboardEvent): void {
           aria-label="搜索模型"
           role="combobox"
           aria-expanded="true"
+          aria-haspopup="grid"
           :aria-controls="listId"
           aria-autocomplete="list"
           :aria-activedescendant="modelActive >= 0 ? optionId(modelActive) : undefined"
           @keydown="onModelKey"
         />
-        <div
-          ref="modelTabsEl"
-          class="model-group-tabs"
-          role="tablist"
-          :aria-label="modelBrowse === 'owner' ? '按归属筛选模型' : '按渠道筛选模型'"
-          @pointerdown="onTabsPointerDown"
-          @wheel="onTabsWheel"
-          @dragstart.prevent
-        >
-          <button
-            v-for="tab in modelTabs"
-            :key="tab.id"
-            type="button"
-            role="tab"
-            class="model-group-tab"
-            :class="{ active: selectedModelTab === tab.id }"
-            :aria-selected="selectedModelTab === tab.id"
-            :aria-controls="groupPanelId"
-            :title="`${tab.label}（${tab.count} 个模型）`"
-            :tabindex="selectedModelTab === tab.id ? 0 : -1"
-            @keydown.right.prevent="moveModelTab(1)"
-            @keydown.left.prevent="moveModelTab(-1)"
-            @click="selectModelTab(tab.id)"
+        <div class="model-filter-bar">
+          <VBtnToggle class="ui-mode-switch model-browse" :model-value="modelBrowse" mandatory variant="text"
+            role="group" aria-label="模型分组方式" @update:model-value="setModelBrowse">
+            <VBtn value="owner" :aria-pressed="modelBrowse === 'owner'">按归属</VBtn>
+            <VBtn value="channel" :aria-pressed="modelBrowse === 'channel'">按渠道</VBtn>
+          </VBtnToggle>
+          <div
+            ref="modelTabsEl"
+            class="model-group-tabs"
+            role="tablist"
+            :aria-label="modelBrowse === 'owner' ? '按归属筛选模型' : '按渠道筛选模型'"
+            @pointerdown="onTabsPointerDown"
+            @wheel="onTabsWheel"
+            @dragstart.prevent
           >
-            <ModelIcon v-if="tab.icon" :icon="tab.icon" size="sm" />
-            {{ tab.label }}
-          </button>
+            <button
+              v-for="tab in modelTabs"
+              :key="tab.id"
+              type="button"
+              role="tab"
+              class="model-group-tab"
+              :class="{ active: selectedModelTab === tab.id }"
+              :aria-selected="selectedModelTab === tab.id"
+              :aria-controls="groupPanelId"
+              :title="`${tab.label}（${tab.count} 个模型）`"
+              :tabindex="selectedModelTab === tab.id ? 0 : -1"
+              @keydown.right.prevent="moveModelTab(1)"
+              @keydown.left.prevent="moveModelTab(-1)"
+              @click="selectModelTab(tab.id)"
+            >
+              <ModelIcon v-if="tab.icon" :icon="tab.icon" size="sm" />
+              {{ tab.label }}
+            </button>
+          </div>
         </div>
         <div :id="groupPanelId" class="model-results" role="tabpanel" :aria-label="selectedModelGroup?.label ?? '全部模型'">
-          <div :id="listId" ref="modelMenuEl" class="model-list" role="listbox" aria-label="可用模型">
+          <div :id="listId" ref="modelMenuEl" class="model-list" role="grid" aria-label="可用模型">
             <template v-for="g in visibleGroups" :key="g.id">
-              <div v-if="!selectedModelTab" class="model-group-head">
-                <span class="model-group-name">{{ g.label }}</span>
-                <span class="model-group-count">{{ g.items.length }}</span>
+              <div v-if="!selectedModelTab || modelBrowse === 'channel'" class="model-group-head" role="row">
+                <div class="model-group-name" role="gridcell">
+                  <button v-if="g.id.startsWith('channel:')" class="model-channel-link" type="button" :title="`编辑渠道：${g.label}`"
+                    :aria-label="`编辑渠道：${g.label}`" @click="openChannelEditor(g.items[0].value)">{{ g.label }}</button>
+                  <span v-else>{{ g.label }}</span>
+                </div>
               </div>
-              <button
-                v-for="m in g.items"
-                :key="m.value"
-                :id="optionId(m.flat!)"
-                role="option"
-                :aria-selected="m.value === selected"
-                tabindex="-1"
-                type="button"
-                class="model-item"
-                :class="{ sel: m.value === selected, active: m.flat === modelActive }"
-                :title="`${m.alias || m.provider_name} / ${m.upstream_id || m.label}`"
-                @click="pickModel(m.value)"
-              >
-                <ModelIcon :icon="m.icon" :brand="m.brand" />
-                <span class="model-item-copy">
-                  <span class="model-name">{{ m.label }}</span>
-                  <span v-if="modelBrowse === 'owner' || (m.upstream_id && m.upstream_id !== m.label)" class="model-item-id">{{ modelItemDetail(m) }}</span>
-                </span>
-                <span v-if="m.value === selected" class="model-check">✓ 当前</span>
-              </button>
+              <div v-for="m in g.items" :key="m.value" :id="optionId(m.flat!)" role="row" class="model-item"
+                :aria-selected="m.value === selected" :class="{ sel: m.value === selected, active: m.flat === modelActive }">
+                <div class="model-item-main" role="gridcell">
+                  <ModelIcon :icon="m.icon" :brand="m.brand" />
+                  <div class="model-item-copy">
+                    <button class="model-select" type="button" tabindex="-1" :title="`${m.alias || m.provider_name} / ${m.upstream_id || m.label}`"
+                      @click="pickModel(m.value)">{{ m.label }}</button>
+                    <div v-if="modelBrowse === 'owner' || (m.upstream_id && m.upstream_id !== m.label)" class="model-item-id">
+                      <button v-if="modelBrowse === 'owner' && (m.alias || m.provider_name)" class="model-channel-link" type="button"
+                        :title="`编辑渠道：${m.alias || m.provider_name}`" :aria-label="`编辑渠道：${m.alias || m.provider_name}`"
+                        @click="openChannelEditor(m.value)">{{ m.alias || m.provider_name }}</button>
+                      <template v-if="m.upstream_id && m.upstream_id !== m.label"><span v-if="modelBrowse === 'owner' && (m.alias || m.provider_name)"> · </span>{{ m.upstream_id }}</template>
+                    </div>
+                  </div>
+                  <span v-if="m.value === selected" class="model-check">✓ 当前</span>
+                </div>
+                <div v-if="defaultModel !== undefined" class="model-star-cell" role="gridcell">
+                  <VBtn class="model-action model-star" :class="{ 'is-default': defaultModel === m.value }" icon variant="text" type="button"
+                    :loading="savingDefault === m.value" :aria-disabled="!!savingDefault || defaultModel === m.value"
+                    :title="defaultModel === m.value ? '新会话默认模型' : '设为默认模型'"
+                    :aria-label="`${defaultModel === m.value ? '新会话默认模型' : '设为默认模型'}：${m.label}`"
+                    @click="emit('save-model-default', m.value)">
+                    <span class="model-action-icon" aria-hidden="true" v-html="ICONS.star" />
+                  </VBtn>
+                </div>
+              </div>
             </template>
-            <div v-if="!visibleGroups.length" class="model-empty" role="status">
-              <strong>没有匹配的模型</strong>
-              <span>试试其他名称、上游 ID，或选择其他分组。</span>
+            <div v-if="!visibleGroups.length" role="row">
+              <div class="model-empty" role="gridcell">
+                <strong>没有匹配的模型</strong>
+                <span>试试其他名称、上游 ID，或选择其他分组。</span>
+              </div>
             </div>
           </div>
         </div>
-        <div class="model-menu-foot">
-          <div class="model-current-row">
-            <ModelIcon v-if="curModelChoice" :icon="curModelChoice.icon" :brand="curModelChoice.brand" />
-            <div class="model-current-copy">
-              <span>{{ selected ? '当前模型' : '模型操作' }}</span>
-              <strong v-if="selected" :title="curModelLabel">{{ curModelLabel }}</strong>
-            </div>
-            <div class="model-current-actions" role="group" aria-label="模型与渠道操作">
-              <VBtn class="model-action" type="button" icon variant="text" :disabled="!editChannelID"
-                :title="editChannelLabel" :aria-label="editChannelLabel" @click="openChannelEditor">
-                <span class="model-action-icon" aria-hidden="true" v-html="ICONS.pencil" />
-              </VBtn>
-              <VBtn class="model-action" type="button" icon variant="text" title="新增渠道" aria-label="新增渠道"
-                @click="openNewChannel">
-                <span class="model-action-icon" aria-hidden="true" v-html="ICONS.plus" />
-              </VBtn>
-              <slot name="current-action" />
-            </div>
-          </div>
-          <div class="model-footer-bar">
-            <div class="model-menu-meta">
-              <span role="status">{{ modelFlatCount }} 个模型</span>
-              <span class="model-key-hint">↑ ↓ 选择 · Enter 切换</span>
-            </div>
-            <slot name="actions" :close="close" />
-          </div>
+        <div v-if="$slots.actions" class="model-menu-foot">
+          <slot name="actions" :close="close" />
         </div>
       </VCard>
     </Transition>

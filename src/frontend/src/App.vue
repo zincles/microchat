@@ -16,7 +16,7 @@ import { createSessionDrafts, type DraftReceipt } from "./utils/sessionDrafts.ts
 import { sharedApi, previewOn, payloadPreviewOn, wantsSend, apiBaseCandidates, saveNetPrefs, lastSessionId, saveLastSession, commandMenuOn, applyTextScale, applyFonts, chromeHideOn, syncPrefs, prefsSnapshot, userName as macroUserName } from "./utils/prefs.ts";
 import { macroMap } from "./utils/macros.ts";
 import { formatDebugPayload } from "./utils/flow.ts";
-import { deletionPlanSummary, modelLabel, providerDisplayName } from "./utils/format.ts";
+import { deletionPlanSummary, modelKey, modelLabel, parseModelKey, providerDisplayName } from "./utils/format.ts";
 import ChatControls from "./components/ChatControls.vue";
 import ContextRing from "./components/ContextRing.vue";
 import AgentMenu from "./components/AgentMenu.vue";
@@ -326,30 +326,38 @@ const {
   onRefreshPreview: refreshPreview,
 });
 
-const pendingModelSelections = ref(0);
 async function selectSessionModel(value: string): Promise<void> {
-  pendingModelSelections.value++;
   try {
     await applyModelValue(value);
   } catch (err) {
     toast(`换模型失败：${errText(err)}`, "error");
-  } finally {
-    pendingModelSelections.value--;
   }
 }
 
-const savingModelDefault = ref(false);
-async function saveCurrentModelDefault(): Promise<void> {
-  const { provider, model } = sessionInfo;
-  if (!provider || !model || loadingSession.value || pendingModelSelections.value || savingModelDefault.value) return;
-  savingModelDefault.value = true;
+const defaultModel = shallowRef("");
+const savingModelDefault = shallowRef("");
+let modelDefaultRevision = 0;
+async function readModelDefault(): Promise<void> {
+  if (savingModelDefault.value) return;
+  const revision = ++modelDefaultRevision;
+  const defaults = await api.getDefaults().catch(() => null);
+  if (defaults && revision === modelDefaultRevision) {
+    defaultModel.value = defaults.provider && defaults.model ? modelKey(defaults.provider, defaults.model) : "";
+  }
+}
+async function saveModelDefault(value: string): Promise<void> {
+  const target = parseModelKey(value);
+  if (!target || savingModelDefault.value || value === defaultModel.value) return;
+  modelDefaultRevision++;
+  savingModelDefault.value = value;
   try {
-    await api.putDefaults({ provider, model });
-    toast("已将当前模型和渠道设为新会话默认", "ok");
+    await api.putDefaults(target);
+    defaultModel.value = value;
+    toast("已设为新会话默认模型", "ok");
   } catch (err) {
     toast(`保存默认模型失败：${errText(err)}`, "error");
   } finally {
-    savingModelDefault.value = false;
+    savingModelDefault.value = "";
   }
 }
 // 思考档位：Session 上的显式值（空 = 跟随模型默认）。能选哪些档由模型清单里的
@@ -536,6 +544,7 @@ const sessionSettingsId = ref<string | null>(null);
 const agentFocus = ref("");
 const quickProvider = shallowRef<QuickProvider>();
 const providerRevision = shallowRef(0);
+const refreshingChannels = shallowRef(false);
 
 function openQuickProvider(id?: string): void {
   quickProvider.value = id ? { kind: "edit", id } : { kind: "new" };
@@ -545,6 +554,26 @@ function openQuickProvider(id?: string): void {
 function onModelsChanged(): void {
   providerRevision.value++;
   fillModelSelect(true);
+}
+
+async function refreshAllChannels(): Promise<void> {
+  if (refreshingChannels.value) return;
+  refreshingChannels.value = true;
+  try {
+    const results = await api.refreshProviders();
+    const failed = results.filter((item) => item.error);
+    const synced = results.filter((item) => !item.error && !item.skipped).length;
+    if (synced) onModelsChanged();
+    if (failed.length) {
+      toast([`已刷新 ${synced} 个渠道的模型列表`, ...failed.map((item) => `${item.provider} 刷新失败：${item.error}`)].join("。"), "error");
+    } else {
+      toast(synced ? `已刷新 ${synced} 个渠道的模型列表` : "没有可刷新的模型列表", synced ? "ok" : undefined);
+    }
+  } catch (err) {
+    toast(`刷新模型列表失败：${errText(err)}`, "error");
+  } finally {
+    refreshingChannels.value = false;
+  }
 }
 
 function openAgentFlow(id: string): void {
@@ -1921,9 +1950,9 @@ onUnmounted(() => {
       </AccountPane>
       <ImageWorkspace v-if="imageOpened" v-show="imageVisible" v-model:tab="imageTab" :active="imageVisible"
         :new-draft="imageDraft" :jobs="imageJobs" :work-job="imageWorkJob" :work-group="imageGroupId"
-        :ask="askConfirm" :provider-revision="providerRevision"
+        :ask="askConfirm" :provider-revision="providerRevision" :refreshing-channels="refreshingChannels"
         @submit="submitImage" @open-work="openImageJob"
-        @edit-channel="openQuickProvider" @add-channel="openQuickProvider()">
+        @edit-channel="openQuickProvider" @add-channel="openQuickProvider()" @refresh-channels="refreshAllChannels">
         <template #sidebar-toggle>
           <SidebarToggle v-if="imageVisible && (leftHidden || leftDrawerMode)" id="sidebar-open" @click="toggleLeftFromButton" />
         </template>
@@ -1941,12 +1970,15 @@ onUnmounted(() => {
       ref="chatControlsRef"
       :workspace="workspace"
       :loading="loadingSession"
-      :model-selection-pending="pendingModelSelections > 0"
+      :default-model="defaultModel"
       :saving-model-default="savingModelDefault"
+      :refreshing-channels="refreshingChannels"
       :flow="currentAgentIsFlow"
       @select-workspace="selectWorkspace"
       @select-model="selectSessionModel"
-      @save-model-default="saveCurrentModelDefault"
+      @read-model-default="readModelDefault"
+      @save-model-default="saveModelDefault"
+      @refresh-channels="refreshAllChannels"
       @edit-channel="openQuickProvider"
       @add-channel="openQuickProvider()"
     >

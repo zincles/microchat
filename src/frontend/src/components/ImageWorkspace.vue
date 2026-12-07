@@ -20,6 +20,7 @@ const props = defineProps<{
   workJob?: ImageJob;
   workGroup?: string | null;
   providerRevision: number;
+  refreshingChannels: boolean;
   ask: (text: string, options?: ConfirmOptions) => Promise<boolean>;
 }>();
 const emit = defineEmits<{
@@ -27,6 +28,7 @@ const emit = defineEmits<{
   "open-work": [group: string];
   "edit-channel": [id: string];
   "add-channel": [];
+  "refresh-channels": [];
 }>();
 const tab = defineModel<"work" | "gallery">("tab", { required: true });
 
@@ -398,9 +400,9 @@ onUnmounted(() => {
     <header class="workspace-controls image-header">
       <slot name="sidebar-toggle" />
       <ModelPicker :groups="modelGroups" :selected="selectedModel" :loading="loadingProviders && !providers.length"
-        placeholder="选择绘图模型" menu-name="image-model" trigger-id="image-model-btn"
+        :refreshing="refreshingChannels" placeholder="选择绘图模型" menu-name="image-model" trigger-id="image-model-btn"
         @select="pickModel" @edit-channel="emit('edit-channel', $event)"
-        @add-channel="emit('add-channel')">
+        @add-channel="emit('add-channel')" @refresh-channels="emit('refresh-channels')">
         <template v-if="providerOptions.length" #actions="{ close }">
           <VBtn type="button" variant="tonal" size="small" @click="openManualModel(close)">输入模型 ID</VBtn>
         </template>

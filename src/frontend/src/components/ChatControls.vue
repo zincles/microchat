@@ -1,9 +1,8 @@
 <script setup lang="ts">
 // 左上角模型选择和侧栏开关，右上角切换聊天与工作区。
 import { ref } from "vue";
-import { VBtn, VTab, VTabs } from "vuetify/components";
+import { VTab, VTabs } from "vuetify/components";
 import type { Session } from "../api/types.ts";
-import { ICONS } from "../assets/icons.ts";
 import { modelKey } from "../utils/format.ts";
 import type { ModelGroup } from "../utils/format.ts";
 import ModelPicker from "./ModelPicker.vue";
@@ -13,8 +12,9 @@ withDefaults(defineProps<{
   workspace?: string;
   // loading：会话正在加载（模型列表也还没就位）⇒ 不拿旧/裸 id 闪一下，直接骨架。
   loading?: boolean;
-  modelSelectionPending?: boolean;
-  savingModelDefault?: boolean;
+  defaultModel: string;
+  savingModelDefault: string;
+  refreshingChannels: boolean;
   // FlowAgent 的第二个工作区是工作流。
   flow?: boolean;
 }>(), {
@@ -24,7 +24,9 @@ withDefaults(defineProps<{
 });
 const emit = defineEmits<{
   "select-model": [value: string];
-  "save-model-default": [];
+  "save-model-default": [value: string];
+  "read-model-default": [];
+  "refresh-channels": [];
   "edit-channel": [id: string];
   "add-channel": [];
   "select-workspace": [workspace: string];
@@ -53,23 +55,17 @@ defineExpose({ setSession, setModels });
       :groups="modelGroups"
       :selected="curModel"
       :loading="loading"
+      :default-model="defaultModel"
+      :saving-default="savingModelDefault"
+      :refreshing="refreshingChannels"
       trigger-id="model-btn"
       @select="emit('select-model', $event)"
       @edit-channel="emit('edit-channel', $event)"
       @add-channel="emit('add-channel')"
-    >
-      <template #current-action>
-        <VBtn
-          class="model-action" icon variant="tonal" color="primary" type="button"
-          :disabled="!curModel || loading || modelSelectionPending"
-          :loading="savingModelDefault"
-          title="设为新会话默认" aria-label="设为新会话默认"
-          @click="emit('save-model-default')"
-        >
-          <span class="model-action-icon" aria-hidden="true" v-html="ICONS.star" />
-        </VBtn>
-      </template>
-    </ModelPicker>
+      @save-model-default="emit('save-model-default', $event)"
+      @open="emit('read-model-default')"
+      @refresh-channels="emit('refresh-channels')"
+    />
     <VTabs
       :model-value="workspace"
       class="workspace-tabs"
