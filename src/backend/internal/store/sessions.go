@@ -213,19 +213,23 @@ func (s *Store) SetSessionSystemPrompt(id, systemPrompt string) error {
 	return s.execTouch("UPDATE sessions SET system_prompt = ?1 WHERE id = ?2", systemPrompt, id)
 }
 
-// RenameAgentReferences：把**所有会话**对 agent 的软引用从 old 搬到 new。
-//
-// 改名时**先搬库、再写文件**（这个顺序是刻意的，理由见 server.updateAgent 的注释）。
-// 0 行受影响很正常（还没有会话用它）⇒ 不算错。
-func (s *Store) RenameAgentReferences(oldID, newID string) (int, error) {
+// RenameAgentReferences 迁移会话中的软引用。persist 在同一写事务内发布配置，
+// 返回错误则回滚 SQLite；回调不可再次调用 Store。提交失败由调用方恢复文件。
+func (s *Store) RenameAgentReferences(oldID, newID string, persist func() error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	result, err := s.db.Exec("UPDATE sessions SET agent_id = ?1 WHERE agent_id = ?2", newID, oldID)
+	tx, err := s.db.Begin()
 	if err != nil {
-		return 0, err
+		return err
 	}
-	affected, err := result.RowsAffected()
-	return int(affected), err
+	defer tx.Rollback()
+	if _, err := tx.Exec("UPDATE sessions SET agent_id = ?1 WHERE agent_id = ?2", newID, oldID); err != nil {
+		return err
+	}
+	if err := persist(); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) execTouch(query string, args ...any) error {

@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"microchat/internal/abilities"
 	"microchat/internal/config"
 	"microchat/internal/logx"
 	"microchat/internal/macro"
@@ -117,8 +118,11 @@ type Accepted struct {
 // 顺序是刻意的：**登记（并发闸门）在写用户消息之前**（挤不进来就 409，且一个字节都还没写）；
 // 用户消息在后端失败时也留在库里（用户的话不该丢，换个模型接着聊）。
 func (s *Service) Accept(session model.Session, content string) (Accepted, error) {
-	_, _, providersConfig := s.files()
-	if err := s.checkSessionChannel(session, providersConfig); err != nil {
+	files, err := s.files()
+	if err != nil {
+		return Accepted{}, err
+	}
+	if err := s.checkSessionChannel(session, files); err != nil {
 		return Accepted{}, err
 	}
 	// 预留多条 assistant 消息的 id：用户那句在最前、最终回复在最后；中间留给工具轮。
@@ -152,7 +156,7 @@ func (s *Service) Accept(session model.Session, content string) (Accepted, error
 	}
 	// 起标题**不在这儿**：它是 title 能力的事（`title.Service.Auto`，在拿到回复之后起）——
 	// 这里只落用户那句（用户的话不该丢，换个模型接着聊）。
-	accepted, err := s.launch(session, replyID, token, providersConfig, assistantIDs, userID, storedContent)
+	accepted, err := s.launch(session, replyID, token, files, assistantIDs, userID, storedContent)
 	if err != nil {
 		if s.Notifier != nil {
 			s.Notifier.PublishSessionChanged(session.ID)
@@ -168,8 +172,11 @@ func (s *Service) Accept(session model.Session, content string) (Accepted, error
 // 与 Accept 共用 `launch`（出站定稿 + 选后端 + 丢后台）：差别只有"落不落用户那句"。
 // 空会话（0 条消息）⇒ InvalidError（没历史发什么，system prompt 自己不算一轮）。
 func (s *Service) Resend(session model.Session) (Accepted, error) {
-	_, _, providersConfig := s.files()
-	if err := s.checkSessionChannel(session, providersConfig); err != nil {
+	files, err := s.files()
+	if err != nil {
+		return Accepted{}, err
+	}
+	if err := s.checkSessionChannel(session, files); err != nil {
 		return Accepted{}, err
 	}
 	messages, err := s.Store.ListMessages(session.ID)
@@ -197,13 +204,13 @@ func (s *Service) Resend(session model.Session) (Accepted, error) {
 			break
 		}
 	}
-	return s.launch(session, replyID, token, providersConfig, assistantIDs, replyID, lastUser)
+	return s.launch(session, replyID, token, files, assistantIDs, replyID, lastUser)
 }
 
 // Flow 由各节点选渠道，会话渠道可以不参与本次执行。
-func (s *Service) checkSessionChannel(session model.Session, channels config.ProvidersConfig) error {
-	if p, ok := channels.Get(session.Provider); ok && p.Disabled {
-		if _, isFlow := s.flowAgentOf(session); !isFlow {
+func (s *Service) checkSessionChannel(session model.Session, files *configSnapshot) error {
+	if p, ok := files.providers.Get(session.Provider); ok && p.Disabled {
+		if _, isFlow := files.flowAgentOf(session); !isFlow {
 			return store.InvalidError("当前渠道已停用，请切换模型或重新启用渠道")
 		}
 	}
@@ -211,24 +218,24 @@ func (s *Service) checkSessionChannel(session model.Session, channels config.Pro
 }
 
 // launch：出站定稿 + 选后端 + 丢给后台跑。调用方已登记（Begin 过了）⇒ 失败摘登记。
-func (s *Service) launch(session model.Session, replyID string, token uint64, providersConfig config.ProvidersConfig,
+func (s *Service) launch(session model.Session, replyID string, token uint64, files *configSnapshot,
 	assistantIDs []string, runID, input string) (Accepted, error) {
 	// FlowAgent 不经过普通 Chat 的单请求装配：图自己决定每个 LLM 节点的 messages。
-	if agent, ok := s.flowAgentOf(session); ok {
-		chosen := providers.SelectBackend(session.Provider, session.Model, providersConfig)
+	if agent, ok := files.flowAgentOf(session); ok {
+		chosen := providers.SelectBackend(session.Provider, session.Model, files.providers)
 		if s.Notifier != nil {
 			s.Notifier.PublishSessionChanged(session.ID)
 		}
-		go s.runFlow(session, replyID, token, runID, input, agent, providersConfig, "")
+		go s.runFlow(session, replyID, token, runID, input, agent, files.providers, "")
 		return Accepted{Backend: chosen.Name, Turn: statusView(s.Turns.Status(session.ID))}, nil
 	}
 	// 出站**此刻定稿**（受理时捕获的上文）：后台不再重算，期间别人改了库也不影响这一轮
-	outgoing, messages, err := s.Outgoing(session)
+	outgoing, messages, err := s.outgoing(session, files)
 	if err != nil {
 		s.Turns.Stop(session.ID)
 		return Accepted{}, err
 	}
-	call, err := s.prepareChat(session, outgoing, messages, providersConfig, nil)
+	call, err := s.prepareChat(session, outgoing, messages, files, nil)
 	if err != nil {
 		s.Turns.StopToken(session.ID, token)
 		return Accepted{}, err
@@ -236,12 +243,12 @@ func (s *Service) launch(session model.Session, replyID string, token uint64, pr
 	if s.Notifier != nil {
 		s.Notifier.PublishSessionChanged(session.ID)
 	}
-	go s.run(session, replyID, token, call, time.Now(), assistantIDs, runID)
+	go s.run(session, replyID, token, call, files, time.Now(), assistantIDs, runID)
 	return Accepted{Backend: call.backend.Name, Turn: statusView(s.Turns.Status(session.ID))}, nil
 }
 
 // run：后台那半程 —— **整段拿到才 INSERT**（用受理时定好的 id）。
-func (s *Service) run(session model.Session, replyID string, token uint64, call preparedChat,
+func (s *Service) run(session model.Session, replyID string, token uint64, call preparedChat, files *configSnapshot,
 	started time.Time, assistantIDs []string, runID string) {
 	sessionID := session.ID
 	// 一个 run 可以发出多次上游请求。每次回填单独挂号，终态后释放同一轮的闸门。
@@ -287,7 +294,7 @@ func (s *Service) run(session model.Session, replyID string, token uint64, call 
 		// 与重载存档共用调用/结果的展开，保留本轮内存中的推理续传项。
 		continuation, _ := state.OutgoingMessage(message)
 		continuation.Exchange = result.Exchange
-		next := wireMessages(s.renderMacros(session, []state.Outgoing{continuation}), map[string]string{message.ID: result.Reasoning}, nil)
+		next := wireMessages(renderMacros(files.macroValues(session), []state.Outgoing{continuation}), map[string]string{message.ID: result.Reasoning}, nil)
 		request.Messages = append(request.Messages, next...)
 		guard.Succeed()
 	}
@@ -412,12 +419,20 @@ func toolNames(tools []providers.Tool) []string {
 // Outgoing 装配普通 Agent 的模型上下文。pending 只在预演时追加。
 // 同时返回参与装配的历史，供思考回放与用量统计使用。
 func (s *Service) Outgoing(session model.Session, pending ...model.Message) ([]state.Outgoing, []model.Message, error) {
+	files, err := s.files()
+	if err != nil {
+		return nil, nil, err
+	}
+	return s.outgoing(session, files, pending...)
+}
+
+func (s *Service) outgoing(session model.Session, files *configSnapshot, pending ...model.Message) ([]state.Outgoing, []model.Message, error) {
 	messages, err := s.Store.ListMessages(session.ID)
 	if err != nil {
 		return nil, nil, err
 	}
 	messages = append(messages, pending...)
-	outgoing, err := s.assembleMessages(session, messages)
+	outgoing, err := s.assembleMessages(session, messages, files)
 	return outgoing, messages, err
 }
 
@@ -425,25 +440,25 @@ func (s *Service) Outgoing(session model.Session, pending ...model.Message) ([]s
 //
 // 序号在这儿整段重编一遍（`store.IndexMessages`：对已编过号的那些是幂等的）——
 // **"下一个序号是多少"也只有这一处算**，别在别处再写一遍。
-func (s *Service) assembleMessages(session model.Session, messages []model.Message) ([]state.Outgoing, error) {
+func (s *Service) assembleMessages(session model.Session, messages []model.Message, files *configSnapshot) ([]state.Outgoing, error) {
 	store.IndexMessages(messages)
 	summaries, err := s.Store.ListSummaries(session.ID)
 	if err != nil {
 		return nil, err
 	}
-	entries, presetActive, latestUserPrompt := s.promptEntries(session, messages)
-	prompt, _ := s.systemPrompt(session, presetActive)
+	values := files.macroValues(session)
+	entries, presetActive, latestUserPrompt := s.promptEntries(session, messages, files.agents, values)
+	prompt, _ := files.systemPrompt(session, presetActive)
 	tables := state.FromSources(session.ID, messages).Tables
-	outgoing := state.BuildOutgoingWithPromptEntries(prompt, messages, summaries, tables, s.prependState(session), entries)
+	outgoing := state.BuildOutgoingWithPromptEntries(prompt, messages, summaries, tables, files.prependState(session), entries)
 	outgoing = state.AppendLatestUserPrompt(outgoing, latestUserPrompt)
-	return s.renderMacros(session, outgoing), nil
+	return renderMacros(values, outgoing), nil
 }
 
 // promptEntries：系统提示词计划与仅对本轮最新 user message 生效的补充文本。
 // Agent 绑定预设时，预设接管系统提示词，但最新用户消息片段仍独立追加。
 // 第二个返回值表示预设是否生效；第三个是最新用户消息的临时补充。
-func (s *Service) promptEntries(session model.Session, messages []model.Message) ([]config.PromptEntry, bool, string) {
-	_, agents, _ := s.files()
+func (s *Service) promptEntries(session model.Session, messages []model.Message, agents config.AgentsConfig, values map[string]string) ([]config.PromptEntry, bool, string) {
 	agent, ok := agents.Get(session.AgentID)
 	if !ok {
 		return nil, false, ""
@@ -468,7 +483,7 @@ func (s *Service) promptEntries(session model.Session, messages []model.Message)
 		}
 	}
 	extracted, err := tavern.Extract(data, tavern.ExtractOptions{
-		Values: s.MacroValues(session), LastUserMessage: lastUser,
+		Values: values, LastUserMessage: lastUser,
 	})
 	if err != nil {
 		logx.Warnf("会话 %s 的 Agent 预设 %q 求值失败（回落 Agent 提示词）：%v", shortID(session.ID), agent.PresetID, err)
@@ -486,9 +501,8 @@ func (s *Service) promptEntries(session model.Session, messages []model.Message)
 
 // prependState：这个会话的 Agent 开了 `prepend_state` 才往用户句首贴 `<current_state>`。
 // 缺省关（只有 RP 这类 Agent 需要；`nil` = 没写 = 关）。
-func (s *Service) prependState(session model.Session) bool {
-	_, agents, _ := s.files()
-	agent, ok := agents.Get(session.AgentID)
+func (files *configSnapshot) prependState(session model.Session) bool {
+	agent, ok := files.agents.Get(session.AgentID)
 	return ok && agent.PrependState != nil && *agent.PrependState
 }
 
@@ -503,6 +517,10 @@ func (s *Service) prependState(session model.Session) bool {
 // 摘掉的**永远是最后一条**（重摇只针对"当前路径上的最后一条 assistant 消息"）；
 // 尾条不是 assistant ⇒ 报错（那是"重发"，不是重摇）。
 func (s *Service) RerollMessages(session model.Session) ([]providers.ChatMessage, error) {
+	files, err := s.files()
+	if err != nil {
+		return nil, err
+	}
 	messages, err := s.Store.ListMessages(session.ID)
 	if err != nil {
 		return nil, err
@@ -511,14 +529,13 @@ func (s *Service) RerollMessages(session model.Session) ([]providers.ChatMessage
 		return nil, errors.New("这条会话的最后一条不是 assistant 回复，没有什么可重摇的")
 	}
 	kept := messages[:len(messages)-1]
-	outgoing, err := s.assembleMessages(session, kept)
+	outgoing, err := s.assembleMessages(session, kept, files)
 	if err != nil {
 		return nil, err
 	}
-	_, _, channels := s.files()
-	chosen := providers.SelectBackend(session.Provider, session.Model, channels)
+	chosen := providers.SelectBackend(session.Provider, session.Model, files.providers)
 	wire := providers.ForModel(chosen.Provider, session.Model, s.Store.ModelRoute)
-	tools, err := s.toolsFor(session, chosen, wire.EffectiveProtocol(), channels)
+	tools, err := toolsFor(session, chosen, wire.EffectiveProtocol(), files)
 	if err != nil {
 		return nil, err
 	}
@@ -528,26 +545,28 @@ func (s *Service) RerollMessages(session model.Session) ([]providers.ChatMessage
 // MacroValues：当前会话可用的**只读替换宏**的值（user_name / char_name / model …）。
 //
 // 与 `<state>` 完全分开：宏没有 setter、没有作用域、没有历史；只在这里供出站/预览查表。
-func (s *Service) MacroValues(session model.Session) map[string]string {
-	prefs, err := config.LoadPrefs(s.Paths)
+func (s *Service) MacroValues(session model.Session) (map[string]string, error) {
+	files, err := s.files()
 	if err != nil {
-		prefs = config.DefaultPrefs()
+		return nil, err
 	}
-	_, agents, _ := s.files()
+	return files.macroValues(session), nil
+}
+
+func (files *configSnapshot) macroValues(session model.Session) map[string]string {
 	agentName := ""
-	if agent, ok := agents.Get(session.AgentID); ok {
+	if agent, ok := files.agents.Get(session.AgentID); ok {
 		agentName = agent.Name
 		if strings.TrimSpace(agentName) == "" {
 			agentName = agent.ID
 		}
 	}
-	return macro.Values(prefs.UserName, agentName, session.Model)
+	return macro.Values(files.prefs.UserName, agentName, session.Model)
 }
 
 // renderMacros：**只在这里**（以及 ContextUsage）把出站文本里的宏换成值。
 // 存库、接口回包、前端编辑框都保持 `{{...}}` 原文 —— 这是“原文进库”的唯一口径。
-func (s *Service) renderMacros(session model.Session, outgoing []state.Outgoing) []state.Outgoing {
-	values := s.MacroValues(session)
+func renderMacros(values map[string]string, outgoing []state.Outgoing) []state.Outgoing {
 	for index := range outgoing {
 		outgoing[index].Content = macro.Render(outgoing[index].Content, values)
 	}
@@ -568,38 +587,44 @@ func (s *Service) reasoningTable(messages []model.Message, replay bool) map[stri
 // 回的是 `providers.LastPayload` 同形状（method/url/headers/体；密钥打码）——
 // 与 (a) `GET /debug/last-payload` 同一支笔（`Snapshot`），两份对得上才叫调试可靠。
 func (s *Service) PreviewWire(session model.Session, content string) (providers.LastPayload, error) {
-	_, agents, providersConfig := s.files()
+	files, err := s.files()
+	if err != nil {
+		return providers.LastPayload{}, err
+	}
 	// 合成消息的 id 只用来**定序**（`IndexMessages` 按 id 排）：`preview-1` < `preview-2`。
 	pending := []model.Message{{ID: "preview-2", SessionID: session.ID, Role: model.RoleUser, Content: content}}
 	// 草稿（这条会话**还不存在**）：`POST /sessions` 会把 agent 的"首段对话"插成第一条 assistant ——
 	// 预演必须把它算进去，不然"预演 = 真发"这条不变量当场破（真发那条会多出一条 assistant）。
 	// 已存在的会话不用模拟：首段已经在库里了。
 	if existing, err := s.Store.GetSession(session.ID); err == nil && existing == nil {
-		if first := agents.FirstMessageOf(session.AgentID); first != "" {
+		if first := files.agents.FirstMessageOf(session.AgentID); first != "" {
 			greeting := model.Message{ID: "preview-1", SessionID: session.ID, Role: model.RoleAssistant, Content: first}
 			pending = append([]model.Message{greeting}, pending...)
 		}
 	}
-	outgoing, messages, err := s.Outgoing(session, pending...)
+	outgoing, messages, err := s.outgoing(session, files, pending...)
 	if err != nil {
 		return providers.LastPayload{}, err
 	}
-	return s.buildWire(session, outgoing, messages, providersConfig)
+	return s.buildWire(session, outgoing, messages, files)
 }
 
 // PreviewHistoryWire："空输入点发送"会发出去的真请求 —— 现有历史、不追新句。
 // 与 Resend 共用已归档历史的装配。
 // 空会话（0 条消息）⇒ 与 Resend 同错（InvalidError），前端右栏保持空话。
 func (s *Service) PreviewHistoryWire(session model.Session) (providers.LastPayload, error) {
-	outgoing, messages, err := s.Outgoing(session)
+	files, err := s.files()
+	if err != nil {
+		return providers.LastPayload{}, err
+	}
+	outgoing, messages, err := s.outgoing(session, files)
 	if err != nil {
 		return providers.LastPayload{}, err
 	}
 	if len(messages) == 0 {
 		return providers.LastPayload{}, store.InvalidError("空会话没有历史可重发：先说一句话")
 	}
-	_, _, providersConfig := s.files()
-	return s.buildWire(session, outgoing, messages, providersConfig)
+	return s.buildWire(session, outgoing, messages, files)
 }
 
 type preparedChat struct {
@@ -610,13 +635,13 @@ type preparedChat struct {
 }
 
 // 预演和生成共用模型路由、工具清单和出站装配。
-func (s *Service) prepareChat(session model.Session, outgoing []state.Outgoing, messages []model.Message, channels config.ProvidersConfig, sources map[int]providers.MessageAnnotation) (preparedChat, error) {
-	chosen := providers.SelectBackend(session.Provider, session.Model, channels)
+func (s *Service) prepareChat(session model.Session, outgoing []state.Outgoing, messages []model.Message, files *configSnapshot, sources map[int]providers.MessageAnnotation) (preparedChat, error) {
+	chosen := providers.SelectBackend(session.Provider, session.Model, files.providers)
 	if chosen.Provider.Disabled {
 		return preparedChat{}, store.InvalidError("当前渠道已停用，请切换模型或重新启用渠道")
 	}
 	wire := providers.ForModel(chosen.Provider, session.Model, s.Store.ModelRoute)
-	tools, err := s.toolsFor(session, chosen, wire.EffectiveProtocol(), channels)
+	tools, err := toolsFor(session, chosen, wire.EffectiveProtocol(), files)
 	if err != nil {
 		return preparedChat{}, err
 	}
@@ -626,9 +651,9 @@ func (s *Service) prepareChat(session model.Session, outgoing []state.Outgoing, 
 	return preparedChat{backend: chosen, wire: wire, request: req, tools: tools}, nil
 }
 
-func (s *Service) buildWire(session model.Session, outgoing []state.Outgoing, messages []model.Message, configs config.ProvidersConfig) (providers.LastPayload, error) {
+func (s *Service) buildWire(session model.Session, outgoing []state.Outgoing, messages []model.Message, files *configSnapshot) (providers.LastPayload, error) {
 	sources := make(map[int]providers.MessageAnnotation)
-	call, err := s.prepareChat(session, outgoing, messages, configs, sources)
+	call, err := s.prepareChat(session, outgoing, messages, files, sources)
 	if err != nil {
 		return providers.LastPayload{}, err
 	}
@@ -677,20 +702,24 @@ func wireMessages(outgoing []state.Outgoing, reasoningByID map[string]string, so
 // "生效提示词由一处解析"那条规矩的落点就是这里（第二项是它的来源：底子算哪一层由它决定）。
 // 解析本身在 `state.ResolveSystemPrompt`（唯一实现，**永不返回空串**）；这里只是把现读的
 // agent 配置喂给它，没有第二份算法。
-func (s *Service) EffectiveSystemPrompt(session model.Session) (string, state.PromptSource) {
-	_, presetActive, _ := s.promptEntries(session, nil)
-	return s.systemPrompt(session, presetActive)
+func (s *Service) EffectiveSystemPrompt(session model.Session) (string, state.PromptSource, error) {
+	files, err := s.files()
+	if err != nil {
+		return "", "", err
+	}
+	_, presetActive, _ := s.promptEntries(session, nil, files.agents, files.macroValues(session))
+	prompt, source := files.systemPrompt(session, presetActive)
+	return prompt, source, nil
 }
 
-func (s *Service) systemPrompt(session model.Session, presetActive bool) (string, state.PromptSource) {
+func (files *configSnapshot) systemPrompt(session model.Session, presetActive bool) (string, state.PromptSource) {
 	if presetActive {
 		if own := strings.TrimSpace(session.SystemPrompt); own != "" {
 			return own, state.PromptFromSession
 		}
 		return "", state.PromptFromPreset
 	}
-	_, agents, _ := s.files()
-	return state.ResolveSystemPrompt(session, agents)
+	return state.ResolveSystemPrompt(session, files.agents)
 }
 
 // Status：这一轮现在的状态（进程内的事实；没登记过就是 `idle`）。
@@ -723,16 +752,35 @@ func (s *Service) Snapshot(sessionID string, from, thinkFrom int, resume *turn.S
 // Stop：按停这一轮（摘登记 + abort 后台任务）。**幂等**：没在跑也回 false。
 func (s *Service) Stop(sessionID string) bool { return s.Turns.Stop(sessionID) }
 
-// files：受理 / 生成时读一遍配置。
-//
-// 每次现读（不缓存）⇒ 改 `providers.json` / `agents.json` 立即生效，不用重启（与旧版一致）。
-// 读坏了就退回代码里的默认值：配置文件本来就可缺失，别让一轮生成因此失败。
-func (s *Service) files() (config.ChatConfig, config.AgentsConfig, config.ProvidersConfig) {
-	chatConfig, agents, providersConfig, err := config.Load(s.Paths)
+// 一次操作读一份配置，修改立即生效；已受理的出站装配和工具续传沿用同一份快照。
+type configSnapshot struct {
+	cfg       config.Config
+	agents    config.AgentsConfig
+	providers config.ProvidersConfig
+	prefs     config.Prefs
+}
+
+func (s *Service) files() (*configSnapshot, error) {
+	cfg, err := config.LoadConfig(s.Paths)
 	if err != nil {
-		return config.DefaultChat(), agents, providersConfig
+		return nil, err
 	}
-	return chatConfig, agents, providersConfig
+	agents, err := config.LoadAgents(s.Paths)
+	if err != nil {
+		return nil, err
+	}
+	if err := abilities.Validate(agents); err != nil {
+		return nil, fmt.Errorf("agents.json：%w", err)
+	}
+	channels, err := config.LoadProviders(s.Paths)
+	if err != nil {
+		return nil, err
+	}
+	prefs, err := config.LoadPrefs(s.Paths)
+	if err != nil {
+		return nil, err
+	}
+	return &configSnapshot{cfg: cfg, agents: agents, providers: channels, prefs: prefs}, nil
 }
 
 // shortID：日志与面板上认得出是哪个就够。

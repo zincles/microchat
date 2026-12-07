@@ -129,22 +129,21 @@ func (s *Service) TestFlow(ctx context.Context, flowAgent config.Agent, message,
 		return FlowTestResult{}, err
 	}
 	graph := runtimeGraph(flowAgent.Flow)
-	cfg, err := config.LoadConfig(s.Paths)
+	files, err := s.files()
 	if err != nil {
 		return FlowTestResult{}, err
 	}
-	_, _, providersConfig := s.files()
 	if strings.TrimSpace(provider) == "" {
-		provider = cfg.Defaults.Provider
+		provider = files.cfg.Defaults.Provider
 	}
 	if strings.TrimSpace(modelID) == "" {
-		modelID = cfg.Defaults.Model
+		modelID = files.cfg.Defaults.Model
 	}
 	outcome, err := s.executeFlowGraph(ctx, graph, flowRunOptions{
 		Input:           message,
 		DefaultProvider: provider,
 		DefaultModel:    modelID,
-		ProvidersConfig: providersConfig,
+		ProvidersConfig: files.providers,
 	})
 	return outcome.Result, err
 }

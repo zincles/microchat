@@ -288,7 +288,7 @@ func TestDraftOutgoingIDReachesHeaderAndSession(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	enableService(t, st)
-	server := newTestServer(st, config.DefaultConfig(), config.Paths{ConfigDir: dir, DataDir: dir})
+	server := newTestServer(st, config.Paths{ConfigDir: dir, DataDir: dir})
 
 	id := "0198ba3c-1234-7abc-8def-0123456789ab"
 	recorder := call(server, "POST", "/api/v1/outgoing", `{"id":"`+id+`","provider":"oc","model":"m","content":"你好"}`)

@@ -18,13 +18,14 @@ func (s *Server) getModelRules(w http.ResponseWriter, r *http.Request) {
 
 // putModelRules：**整份替换**规则集合（空数组 = 清空）。
 //
-// 先校验再落盘：坏规则一个字都不写。写入成功后同步 server 里的快照，
-// 让下一次 `GET /models` 立刻按新规则派生，而不是等重启。
+// 校验、读配置及落盘都在同一把配置写锁内；模型视图每次请求现读配置。
 func (s *Server) putModelRules(w http.ResponseWriter, r *http.Request) {
 	var req config.ModelRulesConfig
 	if !decodeJSON(w, r, &req) {
 		return
 	}
+	config.ConfigWrites.Lock()
+	defer config.ConfigWrites.Unlock()
 	if req.Rules == nil {
 		req.Rules = []config.ModelDefineRule{}
 	}
@@ -52,7 +53,5 @@ func (s *Server) putModelRules(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	s.config.ModelDefineRules = req.Rules
-	s.config.DisabledBuiltinModelRules = disabled
 	writeJSON(w, http.StatusOK, cfg.ModelRulesView())
 }

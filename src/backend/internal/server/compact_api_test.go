@@ -146,6 +146,26 @@ func TestCompactPreviewComputesWithoutWriting(t *testing.T) {
 	if preview.FromIdx != 1 || preview.ToIdx != 4 || preview.Merged || preview.Blocks != 2 || preview.Action == "" {
 		t.Fatalf("预览 = %+v", preview)
 	}
+	// 更改默认压缩块数后，省略 blocks 的预览当场生效。
+	for _, test := range []struct {
+		body   string
+		blocks int
+	}{
+		{`{"compact_blocks":1}`, 1},
+		{`{"compact_blocks":2}`, 2},
+	} {
+		recorder = call(box.server, "PUT", "/api/v1/config/chat", test.body)
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("更新压缩默认块数失败：%d %s", recorder.Code, recorder.Body.String())
+		}
+		recorder = call(box.server, "POST", box.path+"/compact/preview", `{}`)
+		if recorder.Code != http.StatusOK || json.Unmarshal(recorder.Body.Bytes(), &preview) != nil {
+			t.Fatalf("默认块数预览失败：%d %s", recorder.Code, recorder.Body.String())
+		}
+		if preview.Blocks != test.blocks || preview.FromIdx != 1 || preview.ToIdx != test.blocks*2 {
+			t.Fatalf("默认 %d 块，预览 = %+v", test.blocks, preview)
+		}
+	}
 	// 只算不动：摘要一行都没落
 	rows, err := box.store.ListSummaries(box.sessionID)
 	if err != nil {

@@ -31,11 +31,16 @@ func (s *Service) MaybeAutoCompact(session model.Session) {
 	if s.Compactor == nil {
 		return
 	}
-	cfg, _, _ := s.files()
+	files, err := s.files()
+	if err != nil {
+		logx.Warnf("自动压缩：读配置失败，跳过（%v）", err)
+		return
+	}
+	cfg := files.cfg.Chat
 	if !cfg.AutoCompact {
 		return // 默认关（未经验证）：要用的自己在设置里打开
 	}
-	usage, err := s.ContextUsage(session)
+	usage, err := s.contextUsage(session, files)
 	if err != nil {
 		logx.Warnf("自动压缩：算占用失败，跳过（%v）", err)
 		return
@@ -57,6 +62,7 @@ func (s *Service) MaybeAutoCompact(session model.Session) {
 		}
 		usage, err = s.ContextUsage(session)
 		if err != nil {
+			logx.Warnf("自动压缩：算占用失败，停止（%v）", err)
 			return
 		}
 		if usage.UsedTokens >= before {

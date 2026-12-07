@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -80,6 +81,45 @@ func TestSessionFavoriteRoundTripAndOrdering(t *testing.T) {
 	got, err = st.GetSession(first.ID)
 	if err != nil || got == nil || got.Favorite || got.UpdatedAt != 1 {
 		t.Fatalf("取消收藏状态/更新时间 = %+v, %v", got, err)
+	}
+}
+
+func TestRenameAgentReferencesRollsBackOnConfigWriteFailure(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "store.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	first, err := st.CreateSession("p", "m", "", "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := st.CreateSession("p", "m", "", "second")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetSessionAgent(first.ID, "old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetSessionAgent(second.ID, "new"); err != nil {
+		t.Fatal(err)
+	}
+	failed := errors.New("配置写入失败")
+	if err := st.RenameAgentReferences("old", "new", func() error { return failed }); !errors.Is(err, failed) {
+		t.Fatalf("应报告原始写入失败：%v", err)
+	}
+	for _, want := range []struct{ id, agent string }{{first.ID, "old"}, {second.ID, "new"}} {
+		got, err := st.GetSession(want.id)
+		if err != nil || got == nil || got.AgentID != want.agent {
+			t.Fatalf("回滚不得改写原有引用：%v %+v", err, got)
+		}
+	}
+	if err := st.RenameAgentReferences("old", "new", func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.GetSession(first.ID)
+	if err != nil || got == nil || got.AgentID != "new" {
+		t.Fatalf("成功写入后应迁移引用：%v %+v", err, got)
 	}
 }
 

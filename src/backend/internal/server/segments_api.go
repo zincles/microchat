@@ -36,6 +36,8 @@ func (s *Server) createSegment(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid", "段 id 太长（64 字以内）")
 		return
 	}
+	config.AgentWrites.Lock()
+	defer config.AgentWrites.Unlock()
 	presetID := strings.TrimSpace(req.PresetID)
 	presetName := ""
 	if presetID != "" {
@@ -50,7 +52,10 @@ func (s *Server) createSegment(w http.ResponseWriter, r *http.Request) {
 		}
 		presetName = preset.Filename
 	}
-	agents := s.loadAgents()
+	agents, ok := s.requireAgents(w)
+	if !ok {
+		return
+	}
 	if _, builtin := config.BuiltinSegmentByID(id); builtin {
 		writeError(w, http.StatusConflict, "conflict", "内置段 id 保留："+id+"（内置只读，换个 id）")
 		return
@@ -88,7 +93,12 @@ func (s *Server) updateSegment(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid", "内置段只读 —— 要改先「复制为自定义」")
 		return
 	}
-	agents := s.loadAgents()
+	config.AgentWrites.Lock()
+	defer config.AgentWrites.Unlock()
+	agents, ok := s.requireAgents(w)
+	if !ok {
+		return
+	}
 	index := -1
 	for i := range agents.Segments {
 		if agents.Segments[i].ID == id {
@@ -105,20 +115,21 @@ func (s *Server) updateSegment(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "invalid", "段 id 不能为空")
 			return
 		}
+		if newID != id && len([]rune(newID)) > 64 {
+			writeError(w, http.StatusBadRequest, "invalid", "段 id 太长（64 字以内）")
+			return
+		}
 		if newID != id {
 			if _, taken := agents.SegmentByID(newID); taken {
 				writeError(w, http.StatusConflict, "conflict", "段 id 被占了："+newID)
 				return
 			}
 			for i := range agents.Agents {
-				for j, ref := range agents.Agents[i].Segments {
-					if ref == id {
-						agents.Agents[i].Segments[j] = newID
-					}
-				}
-				for j, ref := range agents.Agents[i].LatestPromptSegments {
-					if ref == id {
-						agents.Agents[i].LatestPromptSegments[j] = newID
+				for _, refs := range agents.Agents[i].SegmentReferences() {
+					for j, ref := range refs {
+						if ref == id {
+							refs[j] = newID
+						}
 					}
 				}
 			}
@@ -142,7 +153,12 @@ func (s *Server) deleteSegment(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid", "内置段删不掉（内嵌在应用里）")
 		return
 	}
-	agents := s.loadAgents()
+	config.AgentWrites.Lock()
+	defer config.AgentWrites.Unlock()
+	agents, ok := s.requireAgents(w)
+	if !ok {
+		return
+	}
 	index := -1
 	for i := range agents.Segments {
 		if agents.Segments[i].ID == id {
@@ -154,7 +170,7 @@ func (s *Server) deleteSegment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 基座与能力追加段都算引用：能力里挂着的段删掉，同样是在悄悄改人格。
-	users := segmentUsers(agents, []string{id})
+	users := agents.SegmentUsers([]string{id})
 	if len(users) > 0 {
 		writeError(w, http.StatusBadRequest, "invalid", "还有 agent 在用它（"+strings.Join(users, "、")+"）—— 先把引用摘掉再删")
 		return
@@ -184,7 +200,12 @@ func (s *Server) copySegment(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid", "段 id 太长（64 字以内）")
 		return
 	}
-	agents := s.loadAgents()
+	config.AgentWrites.Lock()
+	defer config.AgentWrites.Unlock()
+	agents, ok := s.requireAgents(w)
+	if !ok {
+		return
+	}
 	if _, builtin := config.BuiltinSegmentByID(newID); builtin {
 		writeError(w, http.StatusConflict, "conflict", "内置段 id 保留："+newID)
 		return

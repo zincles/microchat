@@ -47,7 +47,7 @@ func newSandbox(t *testing.T, count int) *sandbox {
 
 	enableService(t, st)
 	box := &sandbox{db: db, sessionID: session.ID}
-	box.server = newTestServer(st, config.DefaultConfig(), config.Paths{ConfigDir: dir, DataDir: dir})
+	box.server = newTestServer(st, config.Paths{ConfigDir: dir, DataDir: dir})
 	for index := range count {
 		id := messageID(index + 1)
 		role := "user"

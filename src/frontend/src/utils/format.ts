@@ -550,7 +550,7 @@ export const ABILITY_LABELS: Record<string, string> = { title: "起标题", comp
 //
 // ⚠ 这些 id 与后端 `config.CompactTemplateSegmentID` / `config.CompactRPTemplateSegmentID` /
 // `config.TitleTemplateSegmentID` 必须逐字相同 —— 写错不报错，只是预览里少一段
-// （真正的模板仍由后端拼）。契约测试从 `src/backend/internal/config/config.go` 里读常量与内置段清单来对。
+// （真正的模板仍由后端拼）。契约测试从 `src/backend/internal/config/builtin_segments.go` 里读常量与内置段清单来对。
 // 每个在册能力都必须在这张表里（没有模板的能力，是因为它连流程都没有 —— 那就不该在册）。
 export const ABILITY_TEMPLATE_SEGMENTS: Record<string, string[]> = {
   compact: ["压缩提示词", "RP压缩提示词"],

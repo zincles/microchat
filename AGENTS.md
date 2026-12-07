@@ -80,6 +80,7 @@ data/                      运行数据，不入库，不随源码迁移
 ## 不变量（破坏了会静默出错）
 
 1. **存储是 SQLite**（不选全 JSON：崩溃安全、并发、查询都白拿）：`data/microchat.db`。手写配置只在 `config/`（**严格 JSON**：注释与尾逗号都报错——程序会整体重写）。**配置住数据目录里**（默认 `data/config/`）⇒ 备份 / 搬家只要搬 `data/` 一个目录；
+  配置修改按文件串行化完整的读、改、校验、写；只在文件缺失时取默认值，损坏文件返回错误并保留原件。保存用同目录独占临时文件及原子改名，权限 0600。
   两者路径**相对工作目录**，可用 `MICROCHAT_CONFIG_DIR` / `MICROCHAT_DATA_DIR` 覆盖。
   **界面偏好也归 `data/`**（`data/config/prefs.json` + `data/prefs/background.bin`，2026-11-01 起）——
   从前它们在浏览器 localStorage（`mc_theme` 那一串），现在服务器是权威：换设备/清缓存/装 PWA 都不丢。
@@ -116,6 +117,7 @@ data/                      运行数据，不入库，不随源码迁移
      中途按停则落一条 `status=canceled` 的当前消息（含已收到的半截正文），已完成的中间 tool 消息保留。
 5. **模型身份 = `(provider, upstream_id)`**；显示名三级回退（用户覆盖 → 上游名 → prettify）**只在后端**做。
    新建会话的 agent 取 `agents.json` 的 `default_agent`（空串/缺失都算没配 ⇒ 内置默认）。**agent 的 id** 新建时由后端生成；改名走 `PATCH /agents/{agent_id}` 的 `new_id`——一次把 `default_agent` 与所有会话的引用搬过去（软引用无外键，找不到就回落**内置默认那句**而不是回空，所以人设会悄悄换掉 —— 仍必须由这一处维护）。
+   智能体改名先校验最终目录，再在会话引用更新的 SQLite 事务中发布配置。文件写入失败回滚引用，数据库提交失败恢复旧文件。两个介质之间仍存在进程异常退出的窗口。
 6. **`data/`（含 `data/config/`）永不入库**（端口口令、连接信息、密钥、存档）。默认值全在代码里，文件缺失也能跑。`.gitignore` 只排除构建产物与依赖（`src/frontend/dist`、`node_modules`）。
 7. **HTTP API 看下面那节**（**唯一权威是路由表**）。改了接口就跑 `go -C src/backend test ./...`。
    （旧版 Rust 已删 —— 对账工具跟着一起没了 ✓ 现在只有这一份实现 ✓）
@@ -467,11 +469,9 @@ delete(AA)           # 删除
   从 ST 预设有效内容导入的段带 `imported: true` + `preset_id` + `preset_name`（文件名快照）—— 用来区分自编写与导入，删预设时可据此找出关联段（2026-11-11 用户定）。
   agent 用 `"segments": ["katex", "mcp"]` 引用（**顺序 = 追加顺序**）。拼装 = base（`system_prompt`）+ 逐段
   **纯字符串拼接**（段间空行 `\n\n`；无替换、无递归、无运行时语义 —— 同一形状永远拼出同一结果）。
-  段 id 非空且唯一；引用（基础提示词、`latest_prompt_segments`、能力）必须落地（**写入与启动读取都报错**，同 abilities 口径）；删段有守卫（还被引用 ⇒ 400 列出引用者）；
-  段改名同步所有 Agent 的这三类引用。**内置段**（2026-10-11 用户定）：正文住 `src/backend/internal/config/segments/*.md`
-  （`go:embed` 进二进制 —— **git 里可 diff、新装即得**，正是"方便提交"那一条）、**只读删不掉**（要改就「复制为自定义」）、
-  **id 保留**（用户段撞名 ⇒ 写入与启动读取都报）；`GET /agents` 的 `segments` = 内置（带 `builtin: true`，排在前）+ 用户段。
-  **目前七条**（顺序 = `builtinSegmentFiles`）：`压缩提示词` / `RP压缩提示词` / `起标题提示词` / `StateLang 语法` /
+  段 id 非空且唯一；系统提示词、最新用户消息和能力引用都必须落地。读取与写入共用 `AgentsConfig.Validate`，改名、删除守卫与校验共用 `Agent.SegmentReferences`，仍被引用的段拒绝删除。
+  **内置段** 的目录和 ID 定义住 `src/backend/internal/config/builtin_segments.go`，正文由 `go:embed` 从源码树的 `segments/*.md` 编入二进制。内置段只读、ID 保留；用户配置只保存自定义段和引用，`GET /agents` 合并展示目录并标记 `builtin: true`。
+  **目前七条**：`压缩提示词` / `RP压缩提示词` / `起标题提示词` / `StateLang 语法` /
   `合理的RolePlay` / `在RolePlay里使用StateLang` / `Markdown RolePlay相关`（后四条 2026-10-11 从用户库迁入，**一字未改**；早期那条 `current_state` 已删）。
   **能力的默认模板一律住段库**（2026-10-28 用户定：「把默认压缩载荷挑出来，制作成单独的内置 segment」，
   起标题那条同一个道理 —— 否则"凭什么这个能力的模板我读不到"就是个没道理的特例）：
@@ -506,7 +506,7 @@ delete(AA)           # 删除
   ⚠ 从前 `title` 用的是裸 `abilities.Template`（**不拼段**）⇒ 编辑器让你给 title 挑段、后端一个字都不读（静默无效）；已修。
   ⚠ 这条规则前端有一份镜像（`utils/prompt.ts` 的 `abilityPrompt`，模板 id 表是
   `utils/format.ts` 的 `ABILITY_TEMPLATE_SEGMENTS`，同样是"第一条 = 默认"）只做预览；这些 id 由契约测试
-  对着 `src/backend/internal/config/config.go` 的常量和内置段清单核 —— 写错不报错、只会让预览少一段
+  对着 `src/backend/internal/config/builtin_segments.go` 的常量和内置段清单核 —— 写错会让预览少一段
   （清单里挂着一条库里没有的 id 更糟：挑它时后端默默跳过，界面照挑不误）。
   `prepend_state`（agent 上的开关，缺省关）= 把当前状态渲染成 `<current_state>` 贴到
   **最后一条用户消息**句首（历史不动；前缀缓存友好）。

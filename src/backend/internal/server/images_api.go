@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"microchat/internal/config"
 	"microchat/internal/imagegen"
 	"microchat/internal/model"
 	"microchat/internal/providers"
@@ -65,12 +66,21 @@ func (s *Server) createImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cfg, ok := s.providerByID(req.Provider)
+	cfg, ok, err := s.providerByID(req.Provider)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
 	if !ok {
 		writeError(w, http.StatusNotFound, "not_found", "渠道不存在")
 		return
 	}
-	p := providers.FromConfig(cfg)
+	current, err := config.LoadConfig(s.paths)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	p := providers.FromConfig(current.WithIdentity(cfg))
 	if err := p.CheckEnabled(); err != nil {
 		writeError(w, http.StatusConflict, "conflict", err.Error())
 		return

@@ -21,7 +21,7 @@ func TestStatelangEndpoint(t *testing.T) {
 	}
 	defer func() { _ = st.Close() }()
 	enableService(t, st)
-	server := newTestServer(st, config.DefaultConfig(), config.Paths{ConfigDir: t.TempDir(), DataDir: t.TempDir()})
+	server := newTestServer(st, config.Paths{ConfigDir: t.TempDir(), DataDir: t.TempDir()})
 
 	post := func(body string) *httptest.ResponseRecorder {
 		request := httptest.NewRequest(http.MethodPost, "/api/v1/statelang", strings.NewReader(body))

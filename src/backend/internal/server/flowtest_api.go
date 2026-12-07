@@ -13,7 +13,10 @@ type flowTestReq struct {
 }
 
 func (s *Server) testFlowAgent(w http.ResponseWriter, r *http.Request) {
-	agents := s.loadAgents()
+	agents, ok := s.requireAgents(w)
+	if !ok {
+		return
+	}
 	agent, ok := agents.Get(r.PathValue("agent_id"))
 	if !ok {
 		writeError(w, http.StatusNotFound, "not_found", "agent 不存在")

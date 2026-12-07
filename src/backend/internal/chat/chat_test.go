@@ -1,10 +1,12 @@
 package chat
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -108,6 +110,114 @@ func (h *harness) turnTask(t *testing.T) task.Record {
 	}
 	t.Fatal("生成任务一直没收尾（僵尸条目）")
 	return task.Record{}
+}
+
+func TestInvalidAgentsConfigRejectsChatOperations(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{name: "malformed", body: `{"agents": [`},
+		{name: "missing segment", body: `{"agents":[{"id":"default","segments":["missing"]}]}`},
+		{name: "unknown ability", body: `{"agents":[{"id":"default","abilities":{"unknown":{}}}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, dummyProviders(), "dummy", "dummy")
+			writeChatConfig(t, h.configDir, config.ChatConfig{AutoCompact: true, CompactTriggerTokens: new(1)})
+			if err := os.WriteFile(h.configDir+"/agents.json", []byte(tc.body), 0600); err != nil {
+				t.Fatal(err)
+			}
+			wantConfigError := func(err error) {
+				t.Helper()
+				if err == nil || !strings.Contains(err.Error(), "agents.json") {
+					t.Fatalf("expected agents.json error, got %v", err)
+				}
+			}
+			_, err := h.service.Accept(h.session, "不应入库")
+			wantConfigError(err)
+			if messages, err := h.store.ListMessages(h.session.ID); err != nil || len(messages) != 0 {
+				t.Fatalf("rejected Accept wrote messages: %+v, %v", messages, err)
+			}
+			if status := h.service.Status(h.session.ID); status.Phase != turn.PhaseIdle {
+				t.Fatalf("rejected Accept registered a turn: %+v", status)
+			}
+			_, err = h.service.PreviewWire(h.session, "预演")
+			wantConfigError(err)
+			seedMessages(t, h.store, h.session.ID, 1, 20)
+			_, err = h.service.Resend(h.session)
+			wantConfigError(err)
+			_, err = h.service.PreviewHistoryWire(h.session)
+			wantConfigError(err)
+			_, _, err = h.service.Outgoing(h.session)
+			wantConfigError(err)
+			_, err = h.service.ContextUsage(h.session)
+			wantConfigError(err)
+			_, err = h.service.RerollMessages(h.session)
+			wantConfigError(err)
+			_, err = h.service.Regenerate(h.session)
+			wantConfigError(err)
+			_, _, err = h.service.EffectiveSystemPrompt(h.session)
+			wantConfigError(err)
+			_, err = h.service.MacroValues(h.session)
+			wantConfigError(err)
+			graph := mustFlow(t, json.RawMessage(`{"version":1,"nodes":[
+				{"id":"in","type":"input","position":{"x":0,"y":0},"data":{}},
+				{"id":"out","type":"output","position":{"x":1,"y":0},"data":{}}
+			],"edges":[{"id":"e1","source":"in","sourceHandle":"out","target":"out","targetHandle":"text"}]}`))
+			_, err = h.service.TestFlow(context.Background(), config.Agent{Kind: "flow", Flow: graph}, "预演", "dummy", "dummy")
+			wantConfigError(err)
+			compactor := &fakeCompactor{}
+			h.service.Compactor = compactor
+			h.service.MaybeAutoCompact(h.session)
+			if len(compactor.calls) != 0 {
+				t.Fatalf("invalid config triggered compaction: %v", compactor.calls)
+			}
+		})
+	}
+}
+
+type candidateOwnerFunc func(string)
+
+func (f candidateOwnerFunc) ClearMessages(sessionID string) { f(sessionID) }
+
+func TestAcceptUsesValidatedConfigSnapshot(t *testing.T) {
+	stub := newLocalSSEStub(t, 200, `data: {"choices":[{"delta":{"content":"好"}}]}`+"\n\n"+"data: [DONE]\n\n")
+	h := newHarness(t, config.ProvidersConfig{Providers: []config.Provider{{
+		ID: "stub", Vendor: "custom", BaseURL: stub.URL,
+	}}}, "stub", "model")
+	h.session.AgentID = "snapshot-agent"
+	agents := config.AgentsConfig{Agents: []config.Agent{{
+		ID: h.session.AgentID, Name: "原角色", SystemPrompt: "快照 {{char}} {{user}}",
+	}}}
+	if err := config.SaveJSON(h.configDir+"/agents.json", agents); err != nil {
+		t.Fatal(err)
+	}
+	prefs := config.DefaultPrefs()
+	prefs.UserName = "原用户"
+	if err := config.SaveJSON(h.configDir+"/prefs.json", prefs); err != nil {
+		t.Fatal(err)
+	}
+	// ClearMessages runs after validation and before outbound assembly.
+	h.service.Candidates = candidateOwnerFunc(func(string) {
+		for _, name := range []string{"config.json", "agents.json", "providers.json", "prefs.json"} {
+			if err := os.WriteFile(h.configDir+"/"+name, []byte("{"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	if _, err := h.service.Accept(h.session, "问一句"); err != nil {
+		t.Fatal(err)
+	}
+	if messages := h.settle(t); len(messages) != 2 || messages[1].Content != "好" {
+		t.Fatalf("expected reply using validated snapshot, got %+v", messages)
+	}
+	payload, ok := providersLastPayload()
+	if !ok || !strings.Contains(string(payload.Body), "快照 原角色 原用户") {
+		t.Fatalf("expected original agent and macro values, got %s", payload.Body)
+	}
+	if _, err := h.service.PreviewWire(h.session, "下一句"); err == nil {
+		t.Fatal("the next operation must read and reject newly corrupted files")
+	}
 }
 
 // dummy 走完整条路：登记 → 落用户消息 → 首句标题 → 后台生成 → **整段拿到才落库**。
@@ -683,11 +793,15 @@ func TestPrepareChatReplaysReasoningOnlyWithDeclaredTools(t *testing.T) {
 	id := "assistant-history"
 	outgoing := []state.Outgoing{{Role: state.RoleAssistant, Content: "old", MessageID: &id}}
 	messages := []model.Message{{ID: id, Reasoning: "stored reasoning"}}
-	call, err := h.service.prepareChat(h.session, outgoing, messages, channels, nil)
+	files, err := h.service.files()
+	if err != nil {
+		t.Fatal(err)
+	}
+	call, err := h.service.prepareChat(h.session, outgoing, messages, files, nil)
 	if err != nil { t.Fatal(err) }
 	if len(call.request.Tools) == 0 || call.request.Messages[0].Reasoning != "stored reasoning" { t.Fatalf("enabled tools should replay reasoning: tools=%v messages=%+v", call.request.Tools, call.request.Messages) }
 	h.session.NativeToolsDisabled = []string{"x_search", "web_search", "code_execution"}
-	call, err = h.service.prepareChat(h.session, outgoing, messages, channels, nil)
+	call, err = h.service.prepareChat(h.session, outgoing, messages, files, nil)
 	if err != nil { t.Fatal(err) }
 	if len(call.request.Tools) != 0 || call.request.Messages[0].Reasoning != "" { t.Fatalf("disabled tools must suppress reasoning replay: tools=%v messages=%+v", call.request.Tools, call.request.Messages) }
 }
@@ -730,7 +844,11 @@ func TestPreviewAnnotationsFollowEncodedInput(t *testing.T) {
 			if protocol == providers.ProtocolOpenAIResponse {
 				field, toolIndex, injectionIndex = "input", 3, 4
 			}
-			preview, err := h.service.buildWire(h.session, outgoing, nil, channels)
+			files, err := h.service.files()
+			if err != nil {
+				t.Fatal(err)
+			}
+			preview, err := h.service.buildWire(h.session, outgoing, nil, files)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -752,7 +870,7 @@ func TestPreviewAnnotationsFollowEncodedInput(t *testing.T) {
 			}
 
 			h.session.RequestOverrides = map[string]json.RawMessage{field: json.RawMessage(`[{"role":"user","content":"覆盖"}]`)}
-			preview, err = h.service.buildWire(h.session, outgoing, nil, channels)
+			preview, err = h.service.buildWire(h.session, outgoing, nil, files)
 			if err != nil {
 				t.Fatal(err)
 			}

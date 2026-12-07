@@ -19,7 +19,6 @@ import (
 	"microchat/internal/chat"
 	"microchat/internal/compact"
 	"microchat/internal/config"
-	"microchat/internal/flow"
 	"microchat/internal/logx"
 	"microchat/internal/model"
 	"microchat/internal/providers"
@@ -55,32 +54,19 @@ func main() {
 	// `agents.json` 里的能力开关：未知的能力 id **在启动时就报清楚** ——
 	// 写了不生效（比如把 `abilities` 拼错、或写了个不存在的 id）是最难查的一类问题。
 	// 顺带把 `providers.json` 读进来：**一启动就要对每个渠道问一次模型列表**（见下面那段）。
-	_, agents, providerConfig, err := config.Load(paths)
+	agents, err := config.LoadAgents(paths)
 	if err != nil {
 		fatal("读 agents.json 失败: %v", err)
 	}
 	if err := abilities.Validate(agents); err != nil {
 		fatal("agents.json 的能力开关不合法: %v", err)
 	}
+	providerConfig, err := config.LoadProviders(paths)
+	if err != nil {
+		fatal("读 providers.json 失败: %v", err)
+	}
 	if err := providers.ValidateConfig(providerConfig); err != nil {
 		fatal("providers.json 不合法: %v", err)
-	}
-	if err := agents.ValidateSegments(); err != nil {
-		fatal("agents.json 的提示词段不合法: %v", err)
-	}
-	if err := agents.ValidatePromptEntries(); err != nil {
-		fatal("agents.json 的 prompt_entries 不合法: %v", err)
-	}
-	for _, agent := range agents.Agents {
-		if agent.Kind != "flow" {
-			continue
-		}
-		if agent.Flow == nil {
-			fatal("agents.json 的 FlowAgent %q 缺少 flow 图", agent.ID)
-		}
-		if err := flow.Validate(*agent.Flow); err != nil {
-			fatal("agents.json 的 FlowAgent %q 图不合法: %v", agent.ID, err)
-		}
 	}
 	// 给了 -debug 就**只干这一件事**：在监听端口之前就退出（也别进 TUI）。
 	if *debugMode {
@@ -155,7 +141,7 @@ func main() {
 	}
 	logx.Infof("microchat 起在 http://%s（数据 %s，配置 %s，user_version=%d）",
 		*addr, paths.DataDir, paths.ConfigDir, version)
-	webServer := server.New(st, cfg, paths, chatService, compactService, rerollService, tasks, queueService)
+	webServer := server.New(st, paths, chatService, compactService, rerollService, tasks, queueService)
 	api := webServer.Handler()
 	apiEntry := &http.Server{Handler: server.WithAllowedHosts(gate.Handler(api, nil)), DisableGeneralOptionsHandler: true}
 	go func() {

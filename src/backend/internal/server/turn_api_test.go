@@ -42,7 +42,7 @@ func enableService(t *testing.T, st *store.Store) {
 }
 
 // newTestServer：一台测试用服务（进程内的 turn / task 登记表各一份，走真的 chat / compact / title / reroll 四层）。
-func newTestServer(st *store.Store, cfg config.Config, paths config.Paths) *Server {
+func newTestServer(st *store.Store, paths config.Paths) *Server {
 	turns, tasks := turn.NewRegistry(), task.NewRegistry()
 	chatService := chat.New(st, paths, turns, tasks)
 	// 与 main.go 同一条接线：起标题挂在一轮生成上（这里也接上，测的才是真跑的那条路）
@@ -56,7 +56,7 @@ func newTestServer(st *store.Store, cfg config.Config, paths config.Paths) *Serv
 	// 队列（2026-11-01）：与 main.go 同一条接线 —— 每一步就是一次**阻塞**压缩。
 	queueService := queue.New(st, tasks)
 	queueService.Runner = testStepper{store: st, compact: compactService}
-	return New(st, cfg, paths, chatService, compactService, rerollService, tasks, queueService)
+	return New(st, paths, chatService, compactService, rerollService, tasks, queueService)
 }
 
 // testStepper：`main.compactStepper` 的测试版。
@@ -116,7 +116,7 @@ func newDummySandboxWith(t *testing.T, enable bool) *dummySandbox {
 		store: st, sessionID: session.ID,
 		path: "/api/v1/sessions/" + session.ID,
 	}
-	box.server = newTestServer(st, config.DefaultConfig(), config.Paths{ConfigDir: dir, DataDir: dir})
+	box.server = newTestServer(st, config.Paths{ConfigDir: dir, DataDir: dir})
 	return box
 }
 

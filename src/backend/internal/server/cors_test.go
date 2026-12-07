@@ -20,7 +20,7 @@ func newCORSServer(t *testing.T) *Server {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	enableService(t, st)
-	return newTestServer(st, config.DefaultConfig(), config.Paths{ConfigDir: dir, DataDir: dir})
+	return newTestServer(st, config.Paths{ConfigDir: dir, DataDir: dir})
 }
 
 // corsRequest：发一个请求（请求头按给定来），拿回 recorder。

@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -69,7 +70,7 @@ func TestSegmentsCRUDAndAssembly(t *testing.T) {
 	if got := authCall(box.server, "POST", "/api/v1/agents", `{"name":"坏段","latest_prompt_segments":["nope"]}`, testSysToken); got.Code != 400 {
 		t.Fatalf("未知的最新用户消息段该 400，得到 %d（%s）", got.Code, got.Body.String())
 	}
-	made := authCall(box.server, "POST", "/api/v1/agents", `{"name":"段测","system_prompt":"你是助手。","segments":["katex","mcp"],"latest_prompt_segments":["katex","mcp"]}`, testSysToken)
+	made := authCall(box.server, "POST", "/api/v1/agents", `{"name":"段测","system_prompt":"你是助手。","segments":["katex","mcp"],"latest_prompt_segments":["katex","mcp"],"abilities":{"title":{"segments":["katex"]},"compact":{"segments":["mcp","katex"]}}}`, testSysToken)
 	if made.Code != 201 {
 		t.Fatalf("建 agent = %d（%s）", made.Code, made.Body.String())
 	}
@@ -91,23 +92,22 @@ func TestSegmentsCRUDAndAssembly(t *testing.T) {
 	}
 
 	// ⑤ 段改名：所有 agent 的引用一起搬
+	if got := authCall(box.server, "PATCH", "/api/v1/segments/katex", `{"new_id":"`+strings.Repeat("段", 65)+`"}`, testSysToken); got.Code != 400 {
+		t.Fatalf("超过 64 字的段 id 该拒绝：%d（%s）", got.Code, got.Body.String())
+	}
 	if got := authCall(box.server, "PATCH", "/api/v1/segments/katex", `{"new_id":"katex2"}`, testSysToken); got.Code != 200 {
 		t.Fatalf("段改名 = %d（%s）", got.Code, got.Body.String())
 	}
-	after := decodeBody[struct {
-		Agents []struct {
-			Segments             []string `json:"segments"`
-			LatestPromptSegments []string `json:"latest_prompt_segments"`
-		} `json:"agents"`
-	}](t, authCall(box.server, "GET", "/api/v1/agents", "", testSysToken))
-	found := false
-	for _, a := range after.Agents {
-		if len(a.Segments) == 2 && a.Segments[0] == "katex2" && len(a.LatestPromptSegments) == 2 && a.LatestPromptSegments[0] == "katex2" {
-			found = true
-		}
+	after, err := config.LoadAgents(box.server.paths)
+	if err != nil {
+		t.Fatalf("改名后应能读回 agents.json：%v", err)
 	}
-	if !found {
-		t.Fatalf("改名该同步系统提示词与最新用户消息的引用：%+v", after.Agents)
+	a, ok := after.Get(agentID)
+	if !ok || !slices.Equal(a.Segments, []string{"katex2", "mcp"}) ||
+		!slices.Equal(a.LatestPromptSegments, []string{"katex2", "mcp"}) ||
+		!slices.Equal(a.Abilities["title"].Segments, []string{"katex2"}) ||
+		!slices.Equal(a.Abilities["compact"].Segments, []string{"mcp", "katex2"}) {
+		t.Fatalf("改名应同步系统提示词、最新用户消息、标题及压缩的引用并保留顺序：%+v", a)
 	}
 
 	// ⑥ 整段替换（`[]` = 清空也是整段替换的一种）
@@ -135,6 +135,14 @@ func TestSegmentsCRUDAndAssembly(t *testing.T) {
 	}
 	if got := authCall(box.server, "PATCH", "/api/v1/agents/"+agentID, `{"segments":["mcp"]}`, testSysToken); got.Code != 200 {
 		t.Fatalf("切回用户段 = %d", got.Code)
+	}
+
+	// katex2 此时只被能力引用，仍须拒绝删除。
+	if got := authCall(box.server, "DELETE", "/api/v1/segments/katex2", "", testSysToken); got.Code != 400 || !strings.Contains(got.Body.String(), "段测") {
+		t.Fatalf("仅能力引用也应阻止删段：%d（%s）", got.Code, got.Body.String())
+	}
+	if got := authCall(box.server, "PATCH", "/api/v1/agents/"+agentID, `{"abilities":{}}`, testSysToken); got.Code != 200 {
+		t.Fatalf("清空能力覆盖 = %d（%s）", got.Code, got.Body.String())
 	}
 
 	// ⑧ 删除守卫：katex2 已无人引用 ⇒ 能删；mcp 还被引用 ⇒ 400 且点名
@@ -214,5 +222,12 @@ func TestSegmentCopyPreservesSourceMetadata(t *testing.T) {
 	custom := decodeBody[config.Segment](t, builtinCopy)
 	if custom.ID != "state-copy" || custom.Text != builtin.Text || custom.Imported || custom.PresetID != "" || custom.PresetName != "" {
 		t.Fatalf("内置副本应成为相同正文的自定义段：%+v", custom)
+	}
+	persisted, err := config.LoadAgents(box.server.paths)
+	if err != nil {
+		t.Fatalf("复制后应能读回 agents.json：%v", err)
+	}
+	if want := []config.Segment{{ID: "from-st", Text: "原始正文", Imported: true, PresetID: presetID, PresetName: "origin.json"}, copySegment, custom}; !slices.Equal(persisted.Segments, want) {
+		t.Fatalf("用户段文件应仅包含原始导入段和两个副本：%+v", persisted.Segments)
 	}
 }

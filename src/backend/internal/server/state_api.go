@@ -12,13 +12,6 @@ import (
 	"github.com/google/uuid"
 )
 
-// effectiveSystemPrompt：生效的系统提示词 —— **解析只有一处**（`state.ResolveSystemPrompt`：
-// 会话级覆盖优先，否则用 agent 的，再不然用内置默认那句；**永不返回空串**）。
-// 这里只是转发（`chat.EffectiveSystemPrompt` 把现读的 agent 配置喂给它），免得生出第二份答案。
-func (s *Server) effectiveSystemPrompt(session model.Session) (string, state.PromptSource) {
-	return s.chat.EffectiveSystemPrompt(session)
-}
-
 // getSessionState：某会话的世界状态：顺着正文现演出来的值（提示词里的块**不算数**——那是说明文）。
 //
 // 查询参数 `at_idx=N`（**同一条路由加参数**，不开新路）⇒ **截至第 N 条的现演**：
@@ -152,7 +145,11 @@ func (s *Server) postDraftOutgoing(w http.ResponseWriter, r *http.Request) {
 		}
 		id = minted.String()
 	}
-	seed, err := s.newSessionSeed(id, req.Provider, req.Model, req.AgentID)
+	agents, ok := s.requireAgents(w)
+	if !ok {
+		return
+	}
+	seed, err := s.newSessionSeed(id, req.Provider, req.Model, req.AgentID, agents)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return

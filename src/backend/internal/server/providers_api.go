@@ -130,8 +130,8 @@ type UpdateProviderReq struct {
 	ModelDefineRules *[]config.ModelDefineRule `json:"model_define_rules"`
 }
 
-func (s *Server) modelView(row store.ModelRow, protocol string, providerRules []config.ModelDefineRule) ModelView {
-	profile := s.config.ModelProfileWithRulesFor(row.Provider, row.UpstreamID, protocol, config.ModelProfile{
+func modelView(cfg config.Config, row store.ModelRow, protocol string, providerRules []config.ModelDefineRule) ModelView {
+	profile := cfg.ModelProfileWithRulesFor(row.Provider, row.UpstreamID, protocol, config.ModelProfile{
 		ThinkingLevels: providers.ThinkingLevels(row.UpstreamID),
 	}, providerRules)
 	return ModelView{
@@ -163,7 +163,16 @@ func rawOrEmptyObject(raw json.RawMessage) json.RawMessage {
 }
 
 func (s *Server) listProviders(w http.ResponseWriter, r *http.Request) {
-	configs := s.loadProviders()
+	configs, err := config.LoadProviders(s.paths)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	cfg, err := config.LoadConfig(s.paths)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
 	// 先探一次模型表：读不出来就整条路 500（别让每条渠道各自静默显示 0 个模型）。
 	// 真正的填充在 `providerViewWithModels` 里按渠道查 —— 那一步的失败退回空列表，
 	// 因为到那儿已经"这条渠道确实没有模型"与"读不出来"分不清了。
@@ -173,7 +182,7 @@ func (s *Server) listProviders(w http.ResponseWriter, r *http.Request) {
 	}
 	views := make([]ProviderView, 0, len(configs.Providers))
 	for _, provider := range configs.Providers {
-		view := s.providerViewWithModels(provider)
+		view := s.providerViewWithModels(cfg, provider)
 		lastRefresh, _ := s.store.LastRefreshAt(provider.ID)
 		view.LastRefreshAt = lastRefresh
 		views = append(views, view)
@@ -187,7 +196,11 @@ func (s *Server) getProviderAPIKey(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "unauthorized", "读取渠道密钥需要同源请求")
 		return
 	}
-	provider, found := s.providerByID(r.PathValue("provider_id"))
+	provider, found, err := s.providerByID(r.PathValue("provider_id"))
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
 	if !found {
 		writeError(w, http.StatusNotFound, "not_found", "渠道不存在")
 		return
@@ -209,7 +222,11 @@ func (s *Server) createProvider(w http.ResponseWriter, r *http.Request) {
 	}
 	config.ProviderWrites.Lock()
 	defer config.ProviderWrites.Unlock()
-	configs := s.loadProviders()
+	configs, err := config.LoadProviders(s.paths)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
 	for _, existing := range configs.Providers {
 		if existing.ID == req.ID {
 			writeError(w, http.StatusConflict, "conflict", "已经有同名渠道")
@@ -281,7 +298,11 @@ func (s *Server) updateProvider(w http.ResponseWriter, r *http.Request) {
 	}
 	config.ProviderWrites.Lock()
 	defer config.ProviderWrites.Unlock()
-	configs := s.loadProviders()
+	configs, err := config.LoadProviders(s.paths)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
 	index := -1
 	for i, provider := range configs.Providers {
 		if provider.ID == id {
@@ -422,7 +443,11 @@ func (s *Server) deleteProvider(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("provider_id")
 	config.ProviderWrites.Lock()
 	defer config.ProviderWrites.Unlock()
-	configs := s.loadProviders()
+	configs, err := config.LoadProviders(s.paths)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
 	kept := make([]config.Provider, 0, len(configs.Providers))
 	found := false
 	for _, provider := range configs.Providers {
@@ -460,7 +485,12 @@ func (s *Server) refreshProviders(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, registry.RefreshConfiguredModels(s.paths, s.config, s.store, s.tasks, configs.Providers))
+	cfg, err := config.LoadConfig(s.paths)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, registry.RefreshConfiguredModels(s.paths, cfg, s.store, s.tasks, configs.Providers))
 }
 
 // refreshProvider：拉 `/models` 并落库（**发现列**）；这次没见到的删行。
@@ -470,7 +500,11 @@ func (s *Server) refreshProviders(w http.ResponseWriter, r *http.Request) {
 // 与自动那条路的区别：**这条是人明确点的**，所以不套 `registry.Skip`（dummy 照旧 400，没配 key 也真发）。
 func (s *Server) refreshProvider(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("provider_id")
-	provider, found := s.providerByID(id)
+	provider, found, err := s.providerByID(id)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
 	if !found {
 		writeError(w, http.StatusNotFound, "not_found", "渠道不存在")
 		return
@@ -483,7 +517,12 @@ func (s *Server) refreshProvider(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid", "dummy 渠道没有上游可拉")
 		return
 	}
-	if _, err := registry.RefreshConfigured(s.paths, s.config, s.store, id); err != nil {
+	cfg, err := config.LoadConfig(s.paths)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if _, err := registry.RefreshConfigured(s.paths, cfg, s.store, id); err != nil {
 		switch {
 		case errors.Is(err, registry.ErrProviderDisabled):
 			writeError(w, http.StatusConflict, "conflict", err.Error())
@@ -494,12 +533,16 @@ func (s *Server) refreshProvider(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	updated, found := s.providerByID(id)
+	updated, found, err := s.providerByID(id)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
 	if !found {
 		writeError(w, http.StatusNotFound, "not_found", "渠道不存在")
 		return
 	}
-	writeJSON(w, http.StatusOK, s.providerViewWithModels(updated))
+	writeJSON(w, http.StatusOK, s.providerViewWithModels(cfg, updated))
 }
 
 // TestProviderReq：测试连通性时可覆盖表单里的值（不保存）。nil / 空 = 用已保存的。
@@ -530,7 +573,11 @@ func (s *Server) testProvider(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	configs := s.loadProviders()
+	configs, err := config.LoadProviders(s.paths)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
 	provider, found := configs.Get(id)
 	if !found {
 		// 新建渠道还没落盘：用表单值临时拼一条（id 必填，否则连请求头都没法算）。
@@ -582,7 +629,11 @@ func (s *Server) testProvider(w http.ResponseWriter, r *http.Request) {
 // 快照失败 ⇒ 旧行留着（宁可用旧表，别拿空表把路断了）—— 同 `registry.RefreshRoutes` 口径。
 func (s *Server) refreshProviderRoutes(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("provider_id")
-	provider, found := s.providerByID(id)
+	provider, found, err := s.providerByID(id)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
 	if !found {
 		writeError(w, http.StatusNotFound, "not_found", "渠道不存在")
 		return
@@ -610,7 +661,16 @@ func (s *Server) listProviderPresets(w http.ResponseWriter, r *http.Request) {
 
 // listModels：跨 provider 拍平（"渠道 / 模型"下拉用）。
 func (s *Server) listModels(w http.ResponseWriter, r *http.Request) {
-	configs := s.loadProviders()
+	configs, err := config.LoadProviders(s.paths)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	cfg, err := config.LoadConfig(s.paths)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
 	names := map[string]*string{}
 	aliases := map[string]string{}
 	protocols := map[string]string{}
@@ -637,7 +697,7 @@ func (s *Server) listModels(w http.ResponseWriter, r *http.Request) {
 		if disabled[row.Provider] {
 			continue
 		}
-		view := s.modelView(row, protocols[row.Provider], rulesByProvider[row.Provider])
+		view := modelView(cfg, row, protocols[row.Provider], rulesByProvider[row.Provider])
 		items = append(items, ModelListItem{
 			Provider: row.Provider, ProviderName: names[row.Provider], Alias: aliases[row.Provider],
 			UpstreamID:     view.UpstreamID,
@@ -674,6 +734,16 @@ func (s *Server) setModelOverride(w http.ResponseWriter, r *http.Request) {
 		missingField(w, "provider/upstream_id")
 		return
 	}
+	provider, found, err := s.providerByID(req.Provider)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	cfg, err := config.LoadConfig(s.paths)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
 	if err := s.store.SetModelOverride(req.Provider, req.UpstreamID,
 		req.DisplayName, req.ContextOverride, req.Params); err != nil {
 		writeStoreError(w, err)
@@ -686,13 +756,13 @@ func (s *Server) setModelOverride(w http.ResponseWriter, r *http.Request) {
 	}
 	providerRules := []config.ModelDefineRule(nil)
 	protocol := ""
-	if provider, ok := s.providerByID(req.Provider); ok {
+	if found {
 		providerRules = provider.ModelDefineRules
 		protocol = string(providers.FromConfig(provider).Normalize().EffectiveProtocol())
 	}
 	for _, row := range rows {
 		if row.UpstreamID == req.UpstreamID {
-			writeJSON(w, http.StatusOK, s.modelView(row, protocol, providerRules))
+			writeJSON(w, http.StatusOK, modelView(cfg, row, protocol, providerRules))
 			return
 		}
 	}
@@ -734,8 +804,8 @@ func providerView(provider config.Provider) ProviderView {
 // 建/改/删渠道那几条路都复用它。从前 refresh 也复用它 ⇒ 回来的 `models` 恒为 `[]`，
 // 而界面正是拿 `view.models.length` 报"已导入 N 个模型"的 ⇒ **永远报 0 个**
 // （模型其实好好地进了库，只是这句话骗人；改完筛选器后那句"已导入 0 个"更让人以为筛选器坏了）。
-func (s *Server) providerViewWithModels(provider config.Provider) ProviderView {
-	provider = s.config.WithIdentity(provider)
+func (s *Server) providerViewWithModels(cfg config.Config, provider config.Provider) ProviderView {
+	provider = cfg.WithIdentity(provider)
 	if provider.Disabled {
 		return providerView(provider)
 	}
@@ -748,7 +818,7 @@ func (s *Server) providerViewWithModels(provider config.Provider) ProviderView {
 	items := make([]ModelView, 0, len(rows))
 	protocol := string(providers.FromConfig(provider).Normalize().EffectiveProtocol())
 	for _, row := range rows {
-		items = append(items, s.modelView(row, protocol, provider.ModelDefineRules))
+		items = append(items, modelView(cfg, row, protocol, provider.ModelDefineRules))
 	}
 	view := providerView(provider)
 	view.Models = items
@@ -762,23 +832,15 @@ func deref(value *string) string {
 	return *value
 }
 
-// loadProviders / saveProviders：`providers.json` 的读写（配置层负责严格 JSON；这里只搬运）。
-func (s *Server) loadProviders() config.ProvidersConfig {
-	// 走 config.LoadProviders（唯一入口）：**全新装的 dummy 兜底与 chat 同一条口径**。
-	// 读坏/读不到就退回空表（与旧行为一致：页面显示"还没有渠道"，而不是 500）。
-	providers, _ := config.LoadProviders(s.paths)
-	return providers
-}
-
 func (s *Server) saveProviders(configs config.ProvidersConfig) error {
 	return config.SaveJSON(s.paths.Config("providers.json"), configs)
 }
 
-func (s *Server) providerByID(id string) (config.Provider, bool) {
-	for _, provider := range s.loadProviders().Providers {
-		if provider.ID == id {
-			return s.config.WithIdentity(provider), true
-		}
+func (s *Server) providerByID(id string) (config.Provider, bool, error) {
+	configs, err := config.LoadProviders(s.paths)
+	if err != nil {
+		return config.Provider{}, false, err
 	}
-	return config.Provider{}, false
+	provider, found := configs.Get(id)
+	return provider, found, nil
 }

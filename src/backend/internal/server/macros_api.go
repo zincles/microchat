@@ -27,8 +27,16 @@ func (s *Server) sessionMacros(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	values := s.chat.MacroValues(*session)
-	prompt, _ := s.effectiveSystemPrompt(*session)
+	values, err := s.chat.MacroValues(*session)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	prompt, _, err := s.chat.EffectiveSystemPrompt(*session)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
 	usage := macro.Scan(prompt)
 	for _, message := range messages {
 		usage = macro.Merge(usage, macro.Scan(message.Content))

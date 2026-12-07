@@ -3,6 +3,8 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -94,6 +96,8 @@ func (s *Server) getTavernPreset(w http.ResponseWriter, r *http.Request) {
 // 段还被 Agent / 能力引用 ⇒ 拒绝 —— 删预设不该顺手改别人的人格。
 func (s *Server) deleteTavernPreset(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("preset_id")
+	config.AgentWrites.Lock()
+	defer config.AgentWrites.Unlock()
 	// 先确认预设真的在：不存在的 id 不该因为遗留的 preset_id 引用而顺手删掉别的数据。
 	preset, _, err := s.store.GetTavernPreset(id)
 	if err != nil {
@@ -104,7 +108,10 @@ func (s *Server) deleteTavernPreset(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "没有这个酒馆预设")
 		return
 	}
-	agents := s.loadAgents()
+	agents, loaded := s.requireAgents(w)
+	if !loaded {
+		return
+	}
 	// Agent 绑定的是原始 preset id：删掉会让它静默回落 Agent 提示词 —— 先列出引用者，拒绝。
 	for _, agent := range agents.Effective() {
 		if agent.PresetID == id {
@@ -119,6 +126,7 @@ func (s *Server) deleteTavernPreset(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	mode := strings.TrimSpace(r.URL.Query().Get("segments"))
+	var original *config.AgentsConfig
 	if len(imported) > 0 {
 		switch mode {
 		case "":
@@ -126,7 +134,7 @@ func (s *Server) deleteTavernPreset(w http.ResponseWriter, r *http.Request) {
 				"这个预设导入了 "+strconv.Itoa(len(imported))+" 个提示词片段；用 ?segments=delete 一并删除，或 ?segments=keep 保留")
 			return
 		case "delete":
-			if users := segmentUsers(agents, imported); len(users) > 0 {
+			if users := agents.SegmentUsers(imported); len(users) > 0 {
 				writeError(w, http.StatusBadRequest, "invalid",
 					"导入的提示词片段还被 Agent 引用（"+strings.Join(users, "、")+"）—— 先摘引用再删")
 				return
@@ -141,11 +149,13 @@ func (s *Server) deleteTavernPreset(w http.ResponseWriter, r *http.Request) {
 					keep = append(keep, segment)
 				}
 			}
+			before := agents
 			agents.Segments = keep
-			if err := s.saveAgents(agents); err != nil {
+			if err := s.persistAgents(agents); err != nil {
 				writeStoreError(w, err)
 				return
 			}
+			original = &before
 		case "keep":
 			// 保留片段；PresetID/PresetName 是来源快照，留着仍能说清从哪来。
 		default:
@@ -154,6 +164,13 @@ func (s *Server) deleteTavernPreset(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	ok, err := s.store.DeleteTavernPreset(id)
+	// 文件和 SQLite 分开提交。数据库删除失败时，在释放写锁前恢复原有的段。
+	if (err != nil || !ok) && original != nil {
+		if restoreErr := s.persistAgents(*original); restoreErr != nil {
+			writeStoreError(w, errors.Join(err, fmt.Errorf("恢复提示词片段失败：%w", restoreErr)))
+			return
+		}
+	}
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -162,57 +179,8 @@ func (s *Server) deleteTavernPreset(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "没有这个酒馆预设")
 		return
 	}
+	if original != nil {
+		s.live.PublishAgentsChanged()
+	}
 	w.WriteHeader(http.StatusNoContent)
-}
-
-// segmentUsers：哪些 Agent（基础提示词、最新用户消息或能力）引用了这些提示词段。名字优先，空名字回 id。
-func segmentUsers(agents config.AgentsConfig, ids []string) []string {
-	wanted := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		wanted[id] = true
-	}
-	users := make([]string, 0)
-	seen := make(map[string]bool)
-	for _, agent := range agents.Agents {
-		used := false
-		for _, ref := range agent.Segments {
-			if wanted[ref] {
-				used = true
-				break
-			}
-		}
-		if !used {
-			for _, ref := range agent.LatestPromptSegments {
-				if wanted[ref] {
-					used = true
-					break
-				}
-			}
-		}
-		if !used {
-			for _, ability := range agent.Abilities {
-				for _, ref := range ability.Segments {
-					if wanted[ref] {
-						used = true
-						break
-					}
-				}
-				if used {
-					break
-				}
-			}
-		}
-		if !used {
-			continue
-		}
-		name := agent.Name
-		if name == "" {
-			name = agent.ID
-		}
-		if !seen[name] {
-			seen[name] = true
-			users = append(users, name)
-		}
-	}
-	return users
 }

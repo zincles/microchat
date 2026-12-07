@@ -3,6 +3,7 @@ package server
 import (
 	"errors"
 	"microchat/internal/compact"
+	"microchat/internal/config"
 	"microchat/internal/model"
 	"microchat/internal/providers"
 	"microchat/internal/store"
@@ -264,6 +265,15 @@ func (s *Server) compactPreview(w http.ResponseWriter, r *http.Request) {
 	if req.Blocks != nil {
 		blocks = *req.Blocks
 	}
+	defaultBlocks := 0
+	if blocks == 0 {
+		cfg, err := config.LoadConfig(s.paths)
+		if err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		defaultBlocks = cfg.Chat.CompactBlocks
+	}
 	messages, err := s.store.ListMessages(session.ID)
 	if err != nil {
 		writeStoreError(w, err)
@@ -274,7 +284,7 @@ func (s *Server) compactPreview(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	result, err := compact.Preview(messages, summaries, blocks, s.config.Chat.CompactBlocks)
+	result, err := compact.Preview(messages, summaries, blocks, defaultBlocks)
 	if err != nil {
 		writeCompactError(w, err)
 		return

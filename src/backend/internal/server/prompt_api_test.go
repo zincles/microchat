@@ -50,7 +50,7 @@ func newPromptSandbox(t *testing.T, agentsJSON string) *promptSandbox {
 	enableService(t, st)
 	return &promptSandbox{
 		store:  st,
-		server: newTestServer(st, config.DefaultConfig(), config.Paths{ConfigDir: dir, DataDir: dir}),
+		server: newTestServer(st, config.Paths{ConfigDir: dir, DataDir: dir}),
 	}
 }
 

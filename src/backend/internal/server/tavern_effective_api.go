@@ -31,7 +31,11 @@ func (s *Server) effectiveTavernPreset(w http.ResponseWriter, r *http.Request) {
 	}
 	agentName := ""
 	if id := strings.TrimSpace(r.URL.Query().Get("agent_id")); id != "" {
-		if agent, ok := s.loadAgents().Get(id); ok {
+		agents, ok := s.requireAgents(w)
+		if !ok {
+			return
+		}
+		if agent, ok := agents.Get(id); ok {
 			agentName = agent.Name
 		}
 	}

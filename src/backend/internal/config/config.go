@@ -8,13 +8,11 @@ package config
 
 import (
 	"bytes"
-	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 
@@ -55,8 +53,8 @@ func loadJSON(path string, into any) error {
 		}
 		return err
 	}
-	if len(body) == 0 {
-		return nil
+	if bytes.Equal(bytes.TrimSpace(body), []byte("null")) {
+		return fmt.Errorf("%s：配置必须为 JSON 对象", filepath.Base(path))
 	}
 	return json.Unmarshal(body, into)
 }
@@ -148,29 +146,38 @@ func LoadConfig(paths Paths) (Config, error) {
 	// 旧配置里可能把系统内置规则也存进了 model_define_rules（升级前它们是普通规则）。
 	// 内置规则现在由 builtin_model_rules.json 提供；同 id 的用户项丢掉，避免重复/可编辑副本。
 	config.ModelDefineRules = dropBuiltinRuleIDs(config.ModelDefineRules)
-	if config.Chat.TitleChars == 0 {
-		config.Chat.TitleChars = 32
-	}
-	if config.Chat.ModelContextTokens == 0 {
-		config.Chat.ModelContextTokens = 131072
-	}
-	if config.Chat.CompactBlocks == 0 {
-		config.Chat.CompactBlocks = DefaultCompactBlocks
-	}
-	if config.Defaults.Provider == "" {
-		config.Defaults.Provider = "dummy"
-	}
-	if config.Defaults.Model == "" {
-		config.Defaults.Model = DummyModelID
-	}
-	if config.Defaults.Agent == "" {
-		config.Defaults.Agent = DefaultAgentID
-	}
+	config.ApplyDefaults()
 	if err := ValidateModelDefineRules(config.ModelDefineRules); err != nil {
 		return config, err
 	}
 	config.DisabledBuiltinModelRules = normalizeDisabledBuiltinModelRules(config.DisabledBuiltinModelRules)
 	return config, nil
+}
+
+// ApplyDefaults 补齐允许清空的配置值，读取和保存使用同一口径。
+func (c *Config) ApplyDefaults() {
+	defaults := DefaultConfig()
+	if c.Chat.TitleChars == 0 {
+		c.Chat.TitleChars = defaults.Chat.TitleChars
+	}
+	if c.Chat.ModelContextTokens == 0 {
+		c.Chat.ModelContextTokens = defaults.Chat.ModelContextTokens
+	}
+	if c.Chat.CompactBlocks == 0 {
+		c.Chat.CompactBlocks = defaults.Chat.CompactBlocks
+	}
+	if c.Chat.HistoryWindow <= 0 {
+		c.Chat.HistoryWindow = defaults.Chat.HistoryWindow
+	}
+	if c.Defaults.Provider == "" {
+		c.Defaults.Provider = defaults.Defaults.Provider
+	}
+	if c.Defaults.Model == "" {
+		c.Defaults.Model = defaults.Defaults.Model
+	}
+	if c.Defaults.Agent == "" {
+		c.Defaults.Agent = defaults.Defaults.Agent
+	}
 }
 
 // ChatConfig：`config.json` 的 chat 段（模型上下文 / 摘要触发阈值 / 标题字数 / 默认压几块）。
@@ -311,59 +318,6 @@ type AgentsConfig struct {
 	Agents       []Agent   `json:"agents"`
 }
 
-// 内置提示词段（2026-10-11 用户定）：正文住 `segments/*.md`，**随二进制嵌入** ——
-// 一字不改地随代码提交/分发（git 里可 diff、新装即得）；**只读、删不掉**（要改就"复制为自定义"）；
-// 用户段**不许与内置撞 id**（`ValidateSegments` 在写入与启动读取时都报）。
-//
-//go:embed segments/*.md
-var builtinSegmentFS embed.FS
-
-// builtinSegmentFiles：内置段清单（顺序 = 段库里的展示顺序；id ↔ 文件的映射就在这儿）。
-// `*TemplateSegmentID`：**能力的模板**就是这几条内置段（2026-10-28 用户定
-// 「把默认压缩载荷挑出来，制作成单独的内置 segment」—— 起标题那条同一个道理）。
-//
-// 它必须住段库、而不是住代码里的字符串：住代码里的那段用户读不到也拼不了，
-// 想在压缩提示词里换个说法就只能整份复制进 `prompt` —— 于是同一段话有两份，改一处忘一处。
-const (
-	// CompactTemplateSegmentID：压缩能力的默认模板。
-	CompactTemplateSegmentID = "压缩提示词"
-	// CompactRPTemplateSegmentID：压缩的 **RP 版**模板（2026-10-28 用户：「编写一个适用于
-	// RP Agent 的压缩用提示词」）—— 讲处境与人、讲停点、讲别替玩家做决定，篇幅也允许长一点。
-	//
-	// 它是 `compact` 的**候选模板**（`abilities.Definition.TemplateSegments` 里排第二条）：
-	// 挑中它就整份替换默认模板，**不是叠加** —— 两份模板叠在一起只会互相打架
-	// （一份说"不要复述原文"，另一份说"细节不能丢"，模型只能二选一）。
-	CompactRPTemplateSegmentID = "RP压缩提示词"
-	// TitleTemplateSegmentID：起标题能力的默认模板。
-	TitleTemplateSegmentID = "起标题提示词"
-)
-
-var builtinSegmentFiles = []struct{ ID, File string }{
-	// 能力的模板排在最前：它们是"默认就会生效"的那几条，用户最可能来找它们。
-	// 压缩的两条相邻放着（通用版在前 = 默认，RP 版在后 = 候选），一眼看出是一族。
-	{ID: CompactTemplateSegmentID, File: "segments/compact-prompt.md"},
-	{ID: CompactRPTemplateSegmentID, File: "segments/compact-prompt-rp.md"},
-	{ID: TitleTemplateSegmentID, File: "segments/title-prompt.md"},
-	{ID: "StateLang 语法", File: "segments/statelang-syntax.md"},
-	{ID: "合理的RolePlay", File: "segments/roleplay.md"},
-	{ID: "在RolePlay里使用StateLang", File: "segments/statelang-in-roleplay.md"},
-	{ID: "Markdown RolePlay相关", File: "segments/markdown-roleplay.md"},
-}
-
-// BuiltinSegments：全部内置段（正文现读自嵌入文件）。
-func BuiltinSegments() []Segment {
-	out := make([]Segment, 0, len(builtinSegmentFiles))
-	for _, item := range builtinSegmentFiles {
-		text, err := builtinSegmentFS.ReadFile(item.File)
-		if err != nil {
-			// 文件在编译期就嵌进来了（`go:embed`）—— 读不到只可能是清单里文件名写错，开发错误，直接炸。
-			panic("内置提示词段读不到：" + item.File + "（" + err.Error() + "）")
-		}
-		out = append(out, Segment{ID: item.ID, Text: string(text)})
-	}
-	return out
-}
-
 // FirstMessageOf：这个 agent 的首段对话（trim；空 = 没配）。
 func (c AgentsConfig) FirstMessageOf(agentID string) string {
 	agent, ok := c.Get(agentID)
@@ -373,76 +327,26 @@ func (c AgentsConfig) FirstMessageOf(agentID string) string {
 	return strings.TrimSpace(agent.FirstMessage)
 }
 
-// SegmentByID：按 id 找段（用户库在前，内置在后 —— 撞名被校验挡掉，正常不会两义）。
-func (c AgentsConfig) SegmentByID(id string) (Segment, bool) {
-	for _, segment := range c.Segments {
-		if segment.ID == id {
-			return segment, true
-		}
+// Validate 校验完整的智能体和片段目录，启动读取与保存使用同一份规则。
+func (c AgentsConfig) Validate() error {
+	if err := c.ValidateSegments(); err != nil {
+		return err
 	}
-	for _, segment := range BuiltinSegments() {
-		if segment.ID == id {
-			return segment, true
-		}
-	}
-	return Segment{}, false
-}
-
-// BuiltinSegmentByID：只在内置里找（段 CRUD 的守卫用：内置只读）。
-func BuiltinSegmentByID(id string) (Segment, bool) {
-	for _, segment := range BuiltinSegments() {
-		if segment.ID == id {
-			return segment, true
-		}
-	}
-	return Segment{}, false
-}
-
-// ValidateSegments：段库与引用的一致性 —— **写入与启动读取时都报**（与 abilities 一个口径）：
-// 段 id 非空且唯一、不许与内置撞名；基础提示词、最新用户消息与能力引用的段都必须在库或内置集合中。
-func (c AgentsConfig) ValidateSegments() error {
-	seen := map[string]bool{}
-	for _, segment := range c.Segments {
-		id := strings.TrimSpace(segment.ID)
-		if id == "" {
-			return fmt.Errorf("提示词段有空 id")
-		}
-		if _, builtin := BuiltinSegmentByID(id); builtin {
-			return fmt.Errorf("提示词段 id 与内置段撞名：%s（内置只读，换个 id）", id)
-		}
-		if seen[id] {
-			return fmt.Errorf("提示词段 id 重复：%s", id)
-		}
-		seen[id] = true
+	if err := c.ValidatePromptEntries(); err != nil {
+		return err
 	}
 	for _, agent := range c.Agents {
-		for _, ref := range agent.Segments {
-			if !seen[ref] {
-				if _, builtin := BuiltinSegmentByID(ref); !builtin {
-					return fmt.Errorf("agent %q 引用了不存在的提示词段：%s", agent.ID, ref)
-				}
+		switch agent.Kind {
+		case "", "prompt":
+		case "flow":
+			if agent.Flow == nil {
+				return fmt.Errorf("FlowAgent %q 缺少 flow 图", agent.ID)
 			}
-		}
-		if agent.Kind == "flow" && len(agent.LatestPromptSegments) != 0 {
-			return fmt.Errorf("FlowAgent %q 不能配置仅用于最新用户消息的提示词段", agent.ID)
-		}
-		for _, ref := range agent.LatestPromptSegments {
-			if !seen[ref] {
-				if _, builtin := BuiltinSegmentByID(ref); !builtin {
-					return fmt.Errorf("agent %q 的最新用户消息引用了不存在的提示词段：%s", agent.ID, ref)
-				}
+			if err := flow.Validate(*agent.Flow); err != nil {
+				return fmt.Errorf("FlowAgent %q 图不合法：%w", agent.ID, err)
 			}
-		}
-		// 能力上的段（2026-10-28 加）走**同一个库、同一条校验** —— 能力不是另一个世界，
-		// 少查这一处，写错的能力段会安静地不生效（最难查的一类）。
-		for _, id := range sortedAbilityIDs(agent.Abilities) {
-			for _, ref := range agent.Abilities[id].Segments {
-				if !seen[ref] {
-					if _, builtin := BuiltinSegmentByID(ref); !builtin {
-						return fmt.Errorf("agent %q 的能力 %q 引用了不存在的提示词段：%s", agent.ID, id, ref)
-					}
-				}
-			}
+		default:
+			return fmt.Errorf("agent %q 类型只能是 prompt 或 flow", agent.ID)
 		}
 	}
 	return nil
@@ -485,16 +389,6 @@ func (c AgentsConfig) ValidatePromptEntries() error {
 		}
 	}
 	return nil
-}
-
-// sortedAbilityIDs：能力 id 排好序（报错稳定 —— map 的遍历顺序是随机的）。
-func sortedAbilityIDs(abilities map[string]AbilityToggle) []string {
-	ids := make([]string, 0, len(abilities))
-	for id := range abilities {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	return ids
 }
 
 func (c AgentsConfig) Get(id string) (Agent, bool) {
@@ -612,6 +506,15 @@ type ProvidersConfig struct {
 	Providers []Provider `json:"providers"`
 }
 
+// AgentWrites 串行化 agents.json 的完整读改写，由调用方持锁。
+var AgentWrites sync.Mutex
+
+// ConfigWrites 串行化 config.json 的完整读改写，由调用方持锁。
+var ConfigWrites sync.Mutex
+
+// PrefsWrites 串行化 prefs.json 的完整读改写，由调用方持锁。
+var PrefsWrites sync.Mutex
+
 // ProviderWrites 串行化渠道配置修改与发现结果提交，不跨上游请求持锁。
 var ProviderWrites sync.Mutex
 
@@ -626,31 +529,10 @@ func (c ProvidersConfig) Get(id string) (Provider, bool) {
 
 // Load 全部读一遍（任何一个文件缺了都照跑）。
 func Load(paths Paths) (chat ChatConfig, agents AgentsConfig, providers ProvidersConfig, err error) {
-	chat = DefaultChat()
-	err = loadJSON(paths.Config("config.json"), &struct {
-		Chat *ChatConfig `json:"chat"`
-	}{})
+	cfg, err := LoadConfig(paths)
+	chat = cfg.Chat
 	if err != nil {
 		return
-	}
-	// config.json 里 chat 段可能缺字段 ⇒ 缺的用默认
-	var raw struct {
-		Chat *ChatConfig `json:"chat"`
-	}
-	if e := loadJSON(paths.Config("config.json"), &raw); e == nil && raw.Chat != nil {
-		chat = *raw.Chat
-		if chat.TitleChars == 0 {
-			chat.TitleChars = 32
-		}
-		if chat.ModelContextTokens == 0 {
-			chat.ModelContextTokens = 131072
-		}
-		if chat.CompactBlocks == 0 {
-			chat.CompactBlocks = DefaultCompactBlocks
-		}
-		if chat.HistoryWindow <= 0 {
-			chat.HistoryWindow = DefaultHistoryWindow
-		}
 	}
 	if agents, err = LoadAgents(paths); err != nil {
 		return
@@ -661,15 +543,24 @@ func Load(paths Paths) (chat ChatConfig, agents AgentsConfig, providers Provider
 	return
 }
 
-// LoadAgents：读 `agents.json` 的**唯一入口**（`Load` 与 HTTP 层都走它 —— 口径不许分家：
-// 从前 `server.loadAgents` 自己 `json.Unmarshal` 了一遍，于是"退役的能力要摘掉"这条
-// 只在启动时成立、问一次 `GET /agents` 又冒回来了）。
-//
-// 文件可以缺失（回零值，不是错）。
+// LoadAgents 读取并校验 agents.json。缺文件时使用默认配置。
 func LoadAgents(paths Paths) (AgentsConfig, error) {
-	var agents AgentsConfig
-	if err := loadJSON(paths.Config("agents.json"), &agents); err != nil {
+	raw, err := os.ReadFile(paths.Config("agents.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return AgentsConfig{}, nil
+	}
+	if err != nil {
 		return AgentsConfig{}, err
+	}
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return AgentsConfig{}, fmt.Errorf("agents.json：配置必须为 JSON 对象")
+	}
+	var agents AgentsConfig
+	if err := json.Unmarshal(raw, &agents); err != nil {
+		return AgentsConfig{}, fmt.Errorf("agents.json：%w", err)
+	}
+	if err := agents.Validate(); err != nil {
+		return AgentsConfig{}, fmt.Errorf("agents.json：%w", err)
 	}
 	return agents, nil
 }
@@ -692,14 +583,14 @@ func LoadProviders(paths Paths) (ProvidersConfig, error) {
 	if err != nil {
 		return ProvidersConfig{}, err
 	}
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return ProvidersConfig{}, fmt.Errorf("providers.json：配置必须为 JSON 对象")
+	}
 	var providers ProvidersConfig
 	if err := json.Unmarshal(raw, &providers); err != nil {
 		return ProvidersConfig{}, err
 	}
 	for index := range providers.Providers {
-		if providers.Providers[index].Vendor == "custom" {
-			providers.Providers[index].Vendor = "custom"
-		}
 		if err := ValidateModelDefineRules(providers.Providers[index].ModelDefineRules); err != nil {
 			return ProvidersConfig{}, fmt.Errorf("providers.json[%s]：%w", providers.Providers[index].ID, err)
 		}
@@ -707,22 +598,27 @@ func LoadProviders(paths Paths) (ProvidersConfig, error) {
 	return providers, nil
 }
 
-// SaveJSON：整体写回（0600 —— 文件里有密钥）。
+// SaveJSON 使用同目录的独占临时文件整体写回，文件权限为 0600。
 func SaveJSON(path string, value any) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	var buffer bytes.Buffer
-	encoder := json.NewEncoder(&buffer)
+	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	encoder := json.NewEncoder(tmp)
 	encoder.SetIndent("", "  ")
 	encoder.SetEscapeHTML(false) // 与 Rust 版的 serde 一致：文件里别出现 \u003c
-	if err := encoder.Encode(value); err != nil {
-		return err
+	encodeErr := encoder.Encode(value)
+	closeErr := tmp.Close()
+	if encodeErr != nil {
+		return encodeErr
 	}
-	body := bytes.TrimRight(buffer.Bytes(), "\n")
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, append(body, '\n'), 0o600); err != nil {
-		return err
+	if closeErr != nil {
+		return closeErr
 	}
-	return os.Rename(tmp, path)
+	return os.Rename(tmp.Name(), path)
 }

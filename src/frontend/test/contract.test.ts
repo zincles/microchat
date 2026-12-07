@@ -992,10 +992,10 @@ test("提示词片段在三种 Agent 装配位置复用同一个组件", () => {
 // ② 每一条候选都**真的在内置段清单里** —— 列表里挂着一条库里没有的 id，
 // 挑它的时候后端会静默跳过（`JoinPrompt` 只是跳过 + 打日志），界面照挑不误。
 test("能力的模板段 id：前端常量与后端 const / 内置段清单都对得上", () => {
-  const go = readFileSync(join(BACKEND, "internal", "config", "config.go"), "utf8");
+  const go = readFileSync(join(BACKEND, "internal", "config", "builtin_segments.go"), "utf8");
   const constValue = (name) => {
     const found = go.match(new RegExp(`${name}\\s*=\\s*"([^"]+)"`));
-    assert.ok(found, `src/backend/internal/config/config.go 里找不到 ${name}`);
+    assert.ok(found, `src/backend/internal/config/builtin_segments.go 里找不到 ${name}`);
     return found[1];
   };
   // ① 第一条是默认

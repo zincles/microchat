@@ -18,9 +18,8 @@ import (
 )
 
 // flowAgentOf：会话绑的是不是 FlowAgent。不是 / 悬空 ⇒ false（继续走普通装配）。
-func (s *Service) flowAgentOf(session model.Session) (config.Agent, bool) {
-	_, agents, _ := s.files()
-	agent, ok := agents.Get(session.AgentID)
+func (files *configSnapshot) flowAgentOf(session model.Session) (config.Agent, bool) {
+	agent, ok := files.agents.Get(session.AgentID)
 	return agent, ok && agent.Kind == "flow"
 }
 
@@ -405,7 +404,11 @@ func (s *Service) FlowTrace(sessionID string) (FlowRunTrace, bool) {
 // 重跑图，并把结果**原地换回尾声 assistant**。它是一轮普通生成（task.KindTurn），
 // 所以任务环与 /flow/run 都会照常更新；它不是候选列表，不能切回“上一版”。
 func (s *Service) Regenerate(session model.Session) (Accepted, error) {
-	agent, ok := s.flowAgentOf(session)
+	files, err := s.files()
+	if err != nil {
+		return Accepted{}, err
+	}
+	agent, ok := files.flowAgentOf(session)
 	if !ok {
 		return Accepted{}, store.InvalidError("只有 FlowAgent 才能重新生成")
 	}
@@ -427,8 +430,7 @@ func (s *Service) Regenerate(session model.Session) (Accepted, error) {
 	if strings.TrimSpace(input) == "" {
 		return Accepted{}, store.InvalidError("这条回复前面没有用户输入，无法重新生成")
 	}
-	_, _, providersConfig := s.files()
-	chosen := providers.SelectBackend(session.Provider, session.Model, providersConfig)
+	chosen := providers.SelectBackend(session.Provider, session.Model, files.providers)
 	token, err := s.Turns.Begin(session.ID, tail.ID, tail.RunID)
 	if err != nil {
 		return Accepted{}, err
@@ -436,7 +438,7 @@ func (s *Service) Regenerate(session model.Session) (Accepted, error) {
 	if s.Candidates != nil {
 		s.Candidates.ClearMessages(session.ID)
 	}
-	go s.runFlow(session, tail.ID, token, tail.ID, input, agent, providersConfig, tail.ID)
+	go s.runFlow(session, tail.ID, token, tail.ID, input, agent, files.providers, tail.ID)
 	return Accepted{Backend: chosen.Name, Turn: statusView(s.Turns.Status(session.ID))}, nil
 }
 

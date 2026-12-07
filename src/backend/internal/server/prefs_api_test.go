@@ -25,7 +25,7 @@ func prefsSandbox(t *testing.T) (*Server, config.Paths) {
 	t.Helper()
 	dir := t.TempDir()
 	paths := config.Paths{ConfigDir: dir, DataDir: dir}
-	return newTestServer(nil, config.DefaultConfig(), paths), paths
+	return newTestServer(nil, paths), paths
 }
 
 func getPrefsView(t *testing.T, server *Server) PrefsView {

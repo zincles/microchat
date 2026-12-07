@@ -114,6 +114,8 @@ func (s *Server) putPrefs(w http.ResponseWriter, r *http.Request) {
 	//   - `url`（外部地址）与空（不用背景）是**纯元信息** ⇒ 客户端可以直接设；
 	//   - `file`（上传的那张）**只能由上传端点产生** ⇒ 这里收到 `kind=file` 一律以盘上为准，
 	//     免得凭空登记一张服务器上根本不存在的图（那会让 `GET /background` 永远 404）。
+	config.PrefsWrites.Lock()
+	defer config.PrefsWrites.Unlock()
 	current, err := config.LoadPrefs(s.paths)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
@@ -196,6 +198,13 @@ func (s *Server) putBackground(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	config.PrefsWrites.Lock()
+	defer config.PrefsWrites.Unlock()
+	prefs, err := config.LoadPrefs(s.paths)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
 	path := config.BackgroundPath(s.paths)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		writeStoreError(w, err)
@@ -212,11 +221,6 @@ func (s *Server) putBackground(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
-	prefs, err := config.LoadPrefs(s.paths)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", err.Error())
-		return
-	}
 	prefs.Background = config.Background{Kind: "file", Version: hex.EncodeToString(buf)}
 	if err := config.SavePrefs(s.paths, prefs); err != nil {
 		writeStoreError(w, err)
@@ -228,6 +232,8 @@ func (s *Server) putBackground(w http.ResponseWriter, r *http.Request) {
 // deleteBackground：删掉上传的那张（同时把 `background` 清空）。
 // 幂等：没设过也回 204（"它现在没有图"是事实，不是错误）。
 func (s *Server) deleteBackground(w http.ResponseWriter, r *http.Request) {
+	config.PrefsWrites.Lock()
+	defer config.PrefsWrites.Unlock()
 	prefs, err := config.LoadPrefs(s.paths)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())

@@ -62,19 +62,27 @@ type FlowContextNode struct {
 
 // ContextUsage：算这次出站的占用。
 func (s *Service) ContextUsage(session model.Session) (ContextUsage, error) {
-	chatConfig, _, channels := s.files()
-	if _, ok := s.flowAgentOf(session); ok {
+	files, err := s.files()
+	if err != nil {
+		return ContextUsage{}, err
+	}
+	return s.contextUsage(session, files)
+}
+
+func (s *Service) contextUsage(session model.Session, files *configSnapshot) (ContextUsage, error) {
+	chatConfig := files.cfg.Chat
+	if _, ok := files.flowAgentOf(session); ok {
 		trace, hasTrace := s.FlowTrace(session.ID)
 		if !hasTrace {
 			return ContextUsage{Estimated: true}, nil
 		}
 		return s.flowContextUsage(session, trace, chatConfig), nil
 	}
-	outgoing, messages, err := s.Outgoing(session)
+	outgoing, messages, err := s.outgoing(session, files)
 	if err != nil {
 		return ContextUsage{}, err
 	}
-	call, err := s.prepareChat(session, outgoing, messages, channels, nil)
+	call, err := s.prepareChat(session, outgoing, messages, files, nil)
 	if err != nil {
 		return ContextUsage{}, err
 	}

@@ -124,10 +124,15 @@ func (s *Server) exportSession(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
+	agents, ok := s.requireAgents(w)
+	if !ok {
+		return
+	}
+	agent, _ := agents.Resolve(strings.TrimSpace(session.AgentID))
 	out := sessionExport{
 		Version: 4, Title: session.Title,
 		Provider: session.Provider, Model: session.Model, AgentID: session.AgentID,
-		AgentName: s.agentName(session.AgentID),
+		AgentName: agent.Name,
 		Messages:  make([]exportMessage, 0, len(messages)),
 		Summaries: make([]exportSummary, 0, len(summaries)),
 	}
@@ -220,6 +225,12 @@ func (s *Server) importJSON(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
+	config.AgentWrites.Lock()
+	defer config.AgentWrites.Unlock()
+	agents, ok := s.requireAgents(w)
+	if !ok {
+		return
+	}
 	// v2 的三格软引用：文件给了就照抄（**渠道/模型不校验存在性** —— 本机没这个渠道也照样绑，
 	// 界面会显示它、真发时当场报"未配置模型"，这比偷换成缺省诚实）；没给（v1 文件）⇒ 用本机缺省。
 	provider, modelID := strings.TrimSpace(req.Provider), strings.TrimSpace(req.Model)
@@ -237,9 +248,10 @@ func (s *Server) importJSON(w http.ResponseWriter, r *http.Request) {
 	}
 	// agent：文件里点名了就绑它（本机有没有都绑 —— 软引用），只有**没点名**才用 default_agent。
 	agentID := strings.TrimSpace(req.AgentID)
-	agentMissing := agentID != "" && !s.agentExists(agentID)
+	_, agentExists := agents.Resolve(agentID)
+	agentMissing := agentID != "" && !agentExists
 	if agentID == "" {
-		agentID = s.defaultAgentID()
+		agentID = defaultAgentID(agents)
 	}
 	if agentID != "" && agentID != session.AgentID {
 		if err := s.store.SetSessionAgent(session.ID, agentID); err != nil {

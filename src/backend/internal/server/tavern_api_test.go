@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -169,14 +170,58 @@ func TestTavernPresetImportedSegments(t *testing.T) {
 	// ⑤ 段还被 Agent 引用 ⇒ 拒绝一并删（不能顺手改人格）
 	presetID3 := uploadPreset("第三份.json")
 	createSegment("from-st-3", presetID3)
-	if rec := authCall(box.server, "POST", "/api/v1/agents", `{"name":"用段的","segments":["from-st-3"]}`, testSysToken); rec.Code != http.StatusCreated {
+	if rec := authCall(box.server, "POST", "/api/v1/agents", `{"name":"用段的","abilities":{"title":{"segments":["from-st-3"]}}}`, testSysToken); rec.Code != http.StatusCreated {
 		t.Fatalf("建引用 Agent 该 201，得到 %d（%s）", rec.Code, rec.Body.String())
 	}
 	rec := authCall(box.server, "DELETE", "/api/v1/tavern/presets/"+presetID3+"?segments=delete", "", testSysToken)
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "用段的") {
 		t.Fatalf("被引用时该 400 并点名 Agent，得到 %d（%s）", rec.Code, rec.Body.String())
 	}
+	if rec := call(box.server, "GET", "/api/v1/tavern/presets/"+presetID3, ""); rec.Code != http.StatusOK {
+		t.Fatalf("引用守卫触发时应保留预设：%d（%s）", rec.Code, rec.Body.String())
+	}
 	if !hasSegment("from-st-3") {
 		t.Fatal("被引用时不该删段")
+	}
+}
+
+func TestTavernPresetDeleteRestoresSegmentsOnDatabaseError(t *testing.T) {
+	box := newDummySandboxWith(t, true)
+	const raw = `{"a":1}`
+	preset := call(box.server, "POST", "/api/v1/tavern/presets?name=restore.json", raw)
+	if preset.Code != http.StatusCreated {
+		t.Fatalf("上传预设 = %d（%s）", preset.Code, preset.Body.String())
+	}
+	id := decodeBody[struct {
+		ID string `json:"id"`
+	}](t, preset).ID
+	created := call(box.server, "POST", "/api/v1/segments", `{"id":"restore","text":"原文","preset_id":"`+id+`"}`)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("建导入段 = %d（%s）", created.Code, created.Body.String())
+	}
+	want := decodeBody[config.Segment](t, created)
+
+	// 只拒绝删库，允许正常读取预设和写入 agents.json。
+	db, err := sql.Open("sqlite", box.server.paths.DataDir+"/microchat.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TRIGGER reject_preset_delete BEFORE DELETE ON tavern_presets BEGIN SELECT RAISE(ABORT, '拒绝删除预设'); END`); err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/v1/tavern/presets/" + id
+	if rec := call(box.server, "DELETE", path+"?segments=delete", ""); rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), "拒绝删除预设") {
+		t.Fatalf("数据库拒绝删除应返回原错误：%d（%s）", rec.Code, rec.Body.String())
+	}
+	if rec := call(box.server, "GET", path, ""); rec.Code != http.StatusOK || rec.Body.String() != raw {
+		t.Fatalf("数据库拒绝删除后应保留原始预设：%d（%s）", rec.Code, rec.Body.String())
+	}
+	persisted, err := config.LoadAgents(box.server.paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(persisted.Segments) != 1 || persisted.Segments[0] != want {
+		t.Fatalf("数据库拒绝删除后应恢复导入段及其来源：%+v", persisted.Segments)
 	}
 }

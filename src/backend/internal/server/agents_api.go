@@ -5,8 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 
@@ -15,6 +17,7 @@ import (
 	"microchat/internal/abilities"
 	"microchat/internal/config"
 	"microchat/internal/flow"
+	"microchat/internal/store"
 )
 
 // ── agents.json：生效列表 + 增删改；config.json 的 chat 段 ──
@@ -73,34 +76,63 @@ type UpdateAgentReq struct {
 	PrependState *bool   `json:"prepend_state,omitempty"`
 }
 
-func validateAgentKind(kind string) error {
-	switch strings.TrimSpace(kind) {
-	case "", "prompt", "flow":
-		return nil
-	default:
-		return fmt.Errorf("agent 类型只能是 prompt 或 flow")
+// validateAgentCatalog 校验最终目录，包括修改影响到的其他智能体。
+func validateAgentCatalog(agents config.AgentsConfig) error {
+	if err := agents.Validate(); err != nil {
+		return err
 	}
+	return abilities.Validate(agents)
 }
 
-// （读 agents.json 的 loadAgents 在 server.go 里 —— 早就有，别写第二份）
+// persistAgents 统一校验并保存完整目录；调用方持有 AgentWrites。
+func (s *Server) persistAgents(agents config.AgentsConfig) error {
+	if err := validateAgentCatalog(agents); err != nil {
+		return store.InvalidError(err.Error())
+	}
+	return config.SaveJSON(s.paths.Config("agents.json"), agents)
+}
 
 func (s *Server) saveAgents(agents config.AgentsConfig) error {
-	if err := config.SaveJSON(s.paths.Config("agents.json"), agents); err != nil {
+	if err := s.persistAgents(agents); err != nil {
 		return err
 	}
 	s.live.PublishAgentsChanged()
 	return nil
 }
 
-// validateAgentFlow：FlowAgent 的图存进去之前必须能通过唯一 schema。
-func validateAgentFlow(agent config.Agent) error {
-	if agent.Kind != "flow" {
+// renameAgent 在会话引用更新的事务中发布已校验的文件。写文件失败会回滚事务；
+// 若数据库提交失败，则恢复旧配置。两个持久化介质之间仍有进程异常退出的窗口。
+func (s *Server) renameAgent(oldID, newID string, agents config.AgentsConfig) error {
+	path := s.paths.Config("agents.json")
+	before, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	missing := errors.Is(err, os.ErrNotExist)
+	published := false
+	err = s.store.RenameAgentReferences(oldID, newID, func() error {
+		if err := config.SaveJSON(path, agents); err != nil {
+			return err
+		}
+		published = true
 		return nil
+	})
+	if err != nil {
+		if published {
+			var restoreErr error
+			if missing {
+				restoreErr = os.Remove(path)
+			} else {
+				restoreErr = config.SaveJSON(path, json.RawMessage(before))
+			}
+			if restoreErr != nil {
+				return errors.Join(err, fmt.Errorf("恢复智能体配置失败：%w", restoreErr))
+			}
+		}
+		return err
 	}
-	if agent.Flow == nil {
-		return fmt.Errorf("FlowAgent 缺少 flow 图")
-	}
-	return flow.Validate(*agent.Flow)
+	s.live.PublishAgentsChanged()
+	return nil
 }
 
 // segmentView：段库对外的一条 —— 用户段与**内置段**同列，`builtin` 标出来源（文件里没有它）。
@@ -117,9 +149,15 @@ type agentsView struct {
 
 // listAgents：对外给“生效列表”——含内置默认 agent（文件里没有 `default` 时补上）。
 func (s *Server) listAgents(w http.ResponseWriter, r *http.Request) {
-	agents := s.loadAgents()
-	segments := make([]segmentView, 0, len(agents.Segments)+len(config.BuiltinSegments()))
-	for _, segment := range config.BuiltinSegments() {
+	config.AgentWrites.Lock()
+	defer config.AgentWrites.Unlock()
+	agents, ok := s.requireAgents(w)
+	if !ok {
+		return
+	}
+	builtins := config.BuiltinSegments()
+	segments := make([]segmentView, 0, len(agents.Segments)+len(builtins))
+	for _, segment := range builtins {
 		segments = append(segments, segmentView{Segment: segment, Builtin: true})
 	}
 	for _, segment := range agents.Segments {
@@ -180,11 +218,12 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid", "agent 名称不能为空")
 		return
 	}
-	if err := validateAgentKind(req.Kind); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid", err.Error())
+	config.AgentWrites.Lock()
+	defer config.AgentWrites.Unlock()
+	agents, ok := s.requireAgents(w)
+	if !ok {
 		return
 	}
-	agents := s.loadAgents()
 	agent := config.Agent{
 		ID:            uuid.Must(uuid.NewV7()).String(),
 		Name:          name,
@@ -200,24 +239,7 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		Abilities:     req.Abilities,
 		PrependState:  req.PrependState,
 	}
-	if err := validateAgentFlow(agent); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid", err.Error())
-		return
-	}
-	// 未知的能力 id 写进去只会"配了不生效" ⇒ 当场拒（口径见 `internal/abilities`）
-	if err := abilities.Validate(config.AgentsConfig{Agents: []config.Agent{agent}}); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid", err.Error())
-		return
-	}
-	// 段引用同理：不在库里 ⇒ 400（启动读取还会再报一次，同一个口径）
-	if err := (config.AgentsConfig{Segments: agents.Segments, Agents: []config.Agent{agent}}).ValidateSegments(); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid", err.Error())
-		return
-	}
-	if err := (config.AgentsConfig{Agents: []config.Agent{agent}}).ValidatePromptEntries(); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid", err.Error())
-		return
-	}
+	// 完整目录在 saveAgents 中统一校验。
 	agents.Agents = append(agents.Agents, agent)
 	if err := s.saveAgents(agents); err != nil {
 		writeStoreError(w, err)
@@ -232,7 +254,12 @@ func (s *Server) updateAgent(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	agents := s.loadAgents()
+	config.AgentWrites.Lock()
+	defer config.AgentWrites.Unlock()
+	agents, ok := s.requireAgents(w)
+	if !ok {
+		return
+	}
 
 	// 定位：文件里没有这个 id、但**能 resolve 出来**（内置默认 agent）⇒ 先把它落地到文件再改。
 	if _, ok := agents.Get(id); !ok {
@@ -245,22 +272,13 @@ func (s *Server) updateAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 改 id = **重命名**：库里的会话引用**先**搬，再动文件。
-	//
-	// 顺序是刻意的 —— 库改了、文件写失败，还能再跑一次（那时旧 id 仍在文件里）；
-	// 反过来先把旧 id 从文件里抹掉，就再也找不到它，会话会永久指向一个不存在的 agent
-	// （而 `Resolve()` 找不到不会报错 —— 会话的生效提示词只是回落成内置默认那句，
-	//   人设悄悄换掉，仍是最难查的一类问题）。
+	// 先构造改名后的目录，所有校验都通过后才迁移数据库引用。
 	current := id
 	if req.NewID != nil {
 		newID := strings.TrimSpace(*req.NewID)
 		if newID != "" && newID != current {
 			if _, taken := agents.Get(newID); taken {
 				writeError(w, http.StatusConflict, "conflict", "已有同名 agent")
-				return
-			}
-			if _, err := s.store.RenameAgentReferences(current, newID); err != nil {
-				writeStoreError(w, err)
 				return
 			}
 			for index := range agents.Agents {
@@ -284,12 +302,6 @@ func (s *Server) updateAgent(w http.ResponseWriter, r *http.Request) {
 	if index < 0 {
 		writeError(w, http.StatusNotFound, "not_found", "agent 不存在")
 		return
-	}
-	if req.Kind != nil {
-		if err := validateAgentKind(*req.Kind); err != nil {
-			writeError(w, http.StatusBadRequest, "invalid", err.Error())
-			return
-		}
 	}
 	if req.Name != nil {
 		name := strings.TrimSpace(*req.Name)
@@ -332,27 +344,20 @@ func (s *Server) updateAgent(w http.ResponseWriter, r *http.Request) {
 	if req.PrependState != nil {
 		agents.Agents[index].PrependState = req.PrependState
 	}
-	if err := validateAgentFlow(agents.Agents[index]); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid", err.Error())
-		return
-	}
-	// 未知的能力 id 一律在场拒（`POST` 与 `PATCH` 同一个口径）
-	if err := abilities.Validate(config.AgentsConfig{Agents: []config.Agent{agents.Agents[index]}}); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid", err.Error())
-		return
-	}
-	if err := (config.AgentsConfig{Segments: agents.Segments, Agents: []config.Agent{agents.Agents[index]}}).ValidateSegments(); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid", err.Error())
-		return
-	}
-	if err := (config.AgentsConfig{Agents: []config.Agent{agents.Agents[index]}}).ValidatePromptEntries(); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid", err.Error())
-		return
-	}
 	if req.MakeDefault {
 		agents.DefaultAgent = current
 	}
-	if err := s.saveAgents(agents); err != nil {
+	var err error
+	if current != id {
+		if validationErr := validateAgentCatalog(agents); validationErr != nil {
+			writeError(w, http.StatusBadRequest, "invalid", validationErr.Error())
+			return
+		}
+		err = s.renameAgent(id, current, agents)
+	} else {
+		err = s.saveAgents(agents)
+	}
+	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
@@ -361,7 +366,12 @@ func (s *Server) updateAgent(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) deleteAgent(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("agent_id")
-	agents := s.loadAgents()
+	config.AgentWrites.Lock()
+	defer config.AgentWrites.Unlock()
+	agents, ok := s.requireAgents(w)
+	if !ok {
+		return
+	}
 	kept := make([]config.Agent, 0, len(agents.Agents))
 	for _, agent := range agents.Agents {
 		if agent.ID == id {
@@ -409,19 +419,15 @@ func (s *Server) putChatConfig(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &chat) {
 		return
 	}
+	config.ConfigWrites.Lock()
+	defer config.ConfigWrites.Unlock()
 	cfg, err := config.LoadConfig(s.paths)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
 	cfg.Chat = chat
-	// 与 `LoadConfig` 同一个兜底：0 会被读成默认值 ⇒ 落盘时就写默认值（免得文件与接口两套数）
-	if cfg.Chat.CompactBlocks == 0 {
-		cfg.Chat.CompactBlocks = config.DefaultCompactBlocks
-	}
-	if cfg.Chat.HistoryWindow <= 0 {
-		cfg.Chat.HistoryWindow = config.DefaultHistoryWindow
-	}
+	cfg.ApplyDefaults()
 	if err := config.SaveJSON(s.paths.Config("config.json"), cfg); err != nil {
 		writeStoreError(w, err)
 		return
@@ -450,6 +456,8 @@ func (s *Server) putDefaults(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
+	config.ConfigWrites.Lock()
+	defer config.ConfigWrites.Unlock()
 	cfg, err := config.LoadConfig(s.paths)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
@@ -464,16 +472,7 @@ func (s *Server) putDefaults(w http.ResponseWriter, r *http.Request) {
 	if req.Agent != nil {
 		cfg.Defaults.Agent = *req.Agent
 	}
-	// 与 `LoadConfig` 同一个兜底：空 ⇒ 落盘时就写默认值（免得文件与接口两套数）
-	if cfg.Defaults.Provider == "" {
-		cfg.Defaults.Provider = "dummy"
-	}
-	if cfg.Defaults.Model == "" {
-		cfg.Defaults.Model = config.DummyModelID
-	}
-	if cfg.Defaults.Agent == "" {
-		cfg.Defaults.Agent = config.DefaultAgentID
-	}
+	cfg.ApplyDefaults()
 	if err := config.SaveJSON(s.paths.Config("config.json"), cfg); err != nil {
 		writeStoreError(w, err)
 		return

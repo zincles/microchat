@@ -22,7 +22,11 @@ type ProviderUsageView struct {
 // 端点取渠道**生效的** `base_url`（配了就用配置的，没配落官方预设）⇒ 自建代理 / 测试假上游也指得进来。
 func (s *Server) providerUsage(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("provider_id")
-	provider, found := s.providerByID(id)
+	provider, found, err := s.providerByID(id)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
 	if !found {
 		writeError(w, http.StatusNotFound, "not_found", "渠道不存在")
 		return

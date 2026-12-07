@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -28,7 +29,7 @@ func newProvidersServer(t *testing.T, providersJSON string) (*Server, *store.Sto
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	enableService(t, st)
-	server := newTestServer(st, config.DefaultConfig(), config.Paths{ConfigDir: dir, DataDir: dir})
+	server := newTestServer(st, config.Paths{ConfigDir: dir, DataDir: dir})
 	return server, st
 }
 
@@ -163,6 +164,45 @@ func TestCreateProvider(t *testing.T) {
 	recorder = call(server, "POST", "/api/v1/providers", `{"id":"bad2","vendor":"custom"}`)
 	if recorder.Code != 422 {
 		t.Fatalf("custom 缺端点该 422：%d %s", recorder.Code, recorder.Body.String())
+	}
+}
+
+// providers.json 读取失败必须报错，不能把损坏的文件当成空渠道表重新写回。
+func TestProviderHandlersPreserveUnreadableConfig(t *testing.T) {
+	server, _ := newProvidersServer(t, `{"providers":[{"id":"x","vendor":"openai"}]}`)
+	path := server.paths.Config("providers.json")
+	for _, damaged := range []string{
+		`{"providers":[`,
+		`{"providers":[{"id":"x","vendor":"openai","model_define_rules":[{"match_contains":"x"}]}]}`,
+	} {
+		if err := os.WriteFile(path, []byte(damaged), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, request := range []struct {
+			method string
+			path   string
+			body   string
+		}{
+			{http.MethodPost, "/api/v1/providers", `{"id":"new","vendor":"openai"}`},
+			{http.MethodPatch, "/api/v1/providers/x", `{"name":"新名字"}`},
+			{http.MethodDelete, "/api/v1/providers/x", ""},
+			{http.MethodGet, "/api/v1/providers", ""},
+			{http.MethodGet, "/api/v1/models", ""},
+			{http.MethodGet, "/api/v1/providers/x/api-key", ""},
+			{http.MethodPost, "/api/v1/providers/x/test", `{"vendor":"dummy"}`},
+		} {
+			response := call(server, request.method, request.path, request.body)
+			if response.Code != http.StatusInternalServerError {
+				t.Fatalf("%s %s = %d，期望 500：%s", request.method, request.path, response.Code, response.Body.String())
+			}
+			content, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(content) != damaged {
+				t.Fatalf("%s %s 改写了损坏的渠道配置：%q", request.method, request.path, content)
+			}
+		}
 	}
 }
 
@@ -784,10 +824,14 @@ func TestRenameProviderViaPatch(t *testing.T) {
 		t.Fatalf("回执的 id = %q", view.ID)
 	}
 	// 配置真的写回去了（不是只在内存里改了）
-	if _, ok := server.loadProviders().Get("a-renamed"); !ok {
+	configs, err := config.LoadProviders(server.paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := configs.Get("a-renamed"); !ok {
 		t.Fatal("providers.json 里没有新标识")
 	}
-	if _, ok := server.loadProviders().Get("a"); ok {
+	if _, ok := configs.Get("a"); ok {
 		t.Fatal("providers.json 里还留着旧标识")
 	}
 	// 库里的活引用跟着搬
@@ -810,7 +854,11 @@ func TestRenameProviderViaPatch(t *testing.T) {
 		}
 	}
 	// 拒绝之后渠道还在原标识下（没被半途改掉）
-	if _, ok := server.loadProviders().Get("a-renamed"); !ok {
+	configs, err = config.LoadProviders(server.paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := configs.Get("a-renamed"); !ok {
 		t.Fatal("被拒绝的改名把渠道弄丢了")
 	}
 }

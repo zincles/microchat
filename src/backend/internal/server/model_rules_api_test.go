@@ -65,6 +65,13 @@ func TestModelRulesApplyToModelViews(t *testing.T) {
 		!contains(items[0].MatchedRules, "global:xai-final") || !contains(items[0].MatchedRules, "global:grok") {
 		t.Fatalf("PUT 后画像 = %+v", items[0])
 	}
+	recorder = call(server, "GET", "/api/v1/providers", "")
+	if recorder.Code != http.StatusOK || json.Unmarshal(recorder.Body.Bytes(), &providers) != nil {
+		t.Fatalf("读取渠道模型视图失败：%d %s", recorder.Code, recorder.Body.String())
+	}
+	if len(providers) != 1 || len(providers[0].Models) != 1 || providers[0].Models[0].Brand != "Grok!" {
+		t.Fatalf("PUT 后渠道模型画像 = %+v", providers)
+	}
 
 	// 坏规则：422，且不落盘（原来的规则还在）。
 	recorder = call(server, "PUT", "/api/v1/config/model-rules", `{"model_define_rules":[{"match_contains":"x"}]}`)
@@ -78,6 +85,31 @@ func TestModelRulesApplyToModelViews(t *testing.T) {
 	}
 	if len(rules.Rules) != 2 || rules.Rules[1].ID != "xai-final" {
 		t.Fatalf("坏规则不该覆盖旧规则：%+v", rules)
+	}
+
+	// 服务运行时直接编辑 config.json，两条列表都应该读到当前配置。
+	cfg, err := config.LoadConfig(server.paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.ModelDefineRules = nil
+	cfg.Server.Identity = "bare"
+	if err := config.SaveJSON(server.paths.Config("config.json"), cfg); err != nil {
+		t.Fatal(err)
+	}
+	recorder = call(server, "GET", "/api/v1/models", "")
+	if recorder.Code != http.StatusOK || json.Unmarshal(recorder.Body.Bytes(), &items) != nil {
+		t.Fatalf("读取模型列表失败：%d %s", recorder.Code, recorder.Body.String())
+	}
+	if len(items) != 1 || items[0].Brand != "xAI" {
+		t.Fatalf("编辑配置后模型画像 = %+v", items)
+	}
+	recorder = call(server, "GET", "/api/v1/providers", "")
+	if recorder.Code != http.StatusOK || json.Unmarshal(recorder.Body.Bytes(), &providers) != nil {
+		t.Fatalf("读取渠道模型视图失败：%d %s", recorder.Code, recorder.Body.String())
+	}
+	if len(providers) != 1 || providers[0].Identity != "bare" || len(providers[0].Models) != 1 || providers[0].Models[0].Brand != "xAI" {
+		t.Fatalf("编辑配置后渠道视图 = %+v", providers)
 	}
 }
 

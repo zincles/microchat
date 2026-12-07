@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"microchat/internal/abilities"
 	"microchat/internal/chat"
 	"microchat/internal/compact"
 	"microchat/internal/config"
@@ -30,7 +31,6 @@ import (
 )
 type Server struct {
 	store   *store.Store
-	config  config.Config
 	paths   config.Paths
 	chat    *chat.Service
 	compact *compact.Service
@@ -45,13 +45,13 @@ type Server struct {
 
 // New：把"一轮生成"(chat)、"压缩"(compact) 与"重摇"(reroll) 三层注进来 —— 它们才是干活的那层
 // （server 只编排：解析请求、定错误码、写响应）。
-func New(st *store.Store, cfg config.Config, paths config.Paths, chatService *chat.Service,
+func New(st *store.Store, paths config.Paths, chatService *chat.Service,
 	compactService *compact.Service, rerollService *reroll.Service, tasks *task.Registry,
 	queues *queue.Service) *Server {
 	hub := live.NewHub()
 	chatService.Notifier = hub
 	compactService.Notifier = hub
-	s := &Server{store: st, config: cfg, paths: paths, chat: chatService, compact: compactService,
+	s := &Server{store: st, paths: paths, chat: chatService, compact: compactService,
 		rerolls: rerollService, tasks: tasks, queues: queues, live: hub, mux: http.NewServeMux()}
 	s.images = imagegen.New(st, tasks)
 	s.mux.HandleFunc("POST /api/v1/live/heartbeat", s.liveHeartbeat)
@@ -458,7 +458,7 @@ func normalizeUUIDv7(raw string) (string, bool) {
 // agent 空白 ⇒ `agents.json` 的 default_agent。
 // **建会话（createSession）与草稿预演（postDraftOutgoing）共用这一处** —— 否则
 // "预演说走 A 渠道、真建出来却是 B"这类漂移没有一处能对账。
-func (s *Server) newSessionSeed(id string, provider, modelID, agentID *string) (model.Session, error) {
+func (s *Server) newSessionSeed(id string, provider, modelID, agentID *string, agents config.AgentsConfig) (model.Session, error) {
 	cfg, err := config.LoadConfig(s.paths)
 	if err != nil {
 		return model.Session{}, err
@@ -475,7 +475,7 @@ func (s *Server) newSessionSeed(id string, provider, modelID, agentID *string) (
 		a = strings.TrimSpace(*agentID)
 	}
 	if a == "" {
-		a = s.defaultAgentID()
+		a = defaultAgentID(agents)
 	}
 	return model.Session{ID: id, Provider: p, Model: m, AgentID: a}, nil
 }
@@ -521,6 +521,12 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 // createSessionRecord：创建会话及其开场白。普通创建与草稿首发共用校验和落库规则；
 // 成功后由调用方决定回 201，还是继续受理首条用户消息。
 func (s *Server) createSessionRecord(w http.ResponseWriter, req CreateSessionReq) (*model.Session, bool) {
+	config.AgentWrites.Lock()
+	defer config.AgentWrites.Unlock()
+	agents, ok := s.requireAgents(w)
+	if !ok {
+		return nil, false
+	}
 	id := ""
 	if req.ID != nil && strings.TrimSpace(*req.ID) != "" {
 		normalized, ok := normalizeUUIDv7(strings.TrimSpace(*req.ID))
@@ -540,7 +546,7 @@ func (s *Server) createSessionRecord(w http.ResponseWriter, req CreateSessionReq
 		}
 	}
 	// 缺省每次现读配置；与草稿预演使用同一套默认值。
-	seed, err := s.newSessionSeed(id, req.Provider, req.Model, req.AgentID)
+	seed, err := s.newSessionSeed(id, req.Provider, req.Model, req.AgentID, agents)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return nil, false
@@ -587,7 +593,7 @@ func (s *Server) createSessionRecord(w http.ResponseWriter, req CreateSessionReq
 		session.NativeToolsDisabled = disabled
 	}
 	// 若 Agent 配有开场白，先保存为 idx 1；首句失败时删除整条临时会话。
-	if first := s.loadAgents().FirstMessageOf(session.AgentID); first != "" {
+	if first := agents.FirstMessageOf(session.AgentID); first != "" {
 		greeting := model.Message{
 			ID:        uuid.Must(uuid.NewV7()).String(),
 			SessionID: session.ID,
@@ -603,50 +609,24 @@ func (s *Server) createSessionRecord(w http.ResponseWriter, req CreateSessionReq
 	return &session, true
 }
 
-// loadAgents：读 `agents.json`（读不到就算空的 —— 文件可以缺失）。
-//
-// 走 `config.LoadAgents`，不自己 `json.Unmarshal`：那条路上还挂着"退役的能力要摘掉"
-// —— 自己解析一遍，就等于两处口径分家。
-func (s *Server) loadAgents() config.AgentsConfig {
+// requireAgents 区分文件缺失（合法默认）与读取、校验失败。
+func (s *Server) requireAgents(w http.ResponseWriter) (config.AgentsConfig, bool) {
 	agents, err := config.LoadAgents(s.paths)
-	if err != nil {
-		return config.AgentsConfig{}
+	if err == nil {
+		err = abilities.Validate(agents)
 	}
-	return agents
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return config.AgentsConfig{}, false
+	}
+	return agents, true
 }
 
-// defaultAgentID：`agents.json` 的 default_agent（空串/缺失都算没配 ⇒ 内置默认）。
-func (s *Server) defaultAgentID() string {
-	if id := strings.TrimSpace(s.loadAgents().DefaultAgent); id != "" {
+func defaultAgentID(agents config.AgentsConfig) string {
+	if id := strings.TrimSpace(agents.DefaultAgent); id != "" {
 		return id
 	}
 	return model.DefaultAgentID()
-}
-
-// findAgent / agentExists / agentName：按 id 在**生效**列表里找（含内置默认；空 id 找不到）。
-// 找的是"本机这一份"，导出的元数据（agent_id / agent_name）靠它说话。
-func (s *Server) findAgent(id string) (config.Agent, bool) {
-	id = strings.TrimSpace(id)
-	if id == "" {
-		return config.Agent{}, false
-	}
-	for _, agent := range s.loadAgents().Effective() {
-		if agent.ID == id {
-			return agent, true
-		}
-	}
-	return config.Agent{}, false
-}
-
-func (s *Server) agentExists(id string) bool {
-	_, ok := s.findAgent(id)
-	return ok
-}
-
-// agentName：id ⇒ 名字（找不到 ⇒ 空串；导出里 `agent_name` 只为"本机没有也能说清是谁"）。
-func (s *Server) agentName(id string) string {
-	agent, _ := s.findAgent(id)
-	return agent.Name
 }
 
 func (s *Server) updateSession(w http.ResponseWriter, r *http.Request) {
@@ -657,6 +637,13 @@ func (s *Server) updateSession(w http.ResponseWriter, r *http.Request) {
 	var req UpdateSessionReq
 	if !decodeJSON(w, r, &req) {
 		return
+	}
+	if req.AgentID != nil {
+		config.AgentWrites.Lock()
+		defer config.AgentWrites.Unlock()
+		if _, ok := s.requireAgents(w); !ok {
+			return
+		}
 	}
 	// 先把要校验的字段一次读完、验完，再落任何写 —— 否则"标题改了、档位非法"会留下半截更新。
 	var session *model.Session
@@ -843,12 +830,18 @@ func (s *Server) importSt(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
+	config.AgentWrites.Lock()
+	defer config.AgentWrites.Unlock()
+	agents, ok := s.requireAgents(w)
+	if !ok {
+		return
+	}
 	session, err := s.store.CreateSession(cfg.Defaults.Provider, cfg.Defaults.Model, "", title)
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
-	if agentID := s.defaultAgentID(); agentID != "" && agentID != session.AgentID {
+	if agentID := defaultAgentID(agents); agentID != "" && agentID != session.AgentID {
 		if err := s.store.SetSessionAgent(session.ID, agentID); err != nil {
 			writeStoreError(w, err)
 			return

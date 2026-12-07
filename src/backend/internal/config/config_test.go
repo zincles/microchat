@@ -2,6 +2,9 @@ package config
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -34,7 +37,12 @@ func TestProviderEndpointsPassthrough(t *testing.T) {
 func TestValidateSegments(t *testing.T) {
 	ok := AgentsConfig{
 		Segments: []Segment{{ID: "katex", Text: "数学用 $…$ 写。"}},
-		Agents:   []Agent{{ID: "a", Segments: []string{"katex"}, LatestPromptSegments: []string{"katex"}}},
+		Agents: []Agent{{
+			ID:                   "a",
+			Segments:             []string{"katex"},
+			LatestPromptSegments: []string{"katex"},
+			Abilities:            map[string]AbilityToggle{"title": {Segments: []string{"katex"}}},
+		}},
 	}
 	if err := ok.ValidateSegments(); err != nil {
 		t.Fatalf("合法的该过：%v", err)
@@ -47,11 +55,50 @@ func TestValidateSegments(t *testing.T) {
 		{"重复 id", AgentsConfig{Segments: []Segment{{ID: "a"}, {ID: "a"}}}},
 		{"引用不存在", AgentsConfig{Agents: []Agent{{ID: "x", Segments: []string{"nope"}}}}},
 		{"最新用户消息引用不存在", AgentsConfig{Agents: []Agent{{ID: "x", LatestPromptSegments: []string{"nope"}}}}},
+		{"能力引用不存在", AgentsConfig{Agents: []Agent{{ID: "x", Abilities: map[string]AbilityToggle{"title": {Segments: []string{"nope"}}}}}}},
 		{"FlowAgent 不接受最新用户消息段", AgentsConfig{Segments: []Segment{{ID: "katex"}}, Agents: []Agent{{ID: "x", Kind: "flow", LatestPromptSegments: []string{"katex"}}}}},
 	} {
 		if err := probe.cfg.ValidateSegments(); err == nil {
 			t.Fatalf("%s 该报错", probe.name)
 		}
+	}
+}
+
+func TestAgentSegmentReferences(t *testing.T) {
+	agent := Agent{
+		ID:                   "a",
+		Segments:             []string{"old"},
+		LatestPromptSegments: []string{"old"},
+		Abilities: map[string]AbilityToggle{
+			"title":   {Segments: []string{"old"}},
+			"compact": {Segments: []string{"old"}},
+		},
+	}
+	var positions []string
+	for position, refs := range agent.SegmentReferences() {
+		positions = append(positions, position)
+		refs[0] = "new"
+	}
+	want := []string{"系统提示词", "最新用户消息", `能力 "compact"`, `能力 "title"`}
+	if !slices.Equal(positions, want) {
+		t.Fatalf("引用遍历顺序为 %q，期望 %q", positions, want)
+	}
+	cfg := AgentsConfig{Agents: []Agent{agent}, Segments: []Segment{{ID: "new"}}}
+	if err := cfg.ValidateSegments(); err != nil {
+		t.Fatalf("没有替换所有引用：%v", err)
+	}
+}
+
+func TestSegmentUsers(t *testing.T) {
+	cfg := AgentsConfig{Agents: []Agent{
+		{ID: "a", Name: "名字", Segments: []string{"old"}},
+		{ID: "b", LatestPromptSegments: []string{"other"}},
+		{ID: "c", Abilities: map[string]AbilityToggle{"title": {Segments: []string{"old"}}}},
+		{ID: "d", Name: "名字", LatestPromptSegments: []string{"old"}},
+		{ID: "e", Segments: []string{"unrelated"}},
+	}}
+	if got, want := cfg.SegmentUsers([]string{"old", "other", "old"}), []string{"名字", "b", "c"}; !slices.Equal(got, want) {
+		t.Fatalf("提示词段使用者为 %q，期望 %q", got, want)
 	}
 }
 
@@ -86,21 +133,118 @@ func TestBuiltinSegmentsAreReserved(t *testing.T) {
 	if first.ID != "StateLang 语法" || first.Text == "" {
 		t.Fatalf("第四条内置该是 StateLang 语法 且正文非空：%+v", first)
 	}
-	// 正文现读自嵌入文件（逐字）
+	// 正文逐字来自嵌入文件。
 	if !strings.Contains(first.Text, "StateLang 语法规范") {
 		t.Fatalf("嵌入正文没读到？%q", first.Text[:40])
 	}
-	// 用户段撞内置 id ⇒ 校验拒（写入与启动读取同一个口径）
-	if err := (AgentsConfig{Segments: []Segment{{ID: first.ID, Text: "x"}}}).ValidateSegments(); err == nil {
+	// 用户段撞内置 ID 时校验拒绝，查询也优先返回内置段。
+	cfg := AgentsConfig{Segments: []Segment{{ID: first.ID, Text: "x"}}}
+	if err := cfg.ValidateSegments(); err == nil {
 		t.Fatal("撞内置 id 该报错")
 	}
 	// 引用内置 ⇒ 合法
 	if err := (AgentsConfig{Agents: []Agent{{ID: "a", Segments: []string{first.ID}}}}).ValidateSegments(); err != nil {
 		t.Fatalf("引用内置该过：%v", err)
 	}
-	// SegmentByID 找得到内置（拼装靠它）
-	if seg, found := (AgentsConfig{}).SegmentByID(first.ID); !found || seg.Text == "" {
-		t.Fatal("SegmentByID 该找得到内置")
+	builtins[3] = Segment{ID: first.ID, Text: "副本"}
+	if seg, found := cfg.SegmentByID(first.ID); !found || seg != first {
+		t.Fatalf("应返回原始内置段，得到 %+v，找到=%t", seg, found)
+	}
+	if seg := BuiltinSegments()[3]; seg != first {
+		t.Fatalf("修改副本后，内置段变成了 %+v", seg)
+	}
+}
+
+func TestLoadAgentsMissingFileDoesNotWriteDefaults(t *testing.T) {
+	paths := Paths{ConfigDir: filepath.Join(t.TempDir(), "config")}
+	cfg, err := LoadAgents(paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.DefaultAgent != "" || len(cfg.Agents) != 0 || len(cfg.Segments) != 0 {
+		t.Fatalf("缺文件应返回空配置，得到 %+v", cfg)
+	}
+	if _, err := os.Stat(paths.ConfigDir); !os.IsNotExist(err) {
+		t.Fatalf("读取缺失配置时创建了目录，stat 错误为 %v", err)
+	}
+}
+
+func TestLoadAgentsRejectsInvalidFiles(t *testing.T) {
+	for _, probe := range []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{"空文件", "", "unexpected end of JSON input"},
+		{"无效 JSON", "{]", "invalid character"},
+		{"空对象值", "null", "配置必须为 JSON 对象"},
+		{"片段 ID 首尾空白", `{"segments":[{"id":" x "}],"agents":[{"id":"a","segments":["x"]}]}`, "首尾不能有空白"},
+		{"未知 Agent 类型", `{"agents":[{"id":"a","kind":"unknown"}]}`, "类型只能是 prompt 或 flow"},
+		{"缺失 Flow 图", `{"agents":[{"id":"a","kind":"flow"}]}`, "缺少 flow 图"},
+		{"内置段撞名", `{"segments":[{"id":"压缩提示词"}]}`, "与内置段撞名"},
+		{"系统引用不存在", `{"agents":[{"id":"a","segments":["missing"]}]}`, `agent "a" 引用了不存在的提示词段：missing`},
+		{"最新用户引用不存在", `{"agents":[{"id":"a","latest_prompt_segments":["missing"]}]}`, `agent "a" 的最新用户消息引用了不存在的提示词段：missing`},
+		{"能力引用不存在", `{"agents":[{"id":"a","abilities":{"title":{"segments":["missing"]},"compact":{"segments":["missing"]}}}]}`, `agent "a" 的能力 "compact" 引用了不存在的提示词段：missing`},
+	} {
+		t.Run(probe.name, func(t *testing.T) {
+			paths := Paths{ConfigDir: t.TempDir()}
+			path := paths.Config("agents.json")
+			if err := os.WriteFile(path, []byte(probe.raw), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := LoadAgents(paths); err == nil || !strings.Contains(err.Error(), probe.want) {
+				t.Fatalf("读取错误为 %v，期望包含 %q", err, probe.want)
+			}
+			body, err := os.ReadFile(path)
+			if err != nil || string(body) != probe.raw {
+				t.Fatalf("读取后文件变成了 %q，错误为 %v", body, err)
+			}
+		})
+	}
+}
+
+func TestSaveAgentsJSONKeepsOnlyUserSegments(t *testing.T) {
+	paths := Paths{ConfigDir: t.TempDir()}
+	path := paths.Config("agents.json")
+	userSegment := Segment{ID: "自定义", Text: "<标签>"}
+	cfg := AgentsConfig{
+		Segments: []Segment{userSegment},
+		Agents:   []Agent{{ID: "a", Segments: []string{userSegment.ID, TitleTemplateSegmentID}}},
+	}
+	if err := SaveJSON(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o600 {
+		t.Fatalf("配置权限为 %o，期望 0600", mode)
+	}
+	got, err := LoadAgents(paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got.Segments, cfg.Segments) {
+		t.Fatalf("落盘的提示词段为 %+v，期望 %+v", got.Segments, cfg.Segments)
+	}
+}
+
+func TestSaveJSONCleansTemporaryFileOnRenameFailure(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "agents.json")
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveJSON(path, AgentsConfig{}); err == nil {
+		t.Fatal("将配置文件改名为已有目录应失败")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "agents.json" || !entries[0].IsDir() {
+		t.Fatalf("改名失败后目录内容为 %v", entries)
 	}
 }
 

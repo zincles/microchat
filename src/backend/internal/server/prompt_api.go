@@ -50,6 +50,10 @@ func (s *Server) getSessionPrompt(w http.ResponseWriter, r *http.Request) {
 	// **永不给空**：三级解析全落空（典型是会话的 `agent_id` 指向一个**已不存在**的 agent
 	// —— 软引用悬空）时，解析本身就会退回内置默认那句并标 `builtin`（`state.ResolveSystemPrompt`），
 	// 出站 / 底子走的是同一次解析 ⇒ 三处口径天然一致。这里不再自己算一遍。
-	text, source := s.effectiveSystemPrompt(*session)
+	text, source, err := s.chat.EffectiveSystemPrompt(*session)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, promptView{Text: text, Type: promptSourceLabel(source)})
 }

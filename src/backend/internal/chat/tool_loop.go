@@ -23,19 +23,15 @@ type turnTools struct {
 	replayReasoning bool
 }
 
-func (s *Service) toolsFor(session model.Session, chosen providers.Backend, protocol providers.Protocol, channels config.ProvidersConfig) (turnTools, error) {
+func toolsFor(session model.Session, chosen providers.Backend, protocol providers.Protocol, files *configSnapshot) (turnTools, error) {
 	var tools turnTools
 	if chosen.Name == providers.BackendDummy || chosen.Name == providers.BackendFallback {
 		return tools, nil
 	}
-	cfg, err := config.LoadConfig(s.Paths)
-	if err != nil {
-		return tools, err
-	}
 	channel := chosen.Provider
-	profile := cfg.ModelProfileWithRulesFor(channel.ID, session.Model, string(protocol), config.ModelProfile{}, channel.ModelDefineRules)
+	profile := files.cfg.ModelProfileWithRulesFor(channel.ID, session.Model, string(protocol), config.ModelProfile{}, channel.ModelDefineRules)
 	if channel.LocalToolProvider != "" {
-		executor, ok := channels.Get(channel.LocalToolProvider)
+		executor, ok := files.providers.Get(channel.LocalToolProvider)
 		if !ok || executor.Vendor != string(providers.VendorDeepseek) {
 			return tools, fmt.Errorf("本地搜索执行渠道 %q 必须是已配置的 DeepSeek 渠道", channel.LocalToolProvider)
 		}
