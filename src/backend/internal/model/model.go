@@ -38,6 +38,7 @@ const (
 	MessageStatusCanceled    MessageStatus = "canceled"
 	MessageStatusFailed      MessageStatus = "failed"
 	MessageStatusInterrupted MessageStatus = "interrupted"
+	MessageStatusTruncated   MessageStatus = "truncated"
 )
 
 // MessageTool：一条 assistant 消息实际发生的一次工具调用（服务端工具或客户端工具）。

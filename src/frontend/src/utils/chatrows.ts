@@ -10,7 +10,7 @@
 //
 // 段的两端用 **begin_idx/end_idx（消息序号）** —— 接口现发（store 派生），
 // 前端手里没有全文也能切段（这正是分页的意义）。
-import type { MessageTool } from "../api/types.ts";
+import type { MessageStatus, MessageTool } from "../api/types.ts";
 import type { StateTextProjection } from "./markdown.ts";
 
 export interface ChatSummary {
@@ -31,7 +31,7 @@ export interface ChatMessage {
   idx?: number | null;
   role?: string;
   kind?: "chat" | "tool_run";
-  status?: "done" | "canceled" | "failed" | "interrupted";
+  status?: MessageStatus;
   run_id?: string;
   step?: number;
   tools_snapshot?: string[];

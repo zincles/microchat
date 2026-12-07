@@ -902,6 +902,7 @@ Mermaid chunk 在首次渲染时向已通过 Cookie 校验的网页入口请求�
 - 状态在**进程内**（不进库）：后端一重启就没有生成在跑，回到 `idle` 是诚实的；
 - 每次受理：**先算好回复 id → 登记 → spawn**。`begin` 是唯一并发闸门 ⇒ 两个请求挤进来只有一个 202，另一个 409（**不排队**：排队会让"按了发送却什么都没发生"难以解释）；
 - `stop` 取消当前轮的上下文并摘掉登记。已完成的中间工具消息保留；普通对话把当前步骤收到的半截正文和工具记录存为 `status=canceled`。每次工具回填后的模型请求各登记一个 `turn` Task。
+- 上游明确报告达到输出上限时，普通对话保留已收到的正文，标记「输出已截断」并允许续写。消息重摇将截断正文保存为同样标记的候选。无正文的截断仍报错，未完成的本地工具调用不执行。
 - 受理回执、会话列表的 `turn`、`/status` 和 SSE/轮询快照都带可选的 `run_id`：它对应存档消息的同名字段，不是 Task ID，也不一定等于最终回复的 `message_id`。Web 只把相邻且明确同一轮的助手消息组织为一份回答；工具次数按实际调用记录计，不按步骤数猜。中间正文仍按原序显示，展开过程才展示各步的思考、用量、来源与原消息操作。缺失 `run_id` 的旧消息不分组，摘要仍是独立边界。
 - Web 的未发送文字和阅读位置是**当前页面内**的会话状态：切回来恢复原输入与阅读锚点，贴底时继续贴底；不进 SQLite、偏好文件或 localStorage。复制回答只取显示用宏替换后的 Markdown 正文，不带思考、工具回填、世界状态块或脚注。
 - `useSessionWindow` 在阅读列或视口变高、变矮时仅让贴尾的视口跟随输出。回看时保留读位；若有新回复，「回到最新」同时提示。这个入口只滚动并恢复藏起的输入栏，不发请求、不续写。自然滚回尾部也会清提示。
@@ -985,7 +986,7 @@ Mermaid chunk 在首次渲染时向已通过 Cookie 校验的网页入口请求�
 
 ### `messages` —— 一条消息，**线性会话里的一格**
 
-`id`（生成回复时**受理那一刻**就算好；**顺序就是它**）· `session_id`（FK CASCADE）· `role`（`CHECK IN ('user','assistant')`）· **`kind`**（`chat` / `tool_run`，实际发生过工具调用才 `tool_run`）· **`status`**（`done` / `canceled` / `failed` / `interrupted`）· **`run_id`**（同一次用户输入产生的多条 assistant 共用的 id；老消息/非多消息为空）· **`tools_snapshot`**（生成时可用工具名的 JSON 数组，不表示实际调用）· `content`（**存档本体**，`<state>` 块原样留着）· `created_at`
+`id`（生成回复时**受理那一刻**就算好；**顺序就是它**）· `session_id`（FK CASCADE）· `role`（`CHECK IN ('user','assistant')`）· **`kind`**（`chat` / `tool_run`，实际发生过工具调用才 `tool_run`）· **`status`**（`done` / `canceled` / `failed` / `interrupted` / `truncated`）· **`run_id`**（同一次用户输入产生的多条 assistant 共用的 id；老消息/非多消息为空）· **`tools_snapshot`**（生成时可用工具名的 JSON 数组，不表示实际调用）· `content`（**存档本体**，`<state>` 块原样留着）· `created_at`
 
 `reasoning` 保存可见思考文本，`reasoning_ms` 和 `duration_ms` 记录耗时，`usage` 保存归一化用量。
 

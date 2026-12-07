@@ -311,7 +311,8 @@ func (s *Service) run(session model.Session, replyID string, token uint64, call 
 		}
 		return
 	}
-	if err != nil {
+	truncated := result.OutputTruncated()
+	if err != nil && !truncated {
 		s.Turns.Finish(sessionID, token, err.Error())
 		if s.Notifier != nil {
 			s.Notifier.PublishSessionChanged(sessionID)
@@ -320,6 +321,9 @@ func (s *Service) run(session model.Session, replyID string, token uint64, call 
 		return
 	}
 	message := generatedMessage(sessionID, replyID, runID, result, progress.tools, snapshot, chosen.StoresReasoning())
+	if truncated {
+		message.Status = model.MessageStatusTruncated
+	}
 	message.DurationMS = new(time.Since(started).Milliseconds())
 	if message.Reasoning != "" && !progress.firstTextAt.IsZero() {
 		message.ReasoningMS = new(progress.firstTextAt.Sub(started).Milliseconds())
@@ -342,7 +346,11 @@ func (s *Service) run(session model.Session, replyID string, token uint64, call 
 	if s.Notifier != nil {
 		s.Notifier.PublishSessionChanged(sessionID)
 	}
-	guard.Succeed()
+	if err != nil {
+		guard.Fail(err.Error())
+	} else {
+		guard.Succeed()
+	}
 	// 自动压缩（2026-10-11 用户定）：**翻 idle 之后**再看 —— 压缩是好几个上游调用，
 	// 别让界面为它多转圈；它自己挂号（compact 的 Task），在"后台任务"行里看得见。
 	if s.Compactor != nil {

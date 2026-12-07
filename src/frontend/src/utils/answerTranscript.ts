@@ -63,6 +63,7 @@ export function issueLabel(status?: string): string {
   switch (status) {
     case "failed": case "error": return "失败";
     case "interrupted": return "已中断";
+    case "truncated": return "输出已截断";
     case "cancelled": case "canceled": return "已取消";
     default: return "";
   }

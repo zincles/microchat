@@ -59,6 +59,13 @@ type Result struct {
 	ToolCalls []ToolCall
 }
 
+// OutputTruncated 表示上游耗尽输出配额，但仍返回了可供续写的正文。
+func (r Result) OutputTruncated() bool {
+	return r.Exchange != nil &&
+		(r.Exchange.FinishReason == "max_output_tokens" || r.Exchange.FinishReason == "length") &&
+		strings.TrimSpace(r.Text) != ""
+}
+
 // UpstreamError：上游报的错（非 2xx，或 200 开着流却在帧里报 error 对象）。
 //
 // **原样带回**：不重试、不吞错、不改写文案 —— 密钥错 / 模型名错 / 额度用完，用户要看的就是上游那句话。

@@ -192,7 +192,7 @@ func invokeSDK(ctx context.Context, client *http.Client, p Provider, r Request, 
 	default:
 		return Result{}, fmt.Errorf("providers: %q 不属于对话协议", protocol)
 	}
-	if err != nil {
+	if err != nil && !result.OutputTruncated() {
 		var streamErr *ssestream.StreamError
 		if errors.As(err, &streamErr) {
 			if trace != nil {
@@ -221,7 +221,7 @@ func invokeSDK(ctx context.Context, client *http.Client, p Provider, r Request, 
 	}
 	result.Usage = p.costAwareUsage(result.Usage)
 	result.Exchange.Usage = result.Usage
-	return result, nil
+	return result, err
 }
 
 func sdkOptions(p Provider, r Request, client *http.Client, observe func(*http.Request) error) ([]option.RequestOption, error) {

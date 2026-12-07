@@ -33,7 +33,7 @@ CREATE TABLE messages (
   role        TEXT NOT NULL CHECK (role IN ('user','assistant')),
   -- 存储/展示类型（不是 wire 的 role）：chat / tool_run
   kind        TEXT NOT NULL DEFAULT 'chat',
-  -- done / canceled / failed / interrupted
+  -- done / canceled / failed / interrupted / truncated
   status      TEXT NOT NULL DEFAULT 'done',
   -- 同一次用户输入产生的多条 assistant 共用的 run id
   run_id      TEXT NOT NULL DEFAULT '',

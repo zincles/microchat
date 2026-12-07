@@ -50,7 +50,7 @@ test("单条托管工具保留正文时间线；仅工具或失败结尾仍展�
   assert.equal(processLabel(item), "已完成 1 次工具调用");
   assert.equal(answerSteps(item, false, false)[0].presentation.answerView, "prose-footer");
   assert.equal(answerSteps(item, true, false)[0].presentation.answerView, "full");
-  for (const [status, label] of [["failed", "失败"], ["interrupted", "已中断"], ["canceled", "已取消"]] as const) {
+  for (const [status, label] of [["failed", "失败"], ["interrupted", "已中断"], ["canceled", "已取消"], ["truncated", "输出已截断"]] as const) {
     const plain = message(1, { status });
     assert.deepEqual(transcriptItems([plain], 1), [plain]); // 无额外过程，不能凭一次取消造出空展开入口
     const item = group([message(1, { kind: "tool_run", tools: [{ ...call, status: "failed" }], status })]);

@@ -299,6 +299,69 @@ func TestStopKeepsCanceledMessage(t *testing.T) {
 	}
 }
 
+func TestOutputLimitKeepsPartialReply(t *testing.T) {
+	const delta = `{"type":"response.output_text.delta","output_index":0,"delta":"已经写出"}`
+	const cutoff = `{"type":"response.incomplete","response":{"id":"resp_cut","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}}`
+	const final = `{"type":"response.incomplete","response":{"id":"resp_cut","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[{"type":"message","content":[{"type":"output_text","text":"已经写出半句"}]},{"type":"function_call","status":"incomplete","name":"lookup","arguments":"{"}],"usage":{"input_tokens":12,"output_tokens":20}}}`
+	for _, tc := range []struct {
+		name     string
+		protocol providers.Protocol
+		frames   []string
+		json     string
+		want     string
+	}{
+		{name: "只有增量", frames: []string{delta, cutoff}, want: "已经写出"},
+		{name: "终帧补齐", frames: []string{delta, final}, want: "已经写出半句"},
+		{name: "非流式覆盖", json: `{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[{"type":"message","content":[{"type":"output_text","text":"非流式半句"}]}]}`, want: "非流式半句"},
+		{name: "Chat Completions", protocol: providers.ProtocolChatCompletion, frames: []string{`{"choices":[{"index":0,"delta":{"content":"补全半句"},"finish_reason":"length"}]}`, "[DONE]"}, want: "补全半句"},
+		{name: "无正文", frames: []string{cutoff}},
+		{name: "内容过滤", frames: []string{delta, `{"type":"response.incomplete","response":{"incomplete_details":{"reason":"content_filter"}}}`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if tc.json != "" {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(tc.json))
+					return
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				for _, frame := range tc.frames {
+					_, _ = w.Write([]byte("data: " + frame + "\n\n"))
+				}
+			}))
+			defer upstream.Close()
+			protocol := tc.protocol
+			if protocol == "" {
+				protocol = providers.ProtocolOpenAIResponse
+			}
+			h := newHarness(t, config.ProvidersConfig{Providers: []config.Provider{
+				{ID: "fixture", Vendor: "custom", Protocol: string(protocol), BaseURL: upstream.URL},
+			}}, "fixture", "gemini-fixture")
+			if tc.json != "" {
+				h.session.RequestOverrides = map[string]json.RawMessage{"stream": json.RawMessage(`false`)}
+			}
+			accepted, err := h.service.Accept(h.session, "写一段")
+			if err != nil {
+				t.Fatal(err)
+			}
+			messages := h.settle(t)
+			if tc.want == "" {
+				if status := h.turns.Status(h.session.ID); status.Phase != turn.PhaseError || len(messages) != 1 {
+					t.Fatalf("应报错且不新增助手消息：%+v, %+v", status, messages)
+				}
+				return
+			}
+			if status := h.turns.Status(h.session.ID); status.Phase != turn.PhaseIdle || len(messages) != 2 {
+				t.Fatalf("应保存截断回复并释放会话：%+v, %+v", status, messages)
+			}
+			m := messages[1]
+			if accepted.Turn.MessageID == nil || m.ID != *accepted.Turn.MessageID || m.Content != tc.want || m.Status != model.MessageStatusTruncated || len(m.Tools) != 0 {
+				t.Fatalf("截断消息归档错误：%+v", m)
+			}
+		})
+	}
+}
+
 // 上游失败 ⇒ 回复**不落库**、turn 进 error 且**原因就在那儿**、task 的原因**单开字段**。
 func TestFailureKeepsTheReasonAndWritesNothing(t *testing.T) {
 	h := newHarness(t, deadProviders(), "dead", "some-model")

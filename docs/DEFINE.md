@@ -46,7 +46,7 @@
 消息是 `messages` 表中的一行，角色为 `user` 或 `assistant`。线性顺序由 UUIDv7 `id` 决定；对外 `idx` 按 ID 派生，1-based，0 仅供合成系统提示词使用，不落库。
 
 - `content` 保存存档正文；普通发送在入库前剔除新输入中的 `<state>`，其余显示渲染不改写存档。世界状态只从存档正文现演。
-- `kind` 为 `chat` 或 `tool_run`；`status` 为 `done`、`canceled`、`failed`、`interrupted`。状态会存档，turn 的 `idle/pending/streaming/error` 则只在进程内。
+- `kind` 为 `chat` 或 `tool_run`。`status` 为 `done`、`canceled`、`failed`、`interrupted` 或 `truncated`。`truncated` 表示上游达到输出上限，已收到的正文仍可用于续写。消息状态会存档，turn 的 `idle/pending/streaming/error` 只在进程内。
 - `run_id` 将同一轮产生的相邻助手消息关联为一份 Web 回答；缺少 `run_id` 时不猜分组。
 - `reasoning`、耗时与 `usage` 保存该消息可见的思考和生成账目。渠道可控制思考留档与回放。如何拆分内嵌在正文中的思考仍待决定。
 - `message_tools` 记录真实工具执行和来源，不是独立消息，不占 `idx`。`exchanges` 记录上游请求的协议、响应 ID、用量及有序输出项，工具事实与模型调用材料分开保存。

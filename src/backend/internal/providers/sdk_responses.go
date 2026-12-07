@@ -194,7 +194,25 @@ func responseResult(vendor Vendor, reply *responses.Response) (Result, error) {
 		reason = "completed"
 	}
 	if reply.Error.Message != "" || reason != "completed" {
-		return Result{}, &UpstreamError{Status: http.StatusOK, Body: snippet(fmt.Sprintf("response.%s %s %s %s", reason, reply.Error.Code, reply.Error.Message, reply.IncompleteDetails.Reason))}
+		var partial Result
+		if reason == "incomplete" && reply.Error.Message == "" && reply.IncompleteDetails.Reason == "max_output_tokens" {
+			partial = newResult(reply.ID, "max_output_tokens")
+			partial.Usage = NormalizeUsage([]byte(reply.Usage.RawJSON()))
+			var text, reasoning strings.Builder
+			for _, item := range reply.Output {
+				appendResponseText(&text, item)
+				if item.Type == "reasoning" {
+					for _, summary := range item.Summary {
+						if reasoning.Len() != 0 {
+							reasoning.WriteString("\n\n")
+						}
+						reasoning.WriteString(summary.Text)
+					}
+				}
+			}
+			partial.Text, partial.Reasoning = text.String(), reasoning.String()
+		}
+		return partial, &UpstreamError{Status: http.StatusOK, Body: snippet(fmt.Sprintf("response.%s %s %s %s", reason, reply.Error.Code, reply.Error.Message, reply.IncompleteDetails.Reason))}
 	}
 	result := newResult(reply.ID, reason)
 	result.Usage = NormalizeUsage([]byte(reply.Usage.RawJSON()))
@@ -244,6 +262,17 @@ func responseResult(vendor Vendor, reply *responses.Response) (Result, error) {
 		result.Exchange.Items = append(result.Exchange.Items, part)
 	}
 	return result.checked()
+}
+
+func appendResponseText(text *strings.Builder, item responses.ResponseOutputItemUnion) {
+	if item.Type != "message" {
+		return
+	}
+	for _, content := range item.Content {
+		if content.Type == "output_text" {
+			text.WriteString(content.Text)
+		}
+	}
 }
 
 func isHostedType(kind string) bool {
@@ -454,7 +483,34 @@ func collectResponse(vendor Vendor, stream *ssestream.Stream[responses.ResponseS
 			} else {
 				slot.arguments.WriteString(e.Delta)
 			}
-		case "response.failed", "response.incomplete", "response.error", "error", "response.refusal", "response.refusal.delta", "response.refusal.done":
+		case "response.incomplete":
+			reply := e.Response
+			if reply.IncompleteDetails.Reason == "max_output_tokens" && reply.Error.Message == "" {
+				reply.Status, reply.ID = "incomplete", responseID
+				result, err := responseResult(vendor, &reply)
+				streamed := strings.Join(text, "")
+				if result.Text == "" && !unorderedText {
+					var body strings.Builder
+					for _, index := range slices.Sorted(maps.Keys(slots)) {
+						slot := slots[index]
+						slot.completeText()
+						appendResponseText(&body, slot.item)
+					}
+					result.Text = body.String()
+				}
+				if result.Text == "" || strings.HasPrefix(streamed, result.Text) {
+					result.Text = streamed
+				}
+				if result.Reasoning == "" {
+					result.Reasoning = reasoning.String()
+				}
+				if suffix, ok := strings.CutPrefix(result.Text, streamed); emit != nil && ok && suffix != "" {
+					emit(Delta{Text: suffix})
+				}
+				return result, err
+			}
+			fallthrough
+		case "response.failed", "response.error", "error", "response.refusal", "response.refusal.delta", "response.refusal.done":
 			return Result{}, &UpstreamError{Status: http.StatusOK, Body: snippet(e.Type + " " + e.Response.Error.Message + " " + e.Response.IncompleteDetails.Reason + " " + e.Message + " " + e.Delta + " " + e.Refusal)}
 		case "response.completed":
 			if !e.JSON.Response.Valid() {

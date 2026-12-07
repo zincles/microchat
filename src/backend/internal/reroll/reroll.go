@@ -562,7 +562,8 @@ func (s *Service) roll(ctx context.Context, prepared *roll) {
 			s.Turns.AppendReasoning(sessionID, prepared.token, delta.Reasoning)
 		}
 	})
-	if err != nil {
+	truncated := result.OutputTruncated()
+	if err != nil && !truncated {
 		s.abort(prepared, err)
 		return
 	}
@@ -572,6 +573,9 @@ func (s *Service) roll(ctx context.Context, prepared *roll) {
 		SessionID: sessionID, TargetMessageID: prepared.targetID,
 		RawText: result.Text, Usage: result.Usage, DurationMS: &durationMS, Exchanges: result.Archive(prepared.storesReasoning),
 		At: time.Now().UnixMilli(),
+	}
+	if truncated {
+		candidate.Status = model.MessageStatusTruncated
 	}
 	// 思考：与一轮生成同一条规矩 —— 渠道要留档才留（`store_reasoning`）；
 	// 流式起，思考读**缓冲**（`ThinkingOf`，与 chat 落档同一处），用时 = 受理 → 第一段正文。
@@ -596,7 +600,11 @@ func (s *Service) roll(ctx context.Context, prepared *roll) {
 		s.Turns.FinishReroll(sessionID, prepared.token, "")
 		return
 	}
-	prepared.guard.Succeed()
+	if err != nil {
+		prepared.guard.Fail(err.Error())
+	} else {
+		prepared.guard.Succeed()
+	}
 	s.Turns.FinishReroll(sessionID, prepared.token, "")
 }
 
