@@ -1,7 +1,0 @@
-{
-  // App.vue / main.ts 已纳入严格档：与其余 src 使用同一套 strict 规则。
-  // 这里只负责“把组装根和入口单独作为一个 program 检查”，不再放宽类型。
-  "extends": "./tsconfig.json",
-  "include": ["src/App.vue", "src/main.ts", "src/env.d.ts"],
-  "exclude": ["node_modules", "dist"]
-}

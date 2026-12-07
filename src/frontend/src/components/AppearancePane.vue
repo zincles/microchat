@@ -12,7 +12,6 @@ import {
   userName as userNamePref, saveUserName,
   markdownPrefs, markdownTypes, saveMarkdown, saveBackground,
   streamEffectPref, saveStreamEffect,
-  refreshPrefs,
   TEXT_SCALE_MIN, TEXT_SCALE_MAX, TEXT_SCALE_STEP,
 } from "../utils/prefs.ts";
 import {
@@ -243,8 +242,7 @@ async function pickBgFile(event: Event): Promise<void> {
   if (!file || bgAction.value) return;
   bgAction.value = "upload";
   try {
-    await uploadBackground(file);       // 压好 + 传上去（服务器那边顺手登记元信息）
-    await refreshPrefs();               // 拿回服务器登记好的那份（含版本号）
+    await uploadBackground(file);
     loadBackground();
     applyBackground();
     emit("prefs-saved");
@@ -261,7 +259,6 @@ async function clearBg(): Promise<void> {
   bgAction.value = "remove";
   try {
     await clearBackground();
-    await refreshPrefs();
     loadBackground();
     applyBackground();
     emit("prefs-saved");

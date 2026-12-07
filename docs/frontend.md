@@ -14,7 +14,7 @@ node --import tsx --test test/readingContinuity.test.ts  # 示例：只跑行为
 npm run build
 ```
 
-`npm run typecheck` 检查严格档与 App 组装档。测试使用 `tsx` 和 Node test runner。`dist/` 和 `node_modules/` 不入库。后端另起，或使用本机容器的 `8787`。Vite 在本地开发时代理安全入口和 `/api`，默认目标为 `127.0.0.1:8787`。安全入口默认关闭，启用后可从配置的入口路径获取调试 Cookie。验证完整页面访问边界时用 Go 的 `-web-dir` 提供构建产物。
+`npm run typecheck` 一次检查应用源码、Vite 配置和行为测试。历史 `contract.test.ts` 由 `npm test` 执行。测试使用 `tsx` 和 Node test runner，DOM 测试通过 `test/helpers/browser.ts` 安装环境并在结束时卸载应用、恢复全局变量。`dist/` 和 `node_modules/` 不入库。后端另起，或使用本机容器的 `8787`。Vite 在本地开发时代理安全入口和 `/api`，默认目标为 `127.0.0.1:8787`。安全入口默认关闭，启用后可从配置的入口路径获取调试 Cookie。验证完整页面访问边界时用 Go 的 `-web-dir` 提供构建产物。
 
 ## 聊天界面的约定
 
@@ -35,7 +35,7 @@ npm run build
 ## 共享层与样式
 
 - `src/plugins/themePalettes.ts` 定义四套调色板，由 `vuetify.ts` 统一应用；自定义 CSS、Vuetify 组件和运行时状态栏共用它。Miuix 调色与按压状态不改 MD3 蓝图、组件结构、圆角或间距。Vuetify 样式在 CSS layer 内，旧原生基线不得压住组件交互。提示词片段选择复用 `SegmentList.vue`。
-- `src/utils/prefs.ts` 负责偏好、缓存和共享 API。服务器 `prefs.json` 是权威；`mc_prefs` 只是首帧镜像，`mc_api` 与 `mc_last_session` 是设备级记录。设置变更先改值再保存；不要用 `v-model` 叠一个可能读旧值的保存监听。松手或页面隐藏时按现有 `flushPrefs()` 写回。
+- `src/utils/prefs.ts` 管理服务器偏好、首帧镜像和共享 API。普通偏好防抖写回，页面隐藏时提交待写批次。偏好读取、品牌保存和背景变更共用请求队列，服务端回执合并尚未写入的本地修改。新会话默认值按改动字段保存，默认智能体读共享目录。
 - `src/api/client.ts` 统一 HTTP、错误和流式合并；`utils/markdown.ts` 转义裸 HTML、按设置渲染 Markdown，关闭某种语法要原样显示标记。只读宏不回写原文。命令菜单默认关，直接输入已有命令仍可执行。
 - `src/composables/useSessionWindow.ts` 管分页与阅读锚点；`useTurnStream.ts` 管流生命周期。新组件不要另起一份消息或权限状态；Vue 模板不要直接使用不在组件作用域的全局对象。
 

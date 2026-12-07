@@ -6,11 +6,13 @@
     "dev": "vite --port 5173 --strictPort",
     "build": "vite build",
     "preview": "vite preview",
-    "typecheck": "vue-tsc --noEmit && vue-tsc -p tsconfig.app.json --noEmit"
+    "typecheck": "vue-tsc --noEmit -p tsconfig.test.json"
   },
   "type": "module",
   "private": "true",
   "devDependencies": {
+    "@types/jsdom": "^28.0.3",
+    "@types/node": "^24.19.4",
     "@types/prismjs": "^1.26.6",
     "@vitejs/plugin-vue": "^6.0.10",
     "jsdom": "^31.0.1",

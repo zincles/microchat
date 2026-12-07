@@ -27,7 +27,7 @@ export function useAppUpdate({ api, toast, askConfirm }: AppUpdateDeps) {
   let disposed = false;
   const backendUpdate = ref(false);
   const backendUpdating = ref(false);
-  let updatePollTimer: ReturnType<typeof setInterval> | null = null;
+  let updatePollTimer: number | null = null;
   const backendUpdateMessage = ref("");
   let autoCheckGeneration = 0;
   let statusCheckInFlight = false;

@@ -51,7 +51,7 @@ const themeShell: Plugin = {
 //（workbox 的 globPatterns 不含 json）⇒ 每次检查都能拿到服务器当前那一份，而不是缓存里的旧壳。
 const buildId = new Date().toISOString();
 const buildInfo = { build_id: buildId, built_at: buildId };
-function buildInfoPlugin() {
+function buildInfoPlugin(): Plugin {
   return {
     name: "microchat-build-info",
     configureServer(server) {
@@ -97,7 +97,7 @@ const allowedHosts = (isEnvPlaceholder ? "" : rawAllowedHosts)
   .map((host) => host.trim())
   .filter(Boolean);
 // 名单为空 = 不限制。
-const hostGate = { allowedHosts: allowedHosts.length ? allowedHosts : true };
+const hostGate: { allowedHosts: true | string[] } = { allowedHosts: allowedHosts.length ? allowedHosts : true };
 // 打一行到日志里 —— 部署时"到底生效没有"不该靠猜（`podman logs <容器>` 就能看见）。
 console.log(
   `[vite] allowedHosts = ${allowedHosts.length ? allowedHosts.join(", ") : "true（不限制任何 Host）"}`,
@@ -111,7 +111,7 @@ console.log(
 // 这里按路径分开：带哈希的进 immutable，入口与 SW 仍 no-cache。
 //
 // ⚠ 只 **setHeader、不 end**：后面 sirv 的静态处理照旧；它只在没有头时才写自己的。
-function assetCacheHeaders() {
+function assetCacheHeaders(): Plugin {
   return {
     name: "asset-cache-headers",
     configurePreviewServer(server) {

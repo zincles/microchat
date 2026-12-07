@@ -3,13 +3,13 @@
 // 2026-11-01：随「所有设置均存储在服务器上」一起搬走 —— 从前是一枚 data URL 躺在
 // `localStorage.mc_bg`（一张压过的 JPEG 也能到 700KB，5MB 配额说满就满）。
 // 现在：
-//   - 元信息（`kind` / `value` / `version`）在服务器的 `prefs.json` 里，归 `syncPrefs` 管；
+//   - 元信息（`kind` / `value` / `version`）在服务器的 `prefs.json` 里，归偏好模块管理；
 //   - 上传的那张图落 `data/prefs/background.bin`，走 `PUT/GET/DELETE /config/prefs/background`。
 // 于是提供了一个额外的好处：**换设备也在**（从前换个浏览器就没了）。
 //
 // 本文件只负责三件事：① 把图压到能上"服务器"的大小；② 上传/删除；③ 把它挂到 CSS 上。
 import type { Background } from "../api/types.ts";
-import { sharedApi, prefsSnapshot } from "./prefs.ts";
+import { changeBackground, sharedApi, prefsSnapshot } from "./prefs.ts";
 
 const MAX_EDGE = 1920; // 长边上限（1920px JPEG 一般 300–700KB —— 服务器的上限是 4MB，够）
 const QUALITY = 0.85;
@@ -93,13 +93,15 @@ export async function fileToBlob(
   return { blob, width: w, height: h };
 }
 
-// uploadBackground：压好传上去（后端回登记好的 `Background`；前端随后要**重新同步偏好**才能拿到它）。
-export async function uploadBackground(file: File): Promise<Background> {
-  const { blob } = await fileToBlob(file);
-  return sharedApi().uploadBackground(blob);
+// 压图前就登记顺序，避免稍晚的清除或 URL 修改先于上传执行。
+export function uploadBackground(file: File): Promise<Background> {
+  return changeBackground(async () => {
+    const { blob } = await fileToBlob(file);
+    return sharedApi().uploadBackground(blob);
+  });
 }
 
 // clearBackground：删掉服务器上那张（`url` 档也走这里 —— 后端只删文件、清元信息）。
-export async function clearBackground(): Promise<null> {
-  return sharedApi().deleteBackground();
+export function clearBackground(): Promise<null> {
+  return changeBackground(() => sharedApi().deleteBackground());
 }

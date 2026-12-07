@@ -847,7 +847,7 @@ const currentAgent = computed(() => vueAgents.value.find((x) => x.id === session
 const currentAgentIsFlow = computed(() => currentAgent.value?.kind === "flow");
 const flowCalls = ref(0);
 const flowActiveNodes = ref<FlowActiveNode[]>([]);
-let flowCallsTimer: ReturnType<typeof setInterval> | null = null;
+let flowCallsTimer: number | null = null;
 let flowCallsPollEpoch: number | null = null;
 // 调试打印节点的 Toast 在 App 层轮询，不依赖用户先打开「工作流」页。
 let flowDebugSession = "";
@@ -1577,7 +1577,7 @@ function onComposerInput(v: string): void {
   }
   clearTimeout(previewTimer);
   const my = epoch;
-  previewTimer = setTimeout(() => {
+  previewTimer = window.setTimeout(() => {
     if (my !== epoch || !previewOn() || sessionDrafts.get(composerKey.value) !== v) return;
     if (v.startsWith("/") || (!draft && !sessionID)) {
       refreshStatusline("idle");

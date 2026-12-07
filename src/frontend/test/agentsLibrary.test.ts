@@ -55,7 +55,8 @@ test("invalidation during a read queues a request and discards the pre-change re
 	resource.invalidate();
 	before.resolve({ data: snapshot("stale"), etag: "old-tag" });
 	await secondRequest.promise;
-	assert.equal(resource.snapshot.value, null);
+	const beforeFresh = resource.snapshot.value;
+	assert.equal(beforeFresh, null);
 	assert.equal(calls.length, 2);
 	assert.equal(calls[1]?.etag, undefined);
 	calls[1]!.resolve({ data: snapshot("fresh"), etag: "new-tag" });

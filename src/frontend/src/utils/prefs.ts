@@ -103,6 +103,7 @@ let cache: Prefs = FALLBACK_PREFS;
 let mdTypes: MarkdownType[] = [];
 // 是否已经从服务器同步过一次。
 let hydrated = false;
+let hadMirror = false;
 
 function clone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
@@ -158,6 +159,7 @@ function merge(base: Prefs, incoming: unknown): Prefs {
 {
   const mirrored = readMirror();
   if (mirrored) cache = merge(FALLBACK_PREFS, mirrored);
+  hadMirror = !!mirrored;
 }
 
 // —— 迁移：老浏览器里的 `mc_*` 散键 ⇒ 一份完整 Prefs ——
@@ -202,84 +204,110 @@ interface PrefsApi {
   putPrefs(prefs: Prefs, opts?: RequestInit): Promise<PrefsView>;
 }
 
-// syncPrefs：启动时调一次（`App.vue` 的 boot）。顺带承担"迁移"（见 `legacyPrefs`）。
-export async function syncPrefs(api?: PrefsApi): Promise<void> {
-  const client = api ?? sharedApi();
-  const view = await client.getPrefs();
+type PrefsPatch = Partial<Omit<Prefs, "message_editor">> & {
+  message_editor?: Partial<MessageEditorPrefs>;
+};
 
-  mdTypes = Array.isArray(view.markdown_types) ? view.markdown_types : [];
-  const defaults = merge(FALLBACK_PREFS, view.defaults);
-  let incoming = merge(defaults, view.prefs);
-
-  // 三条件齐 ⇒ 迁移（写服务器，然后以迁完的为准）。
-  const prefsRaw = view.prefs as unknown as Record<string, unknown>;
-  const defaultsRaw = defaults as unknown as Record<string, unknown>;
-  const serverIsDefault = !view.prefs || Object.keys(defaultsRaw).every((key) =>
-    JSON.stringify(prefsRaw[key]) === JSON.stringify(defaultsRaw[key]));
-  const legacy = readMirror() ? null : legacyPrefs();
-  if (legacy && serverIsDefault) {
-    incoming = merge(defaults, legacy);
-    try {
-      await client.putPrefs(incoming); // 迁不动也不致命：下面照样用它跑这一次
-    } catch {
-      // 服务器写不进去（只读文件系统之类）⇒ 本次仍按迁移来的值显示，下次再试。
-    }
-  }
-
-  cache = incoming;
-  writeMirror(cache);
-  hydrated = true;
-  applyAll();
+// 只合并实际改动的字段。背景元信息随来源整份替换，不能继承旧版本号。
+function mergePatches(base: PrefsPatch, patch: PrefsPatch): PrefsPatch {
+  const merged = { ...base, ...patch };
+  if (patch.markdown) merged.markdown = { ...base.markdown, ...patch.markdown };
+  if (patch.message_editor) merged.message_editor = { ...base.message_editor, ...patch.message_editor };
+  return merged;
 }
 
-// 防抖回写：一次交互常常连着改好几格（滑杆拖动），别每一下都发一次 PUT。
-// 但**刷新/切后台不能把最后一格吃掉**：`flushPrefs()` 取消防抖并立刻发；
-// 页面隐藏与卸载时也会自动 flush（fetch 带 keepalive）。
+function applyPatch(base: Prefs, patch: PrefsPatch): Prefs {
+  const { markdown, message_editor, ...fields } = patch;
+  return {
+    ...base, ...fields,
+    markdown: { ...base.markdown, ...markdown },
+    message_editor: { reasoning: false, fullscreen: false, ...base.message_editor, ...message_editor },
+  };
+}
+
+// GET、全量 PUT、背景上传和删除共用顺序。每次发送时才用最新的服务器基线组装全量。
+let requests: Promise<void> | null = null;
+function enqueue<T>(request: () => Promise<T>): Promise<T> {
+  const result = requests ? requests.then(request) : request();
+  const done = result.then(() => {}, () => {});
+  requests = done;
+  void done.then(() => {
+    if (requests === done) requests = null;
+  });
+  return result;
+}
+
+let basePrefs = cache;
+let unsaved: PrefsPatch = {};
+const pending = new Set<PrefsPatch>();
+let draft: PrefsPatch | null = null;
 let putTimer: ReturnType<typeof setTimeout> | null = null;
-let pendingPut = false;
-let flushing = false;
 
-function applyServerPrefs(view: PrefsView): void {
-  // 服务器可能把内容归一化了（例如 `disabled` 排序）⇒ 以它回的为准。
-  if (view?.prefs) {
-    cache = merge(merge(FALLBACK_PREFS, view.defaults), view.prefs);
-    writeMirror(cache);
-  }
+function updateCache(): void {
+  cache = applyPatch(basePrefs, unsaved);
+  for (const patch of pending) cache = applyPatch(cache, patch);
+  writeMirror(cache);
 }
 
-function sendPrefs(): Promise<void> {
-  return sharedApi().putPrefs(clone(cache), { keepalive: true })
-    .then((view) => { if (!pendingPut) applyServerPrefs(view); })
-    .catch((err: unknown) => {
-      // 写不进去要让**页面**知道（偏好只在这台浏览器上生效了，刷新就没了）。
+// 启动时从服务器读取，并在首次使用且服务器是缺省时迁移旧散键。
+export function syncPrefs(api?: PrefsApi): Promise<void> {
+  return enqueue(async () => {
+    const client = api ?? sharedApi();
+    const view = await client.getPrefs();
+    const defaults = merge(FALLBACK_PREFS, view.defaults);
+    let incoming = merge(defaults, view.prefs);
+    const legacy = !hydrated && !hadMirror ? legacyPrefs() : null;
+    const keys = Object.keys(defaults) as Array<keyof Prefs>;
+    if (legacy && keys.every((key) => JSON.stringify(incoming[key]) === JSON.stringify(defaults[key]))) {
+      incoming = merge(defaults, legacy);
+      const body = { ...incoming };
+      delete body.background;
+      try {
+        const receipt = await client.putPrefs(body, { keepalive: true });
+        incoming = merge(merge(FALLBACK_PREFS, receipt.defaults), receipt.prefs);
+      } catch {
+        // 服务器暂时写不进去，本次也按迁移值显示。
+      }
+    }
+    mdTypes = Array.isArray(view.markdown_types) ? view.markdown_types : [];
+    basePrefs = incoming;
+    hydrated = true;
+    updateCache();
+    applyAll();
+  });
+}
+
+async function sendPrefs(patch: PrefsPatch, opts?: RequestInit): Promise<void> {
+  const changes = mergePatches(unsaved, patch);
+  const body = applyPatch(basePrefs, changes);
+  // 缺省 background 表示保留服务器现状。只有显式改 URL 或清空才发送这一格。
+  if (changes.background === undefined) delete body.background;
+  const receipt = await sharedApi().putPrefs(body, opts);
+  basePrefs = merge(merge(FALLBACK_PREFS, receipt.defaults), receipt.prefs);
+  unsaved = {};
+}
+
+// 防抖结束或页面隐藏时，将这一批改动放入队列。前一笔完成后才发送，避免全量写倒序。
+export function flushPrefs(): void {
+  if (!draft) return;
+  clearTimeout(putTimer ?? undefined);
+  putTimer = null;
+  const patch = draft;
+  draft = null;
+  void enqueue(async () => {
+    try {
+      await sendPrefs(patch, { keepalive: true });
+    } catch (err) {
+      unsaved = mergePatches(unsaved, patch);
       console.error("保存界面偏好失败：", err);
       if (typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent("mc-prefs-error", { detail: err }));
       }
-      throw err;
-    });
-}
-
-// flushPrefs：把还没发出去的那一格立刻发掉（滑杆松手、页面隐藏、刷新前）。
-// 幂等；没有待发内容就什么都不做。
-export function flushPrefs(): void {
-  if (!pendingPut) return;
-  clearTimeout(putTimer ?? undefined);
-  putTimer = null;
-  if (flushing) return;
-  pendingPut = false;
-  flushing = true;
-  // 整份偏好按顺序写，迟到的回应不能覆盖期间改动的另一格。
-  void sendPrefs().catch(() => {}).finally(() => {
-    flushing = false;
-    if (putTimer === null) flushPrefs();
+    } finally {
+      pending.delete(patch);
+      updateCache();
+    }
   });
-}
-
-function schedulePut(): void {
-  pendingPut = true;
-  clearTimeout(putTimer ?? undefined);
-  putTimer = setTimeout(flushPrefs, 250);
 }
 
 // 刷新 / 切后台：浏览器可能马上丢掉这一页，最后一格必须带 keepalive 发出去。
@@ -293,20 +321,21 @@ if (typeof window !== "undefined") {
   }
 }
 
-// setPref：改一格并回写（内部用；外部用下面那些具名 save* 函数）。
-//
-// `path` 走 `"markdown.disabled"` 这种点号形式 —— 偏好是浅层的，不值得引一个 set 库。
-function setPref(path: string, value: unknown): void {
-  const keys = path.split(".");
-  let node = cache as unknown as Record<string, unknown>;
-  for (let i = 0; i < keys.length - 1; i++) {
-    const key = keys[i];
-    if (!node[key] || typeof node[key] !== "object") node[key] = {};
-    node = node[key] as Record<string, unknown>;
+// 普通偏好立即反馈，连续修改合成一批回写。
+function stagePrefs(patch: PrefsPatch): void {
+  if (!draft) {
+    draft = {};
+    pending.add(draft);
   }
-  node[keys[keys.length - 1]] = value;
+  Object.assign(draft, mergePatches(draft, patch));
+  cache = applyPatch(cache, patch);
   writeMirror(cache);
-  schedulePut();
+  clearTimeout(putTimer ?? undefined);
+  putTimer = setTimeout(flushPrefs, 250);
+}
+
+function setPref<K extends Exclude<keyof Prefs, "message_editor">>(key: K, value: Prefs[K]): void {
+  stagePrefs({ [key]: value });
 }
 
 // prefsSnapshot：当前偏好的只读快照（设置界面渲染用）。
@@ -330,28 +359,29 @@ export function markdownTypeOn(id: string): boolean {
   return !(md.disabled ?? []).includes(id);
 }
 
-// saveMarkdown：整份改 markdown 开关（总开关 + 关掉哪几类）。
+// Markdown 总开关与语法类别各自保存，避免覆盖同步回来的另一格。
 export function saveMarkdown({ enabled, disabled }: { enabled?: boolean; disabled?: string[] } = {}): void {
-  const next: MarkdownPrefs = { ...(cache.markdown ?? {}) };
-  if (enabled !== undefined) next.enabled = !!enabled;
-  if (disabled !== undefined) next.disabled = [...disabled];
-  setPref("markdown", next);
+  const patch: MarkdownPrefs = {};
+  if (enabled !== undefined) patch.enabled = !!enabled;
+  if (disabled !== undefined) patch.disabled = [...disabled];
+  stagePrefs({ markdown: patch });
 }
-export async function saveBrandPrefs(values: Pick<Prefs, "brand_name" | "brand_icon" | "welcome_text">): Promise<void> {
-  const previous = cache;
-  cache = { ...cache, ...values };
+
+export function saveBrandPrefs(values: Pick<Prefs, "brand_name" | "brand_icon" | "welcome_text">): Promise<void> {
+  flushPrefs();
+  const patch = { ...values };
+  pending.add(patch);
+  cache = applyPatch(cache, patch);
   writeMirror(cache);
-  clearTimeout(putTimer ?? undefined);
-  putTimer = null;
-  pendingPut = false;
-  try {
-    const view = await sharedApi().putPrefs(clone(cache));
-    applyServerPrefs(view);
-  } catch (error) {
-    cache = previous;
-    writeMirror(cache);
-    throw error;
-  }
+  return enqueue(async () => {
+    try {
+      await sendPrefs(patch);
+    } finally {
+      // 失败时只移除本次品牌改动，其他待写内容仍叠在服务器基线上。
+      pending.delete(patch);
+      updateCache();
+    }
+  });
 }
 
 
@@ -363,8 +393,19 @@ export function saveBackground(bg?: Background | null): void {
   setPref("background", bg ?? {});
 }
 
-// refreshPrefs：重新问一次服务器（上传/删背景图之后要调：那两条口子会改服务器上的元信息，
-// 而本地缓存并不知道）。与 `syncPrefs` 同一套逻辑 —— 迁移那步在镜像已存在时会自己跳过。
+// 上传回版本号，删除回 204。回执只更新背景，后续的本地改动仍可即时显示。
+export function changeBackground<T extends Background | null>(request: () => Promise<T>): Promise<T> {
+  flushPrefs();
+  return enqueue(async () => {
+    const background = await request();
+    basePrefs = { ...basePrefs, background: background ?? {} };
+    delete unsaved.background;
+    updateCache();
+    return background;
+  });
+}
+
+// 重新读取服务器偏好，沿用与启动相同的同步顺序。
 export function refreshPrefs(): Promise<void> {
   return syncPrefs();
 }
@@ -397,7 +438,7 @@ export function saveThemeStyle(style: ThemeStyle): void {
 // —— 界面缩放 ——
 
 export function textScale(): number {
-  return normalizeTextScale(cache.text_scale || localStorage.getItem("mc_text_scale"));
+  return normalizeTextScale(cache.text_scale || (hydrated ? "" : localStorage.getItem("mc_text_scale")));
 }
 
 export function applyTextScale(scale?: number | string): void {
@@ -491,7 +532,7 @@ export function messageEditorPrefs(): MessageEditorPrefs {
 }
 
 export function saveMessageEditorPrefs(patch: Partial<MessageEditorPrefs>): void {
-  setPref("message_editor", { ...messageEditorPrefs(), ...patch });
+  stagePrefs({ message_editor: patch });
 }
 
 export function streamEffectPref(): StreamEffect { return cache.stream_effect ?? "typewriter"; }
@@ -500,7 +541,7 @@ export function saveStreamEffect(effect: StreamEffect): void { setPref("stream_e
 // —— 发送键模式（App 的 keydown 与输入设置共用）——
 
 export function sendMode(): string {
-	return cache.send || localStorage.getItem("mc_send") || DEFAULT_SEND;
+	return cache.send || (hydrated ? "" : localStorage.getItem("mc_send")) || DEFAULT_SEND;
 }
 export function saveSendMode(mode?: string): void { setPref("send", mode || DEFAULT_SEND); }
 

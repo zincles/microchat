@@ -1,6 +1,9 @@
 // 冒烟：把 App 在 Node 里 SSR 渲染一遍 —— setup() 会真的执行。
 // 目的只有一个：抓 `ReferenceError: xxx is not defined` 这类**构建与契约测试都看不见**的错
 // （2026-10-29 真踩过：删掉 mqlRight 的声明，漏了底部两处监听还在用它）。
+import type { TestContext } from "node:test";
+import { installGlobals } from "./helpers/browser.ts";
+
 const stub = () => ({
   matches: false, addEventListener() {}, removeEventListener() {},
   addListener() {}, removeListener() {},
@@ -15,8 +18,8 @@ const el = () => ({
   offsetHeight: 0, offsetWidth: 0, scrollHeight: 0, dataset: {},
 });
 
-export async function run() {
-  globalThis.window = {
+export async function run(t: TestContext) {
+  const window = {
     matchMedia: stub, addEventListener: noop, removeEventListener: noop,
     location: { hostname: "127.0.0.1", origin: "http://127.0.0.1:8788", protocol: "http:", href: "http://127.0.0.1:8788/" },
     localStorage: { getItem: () => null, setItem: noop, removeItem: noop },
@@ -27,23 +30,17 @@ export async function run() {
     setTimeout: () => 0, clearTimeout: noop, setInterval: () => 0, clearInterval: noop,
     requestAnimationFrame: () => 0, cancelAnimationFrame: noop,
   };
-  globalThis.document = {
+  const document = {
     documentElement: el(), body: el(), head: el(),
     getElementById: () => null, querySelector: () => null, querySelectorAll: () => [],
     createElement: el, addEventListener: noop, removeEventListener: noop,
     title: "", visibilityState: "visible",
   };
-  globalThis.location = globalThis.window.location;
-  globalThis.localStorage = globalThis.window.localStorage;
-  globalThis.ResizeObserver = globalThis.window.ResizeObserver;
-  globalThis.matchMedia = stub;
-  globalThis.CSS = { supports: () => false };
-  globalThis.getComputedStyle = globalThis.window.getComputedStyle;
-  globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => ({}), text: async () => "" });
-  // Node 24 自带只读的 `navigator` ⇒ 直接赋值会抛 "only a getter"。要改就用 defineProperty。
-  Object.defineProperty(globalThis, "navigator", {
-    configurable: true,
-    value: { userAgent: "node", language: "zh-CN", onLine: true },
+  installGlobals(t, {
+    window, document, location: window.location, localStorage: window.localStorage,
+    ResizeObserver: window.ResizeObserver, matchMedia: stub, CSS: window.CSS,
+    getComputedStyle: window.getComputedStyle, navigator: window.navigator,
+    fetch: async () => Response.json({}),
   });
 
   // 先安装上面的浏览器环境替身，再加载 Vue 与依赖 DOM 的应用模块。

@@ -64,7 +64,7 @@ import { busySessionIds } from "../src/utils/tasks.ts";
 import { rippleSpec, RIPPLE_SELECTOR } from "../src/utils/ripple.ts";
 import { rememberWindow, recallWindow, forgetWindow, WINDOW_CACHE_MAX, WINDOW_CACHE_ROWS_MAX } from "../src/utils/windowcache.ts";
 import { MODEL_ICON_OPTIONS } from "../src/utils/modelIcons.ts";
-import { sendMode, wantsSend, themePref, normalizeTheme, apiBase, defaultApiBase, apiBaseCandidates, THEME_IDS, DEFAULT_THEME, DEFAULT_SEND, normalizeTextScale, textScale, applyTextScale, saveTextScale, flushPrefs, normalizeFontFamily, fontBody, fontMono, applyFonts, saveFontBody, saveFontMono, DEFAULT_FONT_BODY, DEFAULT_FONT_MONO, TEXT_SCALE_MIN, TEXT_SCALE_MAX, DEFAULT_TEXT_SCALE } from "../src/utils/prefs.ts";
+import { sendMode, wantsSend, themePref, normalizeTheme, apiBase, defaultApiBase, apiBaseCandidates, THEME_IDS, DEFAULT_THEME, DEFAULT_SEND, normalizeTextScale, TEXT_SCALE_MIN, TEXT_SCALE_MAX, DEFAULT_TEXT_SCALE } from "../src/utils/prefs.ts";
 import { appThemes, resolveThemeName } from "../src/plugins/themePalettes.ts";
 
 // 契约测试（无浏览器）：只验纯函数与请求形状。`node --test test/`。
@@ -1136,39 +1136,6 @@ test("输入栏只有一种布局：composer_style / data-composer 已删", () =
   assert.ok(!pane.includes("输入框样式"), "设置里还有「输入框样式」");
 });
 
-// 字体（2026-11-04）：标准字体 / 等宽字体都存服务器；空 = 内置字族。
-test("字体：标准 / 等宽分开存，留空回落系统，坏声明清空", () => {
-  stubStorage();
-  const style = new Map();
-  const root = {
-    style: {
-      setProperty: (k, v) => style.set(k, v),
-      removeProperty: (k) => style.delete(k),
-    },
-  };
-  const originalDoc = globalThis.document;
-  globalThis.document = { documentElement: root };
-  try {
-    assert.equal(normalizeFontFamily('  "Noto Sans SC", sans-serif '), '"Noto Sans SC", sans-serif');
-    assert.equal(normalizeFontFamily("A\nB"), "A B");
-    assert.equal(normalizeFontFamily("A; background: red"), "");
-    assert.equal(saveFontBody("Fira Sans"), "Fira Sans");
-    assert.equal(saveFontMono("JetBrains Mono"), "JetBrains Mono");
-    assert.equal(fontBody(), "Fira Sans");
-    assert.equal(fontMono(), "JetBrains Mono");
-    assert.equal(style.get("--app-font-body"), `Fira Sans, ${DEFAULT_FONT_BODY}`);
-    assert.equal(style.get("--app-font-mono"), `JetBrains Mono, ${DEFAULT_FONT_MONO}`);
-    saveFontBody("");
-    saveFontMono("");
-    assert.equal(style.has("--app-font-body"), false);
-    assert.equal(style.has("--app-font-mono"), false);
-    applyFonts();
-    assert.equal(style.has("--app-font-body"), false);
-  } finally {
-    globalThis.document = originalDoc;
-  }
-});
-
 // 背景图的地址怎么拼（2026-11-01 改口径后**唯一**值得钉的地方）：
 //   - `url` 型 = 用户填的外部地址，原样用；
 //   - `file` 型 = 服务器上那张，拼到我们自己的端点，并带 `v=` 破缓存
@@ -1949,72 +1916,6 @@ test("界面缩放：夹到范围内、对齐 5%、坏值回落 100%", () => {
   assert.ok(s.length <= 4, `存下来的值太长：${s}`);
 });
 
-// 界面缩放（2026-11-01 起**存服务器**，不再写 localStorage）：
-// 这里钉三件事 —— 缺省 100%、存完**当场**生效（不是等刷新）、读的时候也要夹。
-// 从前那条还断言 `localStorage.mc_text_scale` 往返；现在那一格不再是存储（只是老数据的
-// 读入兜底），所以改成断言"写的是服务器那份缓存"，而不是"写进了 localStorage"。
-test("界面缩放：存到服务器那份缓存、读回、挂到根节点的 --app-text-scale", () => {
-  stubStorage();
-  const vars = {};
-  const originalDoc = globalThis.document;
-  globalThis.document = { documentElement: { style: { setProperty: (k, v) => { vars[k] = v; } } } };
-  try {
-    // ① 老数据的读入兜底：localStorage 里还留着旧值时读得出来（迁移前的那一帧靠它）。
-    //    ⚠ 顺序有讲究：**先**测兜底，**再**测存盘 —— 一旦 `saveTextScale` 写过缓存，
-    //    缓存就是权威了，再改旧键不会影响读取（那正是"服务器权威"该有的样子）。
-    localStorage.setItem("mc_text_scale", "1.05");
-    assert.equal(textScale(), 1.05);
-    localStorage.setItem("mc_text_scale", "3");   // 旧键被手改成越界值
-    assert.equal(textScale(), TEXT_SCALE_MAX);    // 读的时候也要夹
-
-    // ② 存盘：进缓存、当场挂到根节点（不等刷新），读回来还是它。
-    saveTextScale(1.15);
-    assert.equal(vars["--app-text-scale"], "1.15");
-    assert.equal(textScale(), 1.15);
-
-    applyTextScale(0.9);
-    assert.equal(vars["--app-text-scale"], "0.9");
-  } finally {
-    globalThis.document = originalDoc;
-  }
-});
-
-test("界面缩放：松手 / 页面隐藏会立刻 flush，不把最后一格留给 250ms 防抖", async () => {
-  stubStorage();
-  const vars = {};
-  const originalDoc = globalThis.document;
-  const originalFetch = globalThis.fetch;
-  globalThis.document = { documentElement: { style: { setProperty: (k, v) => { vars[k] = v; } } } };
-  const calls = [];
-  globalThis.fetch = async (url, init) => {
-    calls.push({ url, init });
-    return { ok: true, status: 200, json: async () => ({ prefs: { text_scale: "1.3" }, defaults: {}, markdown_types: [] }) };
-  };
-  try {
-    // 让 sharedApi 换一个 base => 重建客户端，确保它拿的是下面这枚 stub fetch
-    // （前面测试留下的防抖定时器可能已经用真 fetch 建过客户端）。
-    localStorage.setItem("mc_api", "http://test.invalid/api/v1");
-    saveTextScale(1.3);
-    assert.equal(calls.length, 0, "防抖期不该已经发请求");
-    flushPrefs();
-    await new Promise((r) => setTimeout(r, 0));
-    assert.equal(calls.length, 1, "flush 没有立刻发 PUT");
-    assert.equal(calls[0].init.keepalive, true, "刷新前那一发必须是 keepalive");
-    assert.equal(vars["--app-text-scale"], "1.3");
-  } finally {
-    globalThis.fetch = originalFetch;
-    globalThis.document = originalDoc;
-  }
-});
-
-test("界面缩放：开机先用镜像铺第一帧（服务器答话前不闪回 100%）", () => {
-  const prefs = readFileSync(join(SRC, "utils", "prefs.ts"), "utf8");
-  assert.match(prefs, /const mirrored = readMirror\(\);/);
-  assert.match(prefs, /if \(mirrored\) cache = merge\(FALLBACK_PREFS, mirrored\);/);
-  assert.match(prefs, /addEventListener\("pagehide", flushOnHide\)/);
-  assert.match(prefs, /visibilitychange/);
-});
-
 // —— 压缩载荷预演（右栏「看载荷」）——
 // 这条链是"四处各写一遍"的典型：按钮 → emit → App 的 @ 监听 → api 方法 → 渲染。
 // 少接一环**不会报错**，只是按钮点了没反应（或点了报 undefined）—— 2026-10-28 之前
@@ -2354,18 +2255,6 @@ test("设置：没有「连接」页，也没有绑不存在的 saveNet", () => 
   assert.ok(!/直接改地址|API 地址/.test(settings), "设置里又开始让人手填后端地址了");
 });
 
-// 「新会话默认值」那两格从前是**手打 id 的文本框**，说明文自己都写着
-// 「填错不会报错，只会在发送时回落成『未配置模型』」—— 把校验推给用户。
-// 改成下拉之后，能选出来的都是真存在的；但当前值即使不在列表里也必须保住（见下一条）。
-test("设置：新会话默认值的渠道/模型是下拉，不是手打 id", () => {
-  const settings = readFileSync(join(SRC, "components", "SettingsModal.vue"), "utf8");
-  assert.match(settings, /providerOpts/, "渠道那格没走 providerChoices");
-  assert.match(settings, /modelOpts/, "模型那格没走 modelChoicesFor");
-  assert.match(settings, /@update:model-value="onDefaultProviderChange"/,
-    "换渠道时不重算模型 —— 会留下「渠道 A + 只存在于 B 的模型」这种配不上的对");
-  // 旧的"手填、填错不报错"那套说法不该再出现在界面上
-  assert.ok(!/渠道与模型是手填的 id/.test(settings), "hint 还写着「渠道与模型是手填的 id」");
-});
 
 // 当前值不在列表里时**不许静默丢掉**：那可能是一个被删掉的渠道、一份手改过的
 // providers.json，或 dummy 这种永远发现不到模型的渠道（它不联网）。

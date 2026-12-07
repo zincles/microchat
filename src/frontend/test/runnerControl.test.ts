@@ -1,19 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { JSDOM } from "jsdom";
+import { installBrowser } from "./helpers/browser.ts";
 import type { RunnerControl } from "../src/composables/useRunnerControl.ts";
 import type { RunnerConversationRequest, RunnerConversationView } from "../src/api/types.ts";
 
 test("私网 HTTP 同源访问无需凭据；切换视图及轮询失败不重复提交 Runner 请求", async (t) => {
-  const { window } = new JSDOM('<div id="app"></div>', { url: "http://192.168.1.20:8787/" });
+  const browser = installBrowser(t, { url: "http://192.168.1.20:8787/" });
+  const { window } = browser;
   Object.defineProperty(window, "isSecureContext", { value: false });
   window.localStorage.setItem("mc_api", `${window.location.origin}/api/v1`);
-  for (const [name, value] of Object.entries({ window, document: window.document, localStorage: window.localStorage,
-    location: window.location, Element: window.Element, SVGElement: window.SVGElement })) {
-    const old = Object.getOwnPropertyDescriptor(globalThis, name);
-    Object.defineProperty(globalThis, name, { configurable: true, value });
-    t.after(() => { if (old) Object.defineProperty(globalThis, name, old); else Reflect.deleteProperty(globalThis, name); });
-  }
 
   const session: RunnerConversationView = { session_id: "new-session", title: "本机会话" };
   const firstPoll = Promise.withResolvers<Response>();
@@ -53,18 +48,16 @@ test("私网 HTTP 同源访问无需凭据；切换视图及轮询失败不重�
   });
 
   // DOM 运行时在加载时读取 document，等测试 DOM 就绪后再导入 Vue。
-  const { createApp, h, nextTick, shallowRef } = await import("vue");
+  const { h, nextTick, shallowRef } = await import("vue");
   const { provideRunnerControl, useRunnerControl } = await import("../src/composables/useRunnerControl.ts");
   const selected = shallowRef("first");
   const completed: RunnerConversationView[] = [];
   let control!: RunnerControl;
   const consumer = { setup() { control = useRunnerControl(); return () => h("div"); } };
-  const app = createApp({ setup() {
+  await browser.mount({ setup() {
     provideRunnerControl((_runner, _request, result) => { completed.push(result); });
     return () => h(consumer, { key: selected.value });
   } });
-  app.mount(window.document.querySelector("#app")!);
-  t.after(() => app.unmount());
   const request: RunnerConversationRequest = { action: "create", agent_id: "omp", workspace_id: "project" };
   const first = control.run("device", request);
   selected.value = "reopened";

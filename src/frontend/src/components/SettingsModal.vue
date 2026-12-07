@@ -27,8 +27,9 @@ import { downloadJSON, downloadBlob } from "../utils/download.ts";
 import { cartridgeAgent } from "../utils/cartridge.ts";
 import { previewBlock } from "../utils/payload.ts";
 import type { AgentsLibraryResource } from "../composables/agentsLibrary.ts";
+import { useDefaultSettings } from "../composables/useDefaultSettings.ts";
 import type { ConfirmOptions, QuickProvider } from "../types/app.ts";
-import type { Agent, ChatConfig, CreateAgentRequest, DefaultsConfig, ProviderView, Segment, SessionView, TavernPreset } from "../api/types.ts";
+import type { Agent, ChatConfig, CreateAgentRequest, ProviderView, Segment, SessionView, TavernPreset } from "../api/types.ts";
 
 interface ChatForm {
   title_chars: string | number;
@@ -135,12 +136,8 @@ watch(() => props.only, (v) => {
 const chat = ref<ChatForm>({ title_chars: "", title_model: "", model_context_tokens: "", history_window: "", compact_blocks: "", compact_trigger_tokens: "", auto_compact: true });
 const chatStatus = ref({ context: "", generation: "" });
 const savingChat = shallowRef<"context" | "generation" | null>(null);
-const defaults = ref<DefaultsConfig>({ provider: "", model: "", agent: "" });
-const defStatus = ref("");
-const savingDefaults = shallowRef(false);
 const agents = ref<Agent[]>([]);
 const segmentsLib = ref<Segment[]>([]); // 提示词段库（随 GET /agents 一起给）
-const curDefault = ref("");
 const editAgent = ref<Agent | "new" | null>(null);
 const agentTemplate = ref<AgentTemplate | null>(null);
 const editorReloadKey = ref(0);
@@ -169,7 +166,6 @@ const agentConflict = computed(() => {
 });
 watch(props.agentsLibrary.snapshot, (data) => {
 	if (!data) return;
-	curDefault.value = data.default_agent || "default";
 	agents.value = data.agents ?? [];
 	segmentsLib.value = data.segments ?? [];
 	reads.agents.ready = true;
@@ -400,6 +396,11 @@ function agentTypeTitle(a: Agent): string {
 const providers = ref<ProviderView[]>([]);
 // 顶栏/会话设置用的是同一份 `GET /models`（跨渠道拍平那一条）：默认值那两格的下拉也从它取。
 const modelGroups = ref<ModelGroup[]>([]);
+const {
+  defaults, currentAgent: curDefault, status: defStatus, saving: savingDefaults,
+  applyModelDefaults, pickProvider: pickDefaultProvider, pickModel: pickDefaultModel,
+  pickAgent: pickDefaultAgent, save: saveDefaultSettings,
+} = useDefaultSettings(props.agentsLibrary, modelGroups, api.putDefaults);
 // 全局标题模型的下拉：跨渠道拍平（显示名带渠道前缀，两个渠道有同名模型时才分得清）。
 const titleModelOptions = computed<Array<{ value: string; label: string }>>(() => modelGroups.value.flatMap((g) =>
   (g.items ?? []).map((item) => ({ value: item.value, label: `${g.provider} / ${item.label}` }))));
@@ -525,18 +526,11 @@ async function saveChat(section: "context" | "generation"): Promise<void> {
 }
 
 function loadDefaults(): Promise<void> {
-  return readSetting("defaults", () => api.getDefaults(), (d) => {
-    defaults.value = { provider: d.provider ?? "", model: d.model ?? "", agent: d.agent ?? "" };
-  }, "读取默认值失败");
+  return readSetting("defaults", api.getDefaults, applyModelDefaults, "读取默认值失败");
 }
-async function saveDefaults(): Promise<void> {
-  if (formWaiting.value.defaults || formError("defaults") || savingDefaults.value) return;
-  savingDefaults.value = true;
-  try {
-    await api.putDefaults({ ...defaults.value });
-    defStatus.value = "已保存";
-  } catch (e) { defStatus.value = `保存失败：${errMsg(e)}`; }
-  finally { savingDefaults.value = false; }
+function saveDefaults(): void {
+  if (formWaiting.value.defaults || formError("defaults")) return;
+  void saveDefaultSettings();
 }
 
 // 会话行导出（2026-10-11）：与 ☰ 里那颗同一支笔（GET /sessions/{id}/export → 下载）。
@@ -736,7 +730,6 @@ function loadAgents(): Promise<void> {
 		if (!data) throw new Error("尚无可用的智能体快照");
 		return data;
 	}, (data) => {
-		curDefault.value = data.default_agent || "default";
 		agents.value = data.agents ?? [];
 		segmentsLib.value = data.segments ?? [];
 		focusRequestedAgent();
@@ -777,18 +770,6 @@ const presetOptions = [
   { label: "通用助手", value: "assistant" },
   { label: "角色扮演助手", value: "rp" },
 ];
-
-// 换渠道时**把配不上的模型清掉**：留着上一家的 model id，新建会话就会拿一对
-// "渠道 A + 只存在于 B 的模型" 去发 —— 那正是这套下拉要消灭的那种错误。
-// 清成空 = 回落内置默认（dummy），比静默发错强。
-function pickDefaultProvider(next: string): void {
-  defaults.value.provider = next;
-  const stillThere = modelChoicesFor(modelGroups.value, next).some((c) => c.value === defaults.value.model);
-  if (!stillThere) defaults.value.model = "";
-}
-function onDefaultProviderChange(value: unknown): void {
-  pickDefaultProvider(String(value ?? ""));
-}
 
 function readProviderList(): Promise<void> {
   return readSetting("providers", () => api.providers(), (data) => { providers.value = data ?? []; }, "渠道列表失败");
@@ -925,9 +906,9 @@ defineExpose({ handleAppBack });
             <h3>新会话默认</h3>
             <p class="hint">新建会话时自动带入；改动<b>不影响已有会话</b>。</p>
             <div class="settings-group-body">
-              <label id="setting-default-provider" tabindex="-1" class="field"><span>默认渠道</span><VSelect :model-value="defaults.provider" :items="providerSelectOptions" item-title="label" item-value="value" density="compact" variant="outlined" hide-details @update:model-value="onDefaultProviderChange" /></label>
-              <label id="setting-default-model" tabindex="-1" class="field"><span>默认模型</span><VSelect v-model="defaults.model" :items="modelSelectOptions" item-title="label" item-value="value" density="compact" variant="outlined" hide-details /></label>
-              <label id="setting-default-agent" tabindex="-1" class="field"><span>默认智能体</span><VSelect v-model="defaults.agent" :items="agentSelectOptions" item-title="label" item-value="value" density="compact" variant="outlined" hide-details /></label>
+              <label id="setting-default-provider" tabindex="-1" class="field"><span>默认渠道</span><VSelect :model-value="defaults.provider" :items="providerSelectOptions" item-title="label" item-value="value" density="compact" variant="outlined" hide-details @update:model-value="pickDefaultProvider" /></label>
+              <label id="setting-default-model" tabindex="-1" class="field"><span>默认模型</span><VSelect :model-value="defaults.model" :items="modelSelectOptions" item-title="label" item-value="value" density="compact" variant="outlined" hide-details @update:model-value="pickDefaultModel" /></label>
+              <label id="setting-default-agent" tabindex="-1" class="field"><span>默认智能体</span><VSelect :model-value="defaults.agent" :items="agentSelectOptions" item-title="label" item-value="value" density="compact" variant="outlined" hide-details @update:model-value="pickDefaultAgent" /></label>
               <div class="settings-item">
                 <p class="hint" v-if="!modelOpts.length">这个渠道还没有拉到任何模型 —— 可以先留空用内置默认，或去「渠道」里点「保存并刷新」。</p>
                 <p class="hint">留空 = 内置默认（本地示例模型，不联网，开箱就能回话）。</p>

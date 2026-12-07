@@ -1,85 +1,59 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { useSidePanels } from "../src/composables/useSidePanels.ts";
+import { installBrowser } from "./helpers/browser.ts";
 
-function touch(type: string, x: number, y: number, target?: EventTarget): Event {
+function touch(type: string, x: number, y: number): Event {
   const event = new Event(type, { bubbles: true, cancelable: true });
   Object.defineProperty(event, "touches", { value: [{ clientX: x, clientY: y }] });
-  if (target) Object.defineProperty(event, "target", { value: target });
   return event;
 }
 
 test("流式正文换掉原触点后仍可跟手推开聊天列，纵向滚动继续交给页面", (t) => {
-  const style = () => ({ transition: "", transform: "", opacity: "", left: "" });
-  const classes = new Set<string>();
-  const drawer = {
-    style: style(),
-    classList: {
-      contains: (name: string) => classes.has(name),
-      toggle(name: string, on: boolean) { if (on) classes.add(name); else classes.delete(name); },
-    },
-    getBoundingClientRect: () => ({ width: 200 }),
-  };
-  const scrim = { style: style() };
-  const content = { style: style() };
-  const capture = new EventTarget();
-  const globals = {
-    window: { matchMedia: () => ({ matches: true }) },
-    document: {
-      querySelector: () => null,
-      getElementById: (id: string) => id === "sessions-bar" ? drawer : id === "content" ? content : scrim,
-      addEventListener(type: string, listener: EventListener, options?: AddEventListenerOptions) {
-        // 工作区吃掉冒泡阶段的 touchstart，只有捕获监听能接到它。
-        if (options?.capture) capture.addEventListener(type, listener);
-      },
-      removeEventListener(type: string, listener: EventListener) { capture.removeEventListener(type, listener); },
-    },
-    MutationObserver: class { observe() {} disconnect() {} },
-  };
   let uninstall: (() => void) | undefined;
   t.after(() => uninstall?.());
-  for (const [name, value] of Object.entries(globals)) {
-    const original = Object.getOwnPropertyDescriptor(globalThis, name);
-    Object.defineProperty(globalThis, name, { configurable: true, value });
-    t.after(() => {
-      if (original) Object.defineProperty(globalThis, name, original);
-      else Reflect.deleteProperty(globalThis, name);
-    });
-  }
+  const { window } = installBrowser(t, {
+    html: '<aside id="sessions-bar"></aside><main id="content"><div><p>原正文</p></div><p>新正文</p></main>',
+  });
+  Object.defineProperty(window, "matchMedia", { value: () => ({ matches: true }) });
+  const drawer = document.getElementById("sessions-bar")!;
+  const content = document.getElementById("content")!;
+  const [originalParagraph, nextParagraph] = content.querySelectorAll("p");
+  const detached = originalParagraph.parentElement!;
+  t.mock.method(drawer, "getBoundingClientRect", () => new window.DOMRect(0, 0, 200, 400));
+  // 工作区在冒泡阶段截住 touchstart，抽屉只能从捕获阶段拿到触点。
+  content.addEventListener("touchstart", (event) => event.stopPropagation());
 
   const panels = useSidePanels({ isOverlayOpen: () => false, onWorkspaceContext: assert.fail });
   panels.install();
   uninstall = panels.uninstall;
   assert.equal(panels.leftDrawerMode.value, true);
-  const originalParagraph = new EventTarget();
-  capture.dispatchEvent(touch("touchstart", 20, 100, originalParagraph));
-  // 下一帧已将这段正文从页面移除，触摸事件只有原节点可收。
+  originalParagraph.dispatchEvent(touch("touchstart", 20, 100));
+  detached.remove();
+  // 渲染移除原触点后，后续触摸仍发给这个节点。
   assert.equal(originalParagraph.dispatchEvent(touch("touchmove", 170, 104)), false);
-  assert.equal(scrim.style.opacity, "0.75");
   assert.equal(drawer.style.transform, "translateX(-25.5%)");
-  assert.equal(content.style.transform, "translateX(150px)");
-  assert.equal(scrim.style.left, "150px");
-  const release = touch("touchend", 170, 104);
-  originalParagraph.dispatchEvent(release);
-  assert.equal(release.cancelBubble, true);
+  assert.equal(content.style.getPropertyValue("--left-drawer-progress"), "0.75");
+  assert.ok(content.classList.contains("drawer-dragging"));
+  let bubbled = false;
+  detached.addEventListener("touchend", () => { bubbled = true; });
+  originalParagraph.dispatchEvent(touch("touchend", 170, 104));
+  assert.equal(bubbled, false);
   assert.equal(drawer.style.transform, "");
-  assert.equal(content.style.transform, "");
-  assert.equal(scrim.style.left, "");
-  assert.equal(scrim.style.opacity, "");
+  assert.equal(content.style.getPropertyValue("--left-drawer-progress"), "");
+  assert.equal(panels.leftHidden.value, false);
 
-  const nextParagraph = new EventTarget();
-  capture.dispatchEvent(touch("touchstart", 170, 104, nextParagraph));
+  nextParagraph.dispatchEvent(touch("touchstart", 170, 104));
   assert.equal(nextParagraph.dispatchEvent(touch("touchmove", 168, 175)), true);
   nextParagraph.dispatchEvent(touch("touchmove", 20, 175));
   assert.equal(drawer.style.transform, "");
   assert.equal(panels.leftHidden.value, false);
 
-  capture.dispatchEvent(touch("touchstart", 170, 104, nextParagraph));
+  nextParagraph.dispatchEvent(touch("touchstart", 170, 104));
   assert.equal(nextParagraph.dispatchEvent(touch("touchmove", 20, 104)), false);
   nextParagraph.dispatchEvent(touch("touchcancel", 20, 104));
   assert.equal(panels.leftHidden.value, true);
   assert.equal(drawer.style.transform, "");
-  assert.equal(scrim.style.opacity, "");
-  assert.equal(content.style.transform, "");
-  assert.equal(scrim.style.left, "");
+  assert.equal(content.style.getPropertyValue("--left-drawer-progress"), "");
+  assert.ok(!content.classList.contains("drawer-dragging"));
 });

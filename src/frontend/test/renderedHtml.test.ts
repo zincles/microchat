@@ -1,17 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { JSDOM } from "jsdom";
+import { installBrowser } from "./helpers/browser.ts";
 import { renderMarkdown } from "../src/utils/markdown.ts";
 import { vPatchRenderedHtml } from "../src/utils/patchRenderedHtml.ts";
 
 test("流式 Markdown 增长时保留复制按钮焦点、正文节点和反向选区", async (t) => {
-  const { window } = new JSDOM('<!doctype html><div id="app"></div>');
   const highlights = new Map<string, Set<Range>>();
+  const browser = installBrowser(t, { globals: { CSS: { highlights }, Highlight: Set } });
+  const { window } = browser;
   let now = 0;
   let frameId = 0;
   const frames = new Map<number, FrameRequestCallback>();
   let reduceMotion = false;
-  window.matchMedia = () => ({ matches: reduceMotion });
+  Object.defineProperty(window, "matchMedia", { value: () => ({ matches: reduceMotion }) });
   Object.defineProperty(window.performance, "now", { value: () => now });
   window.requestAnimationFrame = (callback) => {
     frames.set(++frameId, callback);
@@ -25,31 +26,17 @@ test("流式 Markdown 增长时保留复制按钮焦点、正文节点和反向�
     for (const paint of pending) paint(at);
   }
   const fadingText = () => [...highlights.values()].flatMap((ranges) => [...ranges].map((range) => range.toString()));
-  const globals = {
-    window, document: window.document, Element: window.Element, HTMLElement: window.HTMLElement,
-    SVGElement: window.SVGElement, NodeFilter: window.NodeFilter, CSS: { highlights }, Highlight: Set,
-  };
-  for (const [name, value] of Object.entries(globals)) {
-    const previous = Object.getOwnPropertyDescriptor(globalThis, name);
-    Object.defineProperty(globalThis, name, { configurable: true, value });
-    t.after(() => {
-      if (previous) Object.defineProperty(globalThis, name, previous);
-      else Reflect.deleteProperty(globalThis, name);
-    });
-  }
   // Vue 的 DOM 运行时在加载时读取 document，必须等测试 DOM 就绪。
-  const { createApp, h, withDirectives, nextTick, ref } = await import("vue");
+  const { h, withDirectives, nextTick, ref } = await import("vue");
   const code = "```js\nconst sample = 1;\n```\n\n";
   const source = ref(code + "正在生成");
   const streaming = ref(true);
   const fade = ref(false);
-  const app = createApp({
+  await browser.mount({
     render: () => withDirectives(h("div"), [[vPatchRenderedHtml, {
       html: renderMarkdown(source.value, { highlightCode: !streaming.value }), fade: fade.value,
     }]]),
   });
-  app.mount(window.document.getElementById("app")!);
-  t.after(() => { app.unmount(); window.close(); });
 
   const copy = window.document.querySelector("button")!;
   const paragraph = window.document.querySelector("p")!;
