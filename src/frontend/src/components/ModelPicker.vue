@@ -16,13 +16,11 @@ const { groups, selected, loading, placeholder = "选择模型", menuName = "mod
   placeholder?: string;
   menuName?: "model" | "image-model";
   triggerId?: string;
-  refreshingChannels?: boolean;
 }>();
 const emit = defineEmits<{
   select: [value: string];
   "edit-channel": [id: string];
   "add-channel": [];
-  "refresh-channels": [];
 }>();
 defineSlots<{
   "current-action"?(): unknown;
@@ -405,8 +403,6 @@ function onMenuEscape(event: KeyboardEvent): void {
               <span class="model-key-hint">↑ ↓ 选择 · Enter 切换</span>
             </div>
             <slot name="actions" :close="close" />
-            <VBtn type="button" variant="text" size="small" :loading="refreshingChannels" :disabled="refreshingChannels"
-              @click="emit('refresh-channels')">刷新所有渠道</VBtn>
           </div>
         </div>
       </VCard>

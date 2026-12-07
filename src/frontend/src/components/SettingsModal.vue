@@ -479,6 +479,8 @@ const pendingProviderDeletes = reactive(new Set<string>());
 const pendingTavernDownloads = reactive(new Set<string>());
 const pendingTavernDeletes = reactive(new Set<string>());
 const providerRefreshes = shallowRef(0);
+const syncingProviderModels = shallowRef(false);
+const modelSyncStatus = ref("");
 const libraryRefreshes = reactive({ agent: 0, prompt: 0 });
 const pendingAgentCopies = reactive(new Set<string>());
 const agentCopyStatus = ref("");
@@ -805,6 +807,28 @@ async function loadProviders(): Promise<void> {
   }, "读取模型列表失败");
 }
 
+async function syncProviderModels(): Promise<void> {
+  if (syncingProviderModels.value) return;
+  syncingProviderModels.value = true;
+  modelSyncStatus.value = "";
+  try {
+    const results = await api.refreshProviders();
+    const failed = results.filter((item) => item.error);
+    const synced = results.filter((item) => !item.error && !item.skipped).length;
+    if (synced) {
+      emit("models-changed");
+      await loadProviders();
+    }
+    modelSyncStatus.value = failed.length
+      ? [`已同步 ${synced} 个渠道的模型列表`, ...failed.map((item) => `${item.provider} 同步失败：${item.error}`)].join("。")
+      : synced ? `已同步 ${synced} 个渠道的模型列表` : "没有可同步的模型列表";
+  } catch (e) {
+    modelSyncStatus.value = `同步模型列表失败：${errMsg(e)}`;
+  } finally {
+    syncingProviderModels.value = false;
+  }
+}
+
 // onProviderSaved：保存回执带 id —— **改名之后必须换成新对象**。
 // 旧 props 的 id 已经不存在了，编辑器留在原地的话下一次保存（哪怕是清密钥）必 404。
 // 顶栏的模型下拉也吃 `/models`（按渠道分组），改名后分组名要跟着换 ⇒ 通知 App 重拉。
@@ -1017,8 +1041,13 @@ defineExpose({ handleAppBack });
             <RequestLoading v-if="awaitingFirstRead('providers')" label="读取渠道列表…" />
             <div v-else class="panel-head">
               <h3>渠道<template v-if="reads.providers.ready">（{{ providers.length }}）</template></h3>
-              <VBtn color="primary" variant="flat" size="small" type="button" @click="editProvider = 'new'">新建渠道</VBtn>
+              <div class="head-btns">
+                <VBtn v-if="providers.length" variant="text" size="small" type="button" :loading="syncingProviderModels"
+                  title="重新读取各渠道的模型列表并移除上游已下架的模型" @click="syncProviderModels">同步全部模型列表</VBtn>
+                <VBtn color="primary" variant="flat" size="small" type="button" @click="editProvider = 'new'">新建渠道</VBtn>
+              </div>
             </div>
+            <p v-if="modelSyncStatus" class="status" role="status">{{ modelSyncStatus }}</p>
             <ul v-if="providers.length" id="provider-list" class="settings-list" aria-label="渠道">
               <li v-for="p in providers" :key="p.id" class="settings-list-row">
                 <VBtn type="button" variant="text" class="settings-list-entry manage-entry" @click="editProvider = p">

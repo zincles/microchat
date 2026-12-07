@@ -536,7 +536,6 @@ const sessionSettingsId = ref<string | null>(null);
 const agentFocus = ref("");
 const quickProvider = shallowRef<QuickProvider>();
 const providerRevision = shallowRef(0);
-const refreshingChannels = shallowRef(false);
 
 function openQuickProvider(id?: string): void {
   quickProvider.value = id ? { kind: "edit", id } : { kind: "new" };
@@ -546,29 +545,6 @@ function openQuickProvider(id?: string): void {
 function onModelsChanged(): void {
   providerRevision.value++;
   fillModelSelect(true);
-}
-
-async function refreshAllChannels(): Promise<void> {
-  if (refreshingChannels.value) return;
-  refreshingChannels.value = true;
-  try {
-    const results = await api.refreshProviders();
-    const failed = results.filter((item) => item.error);
-    const skipped = results.filter((item) => item.skipped).length;
-    const refreshed = results.length - failed.length - skipped;
-    if (refreshed) onModelsChanged();
-    if (failed.length) {
-      toast(`刷新成功 ${refreshed} 个渠道；${failed.map((item) => `${item.provider}：${item.error}`).join("；")}`, "error");
-    } else if (!refreshed) {
-      toast("没有可刷新的渠道");
-    } else {
-      toast(`已刷新 ${refreshed} 个渠道${skipped ? `，跳过 ${skipped} 个` : ""}`, "ok");
-    }
-  } catch (err) {
-    toast(`刷新渠道失败：${errText(err)}`, "error");
-  } finally {
-    refreshingChannels.value = false;
-  }
 }
 
 function openAgentFlow(id: string): void {
@@ -1945,9 +1921,9 @@ onUnmounted(() => {
       </AccountPane>
       <ImageWorkspace v-if="imageOpened" v-show="imageVisible" v-model:tab="imageTab" :active="imageVisible"
         :new-draft="imageDraft" :jobs="imageJobs" :work-job="imageWorkJob" :work-group="imageGroupId"
-        :ask="askConfirm" :refreshing-channels="refreshingChannels" :provider-revision="providerRevision"
+        :ask="askConfirm" :provider-revision="providerRevision"
         @submit="submitImage" @open-work="openImageJob"
-        @edit-channel="openQuickProvider" @add-channel="openQuickProvider()" @refresh-channels="refreshAllChannels">
+        @edit-channel="openQuickProvider" @add-channel="openQuickProvider()">
         <template #sidebar-toggle>
           <SidebarToggle v-if="imageVisible && (leftHidden || leftDrawerMode)" id="sidebar-open" @click="toggleLeftFromButton" />
         </template>
@@ -1967,14 +1943,12 @@ onUnmounted(() => {
       :loading="loadingSession"
       :model-selection-pending="pendingModelSelections > 0"
       :saving-model-default="savingModelDefault"
-      :refreshing-channels="refreshingChannels"
       :flow="currentAgentIsFlow"
       @select-workspace="selectWorkspace"
       @select-model="selectSessionModel"
       @save-model-default="saveCurrentModelDefault"
       @edit-channel="openQuickProvider"
       @add-channel="openQuickProvider()"
-      @refresh-channels="refreshAllChannels"
     >
       <template #sidebar-toggle>
         <SidebarToggle v-if="chatVisible && (leftHidden || leftDrawerMode)" id="sidebar-open" @click="toggleLeftFromButton" />
