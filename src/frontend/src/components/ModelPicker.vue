@@ -2,6 +2,7 @@
 import { computed, nextTick, onScopeDispose, ref, useId, useTemplateRef, watch } from "vue";
 import { ClickOutside as vClickOutside } from "vuetify/directives";
 import { VBtn, VBtnToggle, VCard } from "vuetify/components";
+import { ICONS } from "../assets/icons.ts";
 import { useChatMenu } from "../composables/useChatMenu.ts";
 import { curModelLabelOf, filterModelGroups, groupModelChoices, parseModelKey } from "../utils/format.ts";
 import type { ModelBrowseMode, ModelChoice, ModelGroup } from "../utils/format.ts";
@@ -23,7 +24,10 @@ const emit = defineEmits<{
   "add-channel": [];
   "refresh-channels": [];
 }>();
-defineSlots<{ actions?(props: { close: () => void }): unknown }>();
+defineSlots<{
+  "current-action"?(): unknown;
+  actions?(props: { close: () => void }): unknown;
+}>();
 
 const pickerId = useId();
 const panelId = `${pickerId}-model-picker`;
@@ -83,6 +87,12 @@ const selectedModelTab = computed(() => selectedModelGroup.value?.id ?? "");
 const editChannelID = computed(() => {
   const target = modelBrowse.value === "channel" ? selectedModelGroup.value?.items[0]?.value : undefined;
   return parseModelKey(target ?? selected)?.provider ?? "";
+});
+const editChannelLabel = computed(() => {
+  if (!editChannelID.value) return "编辑渠道";
+  const group = modelBrowse.value === "channel" ? selectedModelGroup.value : undefined;
+  const channel = group?.label || curModelChoice.value?.alias || curModelChoice.value?.provider_name || editChannelID.value;
+  return `编辑渠道：${channel}`;
 });
 
 function openChannelEditor(): void {
@@ -371,15 +381,30 @@ function onMenuEscape(event: KeyboardEvent): void {
           </div>
         </div>
         <div class="model-menu-foot">
-          <div class="model-menu-meta">
-            <span role="status">{{ modelFlatCount }} 个模型</span>
-            <span class="model-key-hint">↑ ↓ 选择 · Enter 切换</span>
+          <div class="model-current-row">
+            <ModelIcon v-if="curModelChoice" :icon="curModelChoice.icon" :brand="curModelChoice.brand" />
+            <div class="model-current-copy">
+              <span>{{ selected ? '当前模型' : '模型操作' }}</span>
+              <strong v-if="selected" :title="curModelLabel">{{ curModelLabel }}</strong>
+            </div>
+            <div class="model-current-actions" role="group" aria-label="模型与渠道操作">
+              <VBtn class="model-action" type="button" icon variant="text" :disabled="!editChannelID"
+                :title="editChannelLabel" :aria-label="editChannelLabel" @click="openChannelEditor">
+                <span class="model-action-icon" aria-hidden="true" v-html="ICONS.pencil" />
+              </VBtn>
+              <VBtn class="model-action" type="button" icon variant="text" title="新增渠道" aria-label="新增渠道"
+                @click="openNewChannel">
+                <span class="model-action-icon" aria-hidden="true" v-html="ICONS.plus" />
+              </VBtn>
+              <slot name="current-action" />
+            </div>
           </div>
-          <slot name="actions" :close="close" />
-          <div class="model-channel-actions" role="group" aria-label="渠道操作">
-            <VBtn type="button" variant="text" size="small" :disabled="!editChannelID"
-              :title="editChannelID ? `编辑渠道：${editChannelID}` : undefined" @click="openChannelEditor">编辑渠道</VBtn>
-            <VBtn type="button" variant="text" size="small" @click="openNewChannel">新增渠道</VBtn>
+          <div class="model-footer-bar">
+            <div class="model-menu-meta">
+              <span role="status">{{ modelFlatCount }} 个模型</span>
+              <span class="model-key-hint">↑ ↓ 选择 · Enter 切换</span>
+            </div>
+            <slot name="actions" :close="close" />
             <VBtn type="button" variant="text" size="small" :loading="refreshingChannels" :disabled="refreshingChannels"
               @click="emit('refresh-channels')">刷新所有渠道</VBtn>
           </div>

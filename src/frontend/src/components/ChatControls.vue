@@ -3,6 +3,7 @@
 import { ref } from "vue";
 import { VBtn, VTab, VTabs } from "vuetify/components";
 import type { Session } from "../api/types.ts";
+import { ICONS } from "../assets/icons.ts";
 import { modelKey } from "../utils/format.ts";
 import type { ModelGroup } from "../utils/format.ts";
 import ModelPicker from "./ModelPicker.vue";
@@ -61,14 +62,16 @@ defineExpose({ setSession, setModels });
       @add-channel="emit('add-channel')"
       @refresh-channels="emit('refresh-channels')"
     >
-      <template #actions>
+      <template #current-action>
         <VBtn
-          class="model-default-btn" variant="tonal" color="primary" size="small" type="button"
+          class="model-action" icon variant="tonal" color="primary" type="button"
           :disabled="!curModel || loading || modelSelectionPending"
           :loading="savingModelDefault"
-          title="将当前模型和渠道设为新会话默认"
-          @click="$emit('save-model-default')"
-        >设当前为新会话默认</VBtn>
+          title="设为新会话默认" aria-label="设为新会话默认"
+          @click="emit('save-model-default')"
+        >
+          <span class="model-action-icon" aria-hidden="true" v-html="ICONS.star" />
+        </VBtn>
       </template>
     </ModelPicker>
     <VTabs

@@ -404,7 +404,7 @@ onUnmounted(() => {
         @select="pickModel" @edit-channel="emit('edit-channel', $event)"
         @add-channel="emit('add-channel')" @refresh-channels="emit('refresh-channels')">
         <template v-if="providerOptions.length" #actions="{ close }">
-          <VBtn class="model-default-btn" type="button" variant="tonal" size="small" @click="openManualModel(close)">输入模型 ID</VBtn>
+          <VBtn type="button" variant="tonal" size="small" @click="openManualModel(close)">输入模型 ID</VBtn>
         </template>
       </ModelPicker>
       <VDialog v-model="modelDialog" width="400" max-width="calc(100vw - 24px)" aria-labelledby="image-model-title" @after-leave="focusModelTrigger">
