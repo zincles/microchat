@@ -51,6 +51,7 @@ import type {
   PrefsView,
   PresetInfo,
   ProviderView,
+  ProviderRefreshOutcome,
   Queue,
   RefreshRoutesResult,
   RerollAccepted,
@@ -553,6 +554,8 @@ export function createApi({ base, token = "", fetchFn = fetch }: CreateApiOption
     // refreshProvider：拉该渠道的 /models 并落库（只写发现列，用户列不动）。
     refreshProvider: (id: string) =>
       call<ProviderView>("POST", `/providers/${enc(id)}/refresh`),
+    refreshProviders: () =>
+      call<ProviderRefreshOutcome[]>("POST", "/providers/refresh"),
     // testProvider：只拉一次 /models 测连通性（不落库、不保存）；body 可带表单覆盖值。
     testProvider: (id: string, body: TestProviderRequest = {}) =>
       call<TestProviderResult>("POST", `/providers/${enc(id)}/test`, body),

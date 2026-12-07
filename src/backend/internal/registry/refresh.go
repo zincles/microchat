@@ -3,6 +3,7 @@ package registry
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/url"
@@ -12,6 +13,7 @@ import (
 	"microchat/internal/config"
 	"microchat/internal/providers"
 	"microchat/internal/store"
+	"microchat/internal/task"
 )
 
 // ── 刷新模型列表（拉上游 `/models` ⇒ **只写发现列**）────────────────────────
@@ -42,14 +44,93 @@ type Outcome struct {
 	Error string `json:"error,omitempty"`
 }
 
+var ErrProviderDisabled = errors.New("渠道已停用")
+
 // RefreshOne：**一次刷新的全程**（拉 `/models` → 落库发现列）。唯一的实体实现。
 //
 // 失败就照实回错（`Outcome` 里不带原因，由调用方填 —— 调用方还要决定挂号那个 Task 记成什么）。
 func RefreshOne(provider config.Provider, st *store.Store) (Outcome, error) {
+	return refreshOne(provider, st, nil)
+}
+
+type discoveryKey struct{ dir, id string }
+
+// 仅保存仍在途的发现，状态由 config.ProviderWrites 保护。
+var discoveries = make(map[discoveryKey]*int)
+
+// InvalidateDiscovery 丢弃停用、删除或改名前的发现结果。调用方持有 config.ProviderWrites。
+func InvalidateDiscovery(paths config.Paths, id string) {
+	delete(discoveries, discoveryKey{paths.ConfigDir, id})
+}
+
+func beginDiscovery(paths config.Paths, id string) (config.Provider, func() error, func(), error) {
+	current := func() (config.Provider, error) {
+		list, err := config.LoadProviders(paths)
+		if err != nil {
+			return config.Provider{}, err
+		}
+		p, ok := list.Get(id)
+		if !ok {
+			return config.Provider{}, store.ErrNotFound
+		}
+		if p.Disabled {
+			return config.Provider{}, ErrProviderDisabled
+		}
+		return p, nil
+	}
+	config.ProviderWrites.Lock()
+	defer config.ProviderWrites.Unlock()
+	p, err := current()
+	if err != nil {
+		return config.Provider{}, nil, nil, err
+	}
+	key := discoveryKey{paths.ConfigDir, id}
+	count := discoveries[key]
+	if count == nil {
+		count = new(int)
+		discoveries[key] = count
+	}
+	(*count)++
+	check := func() error {
+		if discoveries[key] != count {
+			return ErrProviderDisabled
+		}
+		_, err := current()
+		return err
+	}
+	done := func() {
+		config.ProviderWrites.Lock()
+		defer config.ProviderWrites.Unlock()
+		(*count)--
+		if *count == 0 && discoveries[key] == count {
+			delete(discoveries, key)
+		}
+	}
+	return p, check, done, nil
+}
+
+// RefreshConfigured 在联网前读取最新配置，并拒绝提交失效的发现结果。
+func RefreshConfigured(paths config.Paths, cfg config.Config, st *store.Store, id string) (Outcome, error) {
+	provider, check, done, err := beginDiscovery(paths, id)
+	if err != nil {
+		return Outcome{Provider: id}, err
+	}
+	defer done()
+	return refreshOne(cfg.WithIdentity(provider), st, check)
+}
+
+func refreshOne(provider config.Provider, st *store.Store, check func() error) (Outcome, error) {
 	outcome := Outcome{Provider: provider.ID}
 	result, err := Probe(provider)
 	if err != nil {
 		return outcome, err
+	}
+	if check != nil {
+		config.ProviderWrites.Lock()
+		defer config.ProviderWrites.Unlock()
+		if err := check(); err != nil {
+			return outcome, err
+		}
 	}
 	// 落库的是**筛选后**的那份 ⇒ 不匹配的旧行会被"没见到就删行"顺手清掉。
 	// 这正是"有且只有符合筛选器的模型会被导入"的落地方式（筛选器改了要再刷一次才生效）。
@@ -69,6 +150,9 @@ func RefreshOne(provider config.Provider, st *store.Store) (Outcome, error) {
 // 放这一层的理由：HTTP / 启动 / `-debug refresh-models` 三条刷新路径**都从这里过**
 // （`RefreshOne` 是唯一调用方）⇒ 筛在这儿就不可能漏掉某一条。
 func Probe(provider config.Provider) (ProbeResult, error) {
+	if provider.Disabled {
+		return ProbeResult{}, ErrProviderDisabled
+	}
 	// 先验筛选器，**再**拉网络：坏筛选器（`*` 那类）必须在动任何数据之前拦下 ——
 	// 否则"筛完是空"会顺着 `RefreshDiscovered` 的"没见到就删行"把整个渠道的模型表清空。
 	if err := ValidateModelFilter(provider.ModelFilter); err != nil {
@@ -160,9 +244,11 @@ func fetchModelsDevSection(section string) (map[string]string, error) {
 //  3. **要去外网、又没配密钥** ⇒ 刷出来只会是一屏 401（启动时尤其吵）；
 //     **本机 / 内网端点不算**：ollama、LM Studio、本地假上游（httptest 那种）本来就可能不要密钥，照刷 ✓。
 //
-// 注意它只服务**自动**那条路（启动与 `-debug`）：HTTP 的 `POST /providers/{id}/refresh`
-// 是人明确点的，照样发（有错就照实回 `upstream`）。
+// 用于批量刷新（启动、直操及 HTTP）；单渠道显式刷新不套密钥等跳过规则。
 func Skip(provider config.Provider) string {
+	if provider.Disabled {
+		return ErrProviderDisabled.Error()
+	}
 	// 密钥可能来自环境变量（`ApplyPreset` 会去 `OPENCODE_API_KEY` 那种地方找）⇒ 判定要在它之后
 	wire := providers.ApplyPreset(providers.FromConfig(provider))
 	if wire.EffectiveVendor() == providers.VendorDummy {
@@ -223,6 +309,26 @@ func RefreshAll(list []config.Provider, refresh RefreshFunc) []Outcome {
 	return outcomes
 }
 
+// RefreshConfiguredModels 共用批量发现规则，并为实际刷新登记任务。
+func RefreshConfiguredModels(paths config.Paths, cfg config.Config, st *store.Store, tasks *task.Registry, list []config.Provider) []Outcome {
+	return RefreshAll(list, func(provider config.Provider) Outcome {
+		guard := tasks.Begin(task.KindRefreshModels, nil, "刷新模型 · "+provider.ID)
+		defer guard.Interrupted()
+		outcome, err := RefreshConfigured(paths, cfg, st, provider.ID)
+		switch {
+		case errors.Is(err, ErrProviderDisabled):
+			outcome.Skipped = err.Error()
+			guard.Succeed()
+		case err != nil:
+			outcome.Error = err.Error()
+			guard.Fail(outcome.Error)
+		default:
+			guard.Succeed()
+		}
+		return outcome
+	})
+}
+
 // RoutesOutcome：一家聚合站这一趟路由表的结果（打给 `-debug refresh-routes` 看的）。
 type RoutesOutcome struct {
 	Provider string `json:"provider"`
@@ -236,39 +342,48 @@ type RoutesOutcome struct {
 // 建表（没有才建）→ 整批替换该渠道的行。快照失败 ⇒ 这一家记错、继续下一家
 // （路由表旧行留着 —— 宁可用旧表，也别拿空表把路断了）。
 // 取数走 `modelsDevFetch`（与打标同一条可注入的钩子，线上默认直连 20s 超时）。
-func RefreshRoutes(ctx context.Context, st *store.Store, list []config.Provider, client *http.Client) []RoutesOutcome {
-	_ = ctx
-	_ = client
+func RefreshRoutes(paths config.Paths, st *store.Store, list []config.Provider) []RoutesOutcome {
 	outcomes := make([]RoutesOutcome, 0, len(list))
 	for _, provider := range list {
-		outcome := RoutesOutcome{Provider: provider.ID}
-		wire := providers.FromConfig(provider)
-		vendor := wire.EffectiveVendor()
-		if vendor != providers.VendorOpenCodeGo && vendor != providers.VendorOpenCode {
-			outcome.Error = "不是聚合站（只给 opencode-go/opencode 刷路由表）"
-			outcomes = append(outcomes, outcome)
-			continue
-		}
-		routes, err := modelsDevFetch()
-		if err != nil {
-			outcome.Error = err.Error()
-			outcomes = append(outcomes, outcome)
-			continue
-		}
-		section := modelsDevSectionFor(vendor)
-		sectionRoutes, ok := routes[section]
-		if !ok || len(sectionRoutes) == 0 {
-			outcome.Error = "快照里没有 " + section + " 这一节"
-			outcomes = append(outcomes, outcome)
-			continue
-		}
-		if err := st.ReplaceModelRoutes(provider.ID, sectionRoutes, time.Now().UnixMilli()); err != nil {
-			outcome.Error = err.Error()
-			outcomes = append(outcomes, outcome)
-			continue
-		}
-		outcome.Models = len(sectionRoutes)
-		outcomes = append(outcomes, outcome)
+		outcomes = append(outcomes, refreshRoutesOne(paths, st, provider.ID))
 	}
 	return outcomes
+}
+
+func refreshRoutesOne(paths config.Paths, st *store.Store, id string) RoutesOutcome {
+	outcome := RoutesOutcome{Provider: id}
+	provider, check, done, err := beginDiscovery(paths, id)
+	if err != nil {
+		outcome.Error = err.Error()
+		return outcome
+	}
+	defer done()
+	vendor := providers.FromConfig(provider).EffectiveVendor()
+	if vendor != providers.VendorOpenCodeGo && vendor != providers.VendorOpenCode {
+		outcome.Error = "不是聚合站（只给 opencode-go/opencode 刷路由表）"
+		return outcome
+	}
+	routes, err := modelsDevFetch()
+	if err != nil {
+		outcome.Error = err.Error()
+		return outcome
+	}
+	section := modelsDevSectionFor(vendor)
+	sectionRoutes := routes[section]
+	if len(sectionRoutes) == 0 {
+		outcome.Error = "快照里没有 " + section + " 这一节"
+		return outcome
+	}
+	config.ProviderWrites.Lock()
+	defer config.ProviderWrites.Unlock()
+	if err := check(); err != nil {
+		outcome.Error = err.Error()
+		return outcome
+	}
+	if err := st.ReplaceModelRoutes(id, sectionRoutes, time.Now().UnixMilli()); err != nil {
+		outcome.Error = err.Error()
+		return outcome
+	}
+	outcome.Models = len(sectionRoutes)
+	return outcome
 }

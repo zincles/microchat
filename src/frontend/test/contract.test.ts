@@ -2294,8 +2294,7 @@ test("渠道编辑器：vendor 分组 / 先 vendor 后 id / 端点给出实际�
   // ③ 端点那一格要说出"真会打到哪儿"（留空 = 用预设，光靠 placeholder 说不清）
   assert.match(code, /effectiveBase/, "端点没有算出实际地址");
   assert.match(code, /实际请求地址/, "端点没把那句人话显示出来");
-  // ④ 按钮：从「保存 / 刷新模型 / 刷路由」收成「保存并刷新 / 测试连通性」。
-  assert.match(code, />保存并刷新</, "没有「保存并刷新」");
+  // 保留连通性测试；不恢复单独的刷模型和刷路由按钮。
   assert.match(code, />测试连通性</, "没有「测试连通性」");
   assert.ok(!/>刷新模型</.test(code) && !/>刷路由</.test(code), "旧的刷新/刷路由按钮又回来了");
 });

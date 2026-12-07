@@ -71,6 +71,10 @@ func (s *Server) createImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := providers.FromConfig(cfg)
+	if err := p.CheckEnabled(); err != nil {
+		writeError(w, http.StatusConflict, "conflict", err.Error())
+		return
+	}
 	if !p.SupportsImageFamily(req.Family) {
 		writeError(w, http.StatusUnprocessableEntity, "invalid", "所选渠道不支持这个生图模型系列")
 		return

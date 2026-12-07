@@ -90,6 +90,7 @@ func New(st *store.Store, cfg config.Config, paths config.Paths, chatService *ch
 	// 内建预设清单（字面段优先于 {id}，Go 的 ServeMux 自己保证）
 	s.mux.HandleFunc("GET /api/v1/providers/presets", s.listProviderPresets)
 	s.mux.HandleFunc("POST /api/v1/providers", s.createProvider)
+	s.mux.HandleFunc("POST /api/v1/providers/refresh", s.refreshProviders)
 	s.mux.HandleFunc("GET /api/v1/providers/{provider_id}/api-key", s.getProviderAPIKey)
 	s.mux.HandleFunc("PATCH /api/v1/providers/{provider_id}", s.updateProvider)
 	s.mux.HandleFunc("DELETE /api/v1/providers/{provider_id}", s.deleteProvider)

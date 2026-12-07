@@ -2,7 +2,7 @@
 // Provider 编辑器（设置视图 Provider tab 内的二级页，列表 ⇄ 详情就地切换）：新建 / 改 vendor/protocol/端点/key。
 // 无渠道快照时新建。编辑时单独读取已保存的密钥，保存只发改动字段。
 // 内置刷新模型列表 + 刷路由（编辑时直接点，不用退回一级）。
-import { VBtn, VTextField, VSelect, VTable, VTab, VTabs, VTabsWindow, VTabsWindowItem } from "vuetify/components";
+import { VBtn, VSwitch, VTextField, VSelect, VTable, VTab, VTabs, VTabsWindow, VTabsWindowItem } from "vuetify/components";
 import { ref, shallowRef, computed, onMounted, onUnmounted, useId } from "vue";
 import { sharedApi } from "../utils/prefs.ts";
 import { formatTokens, providerIdForNextVendor } from "../utils/format.ts";
@@ -12,6 +12,7 @@ import ModelIcon from "./ModelIcon.vue";
 import ModelRulesEditor from "./ModelRulesEditor.vue";
 import RequestLoading from "./RequestLoading.vue";
 import SettingsBack from "./SettingsBack.vue";
+import type { ConfirmOptions } from "../types/app.ts";
 import type {
   CreateProviderRequest,
   ModelRule,
@@ -23,7 +24,10 @@ import type {
   UpdateProviderRequest,
 } from "../api/types.ts";
 
-const props = withDefaults(defineProps<{ provider?: ProviderView | null }>(), { provider: null });
+const props = withDefaults(defineProps<{
+  provider?: ProviderView | null;
+  ask?: ((text: string, options?: ConfirmOptions) => Promise<boolean>) | null;
+}>(), { provider: null, ask: null });
 const emit = defineEmits<{ close: []; saved: [id: string]; "model-saved": [] }>();
 
 const api = sharedApi();
@@ -34,6 +38,9 @@ const pid = ref("");
 // alias：渠道在界面上的显示别名（空 = 沿用 name / id 的旧回退）。
 // 它**只影响显示** —— id 仍是会话 / 模型 / 路由引用的键，改名才走 new_id 那条路。
 const alias = ref("");
+const enabled = shallowRef(true);
+let savedProvider: ProviderView | null = null;
+const savedDisabled = shallowRef(false);
 const vendor = ref("");
 const protocol = ref("");
 const baseUrl = ref("");
@@ -198,6 +205,9 @@ function fillForm(pres: PresetInfo[]): void {
   const p = props.provider!;
   pid.value = p.id;
   alias.value = p.alias ?? "";
+  savedProvider = p;
+  savedDisabled.value = p.disabled === true;
+  enabled.value = !savedDisabled.value;
   vendor.value = p.vendor ?? "";
   protocol.value = p.protocol ?? "";
   baseUrl.value = p.base_url ?? "";
@@ -213,14 +223,20 @@ async function save(source: "save" | "apply-rules" = "save"): Promise<void> {
   if (blocked.value) return;
   action.value = source;
   try {
+    const disabled = !enabled.value;
+    if (disabled && !savedDisabled.value && !isNew && props.ask && !(await props.ask(
+      "停用此渠道？已导入的模型及其显示名、上下文等覆盖会被删除。渠道配置与历史会话会保留。",
+      { destructive: true, action: "停用渠道" },
+    ))) return;
     statusTab.value = source === "apply-rules" ? "models" : "upstream";
     const wanted = filter.value.trim();
-    let savedID = props.provider?.id ?? "";
+    let savedID: string;
     if (isNew) {
       const id = pid.value.trim();
       if (!id) { status.value = "渠道标识不能为空"; return; }
       const body: CreateProviderRequest = {
         id,
+        ...(disabled ? { disabled } : {}),
         ...(alias.value.trim() ? { alias: alias.value.trim() } : {}),
         ...(vendor.value ? { vendor: vendor.value } : {}),
         ...(connectionProtocol.value ? { protocol: connectionProtocol.value } : {}),
@@ -233,10 +249,11 @@ async function save(source: "save" | "apply-rules" = "save"): Promise<void> {
       await api.createProvider(body);
       savedID = id;
     } else {
-      const p = props.provider!;
+      const p = savedProvider!;
       const nextID = pid.value.trim();
       if (!nextID) { status.value = "渠道标识不能为空"; return; }
       const body: UpdateProviderRequest = {};
+      if (disabled !== savedDisabled.value) body.disabled = disabled;
       // 改名（2026-11-05 用户定）：只发改过的格 —— 没动就不带 new_id，
       // 免得每次保存都走一遍"配置 + 库"那两段写。
       if (nextID !== p.id) body.new_id = nextID;
@@ -252,19 +269,24 @@ async function save(source: "save" | "apply-rules" = "save"): Promise<void> {
       if (JSON.stringify(customRules.value) !== baseCustomRules.value) {
         body.model_define_rules = customRules.value;
       }
-      if (Object.keys(body).length) await api.patchProvider(p.id, body);
+      const updated = Object.keys(body).length ? await api.patchProvider(p.id, body) : p;
+      savedProvider = updated;
       savedKey.value = key.value;
-      if (body.new_id) savedID = body.new_id;
+      savedID = updated.id;
     }
     baseFilter.value = wanted;
     baseCustomRules.value = JSON.stringify(customRules.value);
+    savedDisabled.value = disabled;
+    if (disabled) {
+      models.value = [];
+      status.value = "已保存：渠道已停用，不会刷新模型";
+    } else {
+      await reloadModels(savedID);
+    }
     // 带上 id：父组件要拿它把 editProvider 换成新对象（改名之后旧 props 的 id 已经不存在，
     // 留在原地再点保存会 404）。新建那条照旧用返回的 id。
+    // 停用时无需等待上游，立即通知模型选单移除该渠道的模型。
     if (active) emit("saved", savedID);
-    // 「保存并刷新」：保存完**总是**再拉一次模型（不是只在筛选器变了时）。
-    // 新建的渠道刷新完就回列表（这个二级页的 isNew 是挂载时定的常量，留着再点保存会 409）；
-    // 已有的留在原地，结果直接写在状态行里。
-    await reloadModels(savedID);
     if (active && isNew) emit("close");
   } catch (e: unknown) {
     status.value = `保存失败：${e instanceof Error ? e.message : String(e)}`;
@@ -278,7 +300,6 @@ async function reloadModels(id: string): Promise<void> {
   // dummy 没有上游可拉：保存成功就够了，别报一条看起来像失败的刷新错误。
   if (vendor.value === "dummy") {
     status.value = "已保存（本地示例：不联网，没有模型可刷新）";
-    if (active) emit("saved", id);
     return;
   }
   try {
@@ -287,7 +308,6 @@ async function reloadModels(id: string): Promise<void> {
     models.value = view?.models ?? [];
     status.value = `已保存并刷新：导入 ${modelCount.value} 个模型` +
       (baseFilter.value ? `（筛选：${baseFilter.value}）` : "");
-    emit("saved", id);
   } catch (e: unknown) {
     status.value = `已保存，但刷新失败：${e instanceof Error ? e.message : String(e)}`;
   }
@@ -331,7 +351,7 @@ async function clearKey(): Promise<void> {
   if (isNew) { key.value = ""; return; }
   action.value = "clear-key";
   try {
-    await api.patchProvider(props.provider!.id, { api_key: "" });
+    savedProvider = await api.patchProvider(savedProvider!.id, { api_key: "" });
     savedKey.value = "";
     key.value = "";
     status.value = "密钥已清";
@@ -349,7 +369,7 @@ onUnmounted(() => {
 });
 function onKey(e: KeyboardEvent): void {
   // 模型编辑弹窗开着时，Esc 只关弹窗；别一下退到渠道列表（两层一起关）。
-  if (e.key === "Escape" && !editingModel.value && !action.value) emit("close");
+  if (e.key === "Escape" && !editingModel.value && !action.value && !document.querySelector(".confirm-dialog.v-overlay--active")) emit("close");
 }
 function onModelSaved(updated: ModelView): void {
   models.value = models.value.map((item) => item.upstream_id === updated.upstream_id ? updated : item);
@@ -413,6 +433,10 @@ function onCustomRulesSaved(rules: ModelRule[]): void {
       <span class="provider-field-label"><label :for="`${fieldId}-key`">API Key</label><HelpTip label="API Key 说明" :text="savedKey ? '可以直接复制。清空后保存会移除已配置的密钥。' : curPreset?.key_env ? `也可以在服务器上配置环境变量 ${curPreset.key_env}。` : '服务商无需密钥时可以留空。'" /></span>
       <VTextField :id="`${fieldId}-key`" v-model="key" density="compact" variant="outlined" hide-details :readonly="blocked" type="text" autocomplete="off" autocapitalize="none" :spellcheck="false" />
     </div>
+    <div class="field provider-field">
+      <span class="provider-field-label"><label :for="`${fieldId}-enabled`">启用渠道</label><HelpTip label="启用渠道说明" text="保存停用后会删除已导入的模型及其覆盖，并跳过后续刷新。渠道配置和密钥保留，重新启用后会重新导入模型。" /></span>
+      <VSwitch :id="`${fieldId}-enabled`" v-model="enabled" color="primary" density="compact" hide-details :disabled="blocked" />
+    </div>
     <h3>模型导入与并发</h3>
     <div class="field provider-field">
       <span class="provider-field-label"><label :for="`${fieldId}-filter`">模型筛选</label><HelpTip label="模型筛选说明" text="用半角逗号分隔关键词。模型 ID 包含任意一个就会导入，不区分大小写。不支持通配符 *。留空时导入全部模型。" /></span>
@@ -423,9 +447,9 @@ function onCustomRulesSaved(rules: ModelRule[]): void {
       <VTextField :id="`${fieldId}-concurrency`" v-model="maxConcurrency" density="compact" variant="outlined" hide-details :readonly="blocked" type="number" min="0" />
     </div>
     <div class="row">
-      <VBtn color="primary" variant="flat" size="small" type="button" :loading="action === 'save'" :disabled="blocked" @click="save()">保存并刷新</VBtn>
-      <VBtn variant="text" size="small" type="button" :loading="action === 'test'" :disabled="blocked" @click="testConnection">测试连通性</VBtn>
-      <HelpTip label="保存与测试说明" text="保存会写入配置并重新拉取模型。测试只读取一次模型列表，不会保存配置或改动已导入的模型。" />
+      <VBtn color="primary" variant="flat" size="small" type="button" :loading="action === 'save'" :disabled="blocked" @click="save()">{{ enabled ? "保存并刷新" : "保存并停用" }}</VBtn>
+      <VBtn variant="text" size="small" type="button" :loading="action === 'test'" :disabled="blocked || !enabled || savedDisabled" @click="testConnection">测试连通性</VBtn>
+      <HelpTip label="保存与测试说明" text="保存已启用的渠道会重新拉取模型。测试只读取一次模型列表，不会保存配置或改动已导入的模型。" />
       <VBtn color="error" variant="text" size="small" v-if="!isNew && (savedKey || key)" type="button" :loading="action === 'clear-key'" :disabled="blocked" @click="clearKey">清密钥</VBtn>
       <span v-if="statusTab === 'upstream'" class="status" role="status">{{ status }}</span>
     </div>
@@ -436,7 +460,7 @@ function onCustomRulesSaved(rules: ModelRule[]): void {
     <h3>模型（{{ modelCount }}）</h3>
     <p class="hint">这个渠道从上游导入的模型；点「编辑」改显示名、上下文覆盖或采样参数。</p>
     <div v-if="isNew || !modelCount" class="status">
-      {{ isNew ? "新建渠道保存并刷新后，导入的模型会出现在这里。" : "还没有导入模型 —— 点「保存并刷新」试试。" }}
+      {{ savedDisabled ? "渠道已停用，启用并保存后会重新导入模型。" : isNew ? "新建渠道保存并刷新后，导入的模型会出现在这里。" : "还没有导入模型 —— 点「保存并刷新」试试。" }}
     </div>
     <div v-else class="provider-models">
       <VTable class="plist">

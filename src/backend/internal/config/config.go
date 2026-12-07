@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 
 	"microchat/internal/flow"
 )
@@ -544,6 +545,7 @@ type Provider struct {
 	// LocalToolProvider 指定执行 web_search/web_fetch 的 DeepSeek 渠道。空值只在 DeepSeek 自身启用这两个本地工具。
 	LocalToolProvider string `json:"local_tool_provider,omitempty"`
 	ID                string `json:"id"`
+	Disabled          bool   `json:"disabled,omitempty"`
 	Name              string `json:"name"`
 	// Alias：渠道在界面上的**别名**（可选，2026-11-09 用户定）。
 	// 空 = 沿用原有的显示回退（name → vendor_name / id）；它**只管显示** ——
@@ -609,6 +611,9 @@ type Timeouts struct {
 type ProvidersConfig struct {
 	Providers []Provider `json:"providers"`
 }
+
+// ProviderWrites 串行化渠道配置修改与发现结果提交，不跨上游请求持锁。
+var ProviderWrites sync.Mutex
 
 func (c ProvidersConfig) Get(id string) (Provider, bool) {
 	for _, provider := range c.Providers {

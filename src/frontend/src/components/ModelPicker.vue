@@ -15,8 +15,14 @@ const { groups, selected, loading, placeholder = "选择模型", menuName = "mod
   placeholder?: string;
   menuName?: "model" | "image-model";
   triggerId?: string;
+  refreshingChannels?: boolean;
 }>();
-const emit = defineEmits<{ select: [value: string] }>();
+const emit = defineEmits<{
+  select: [value: string];
+  "edit-channel": [id: string];
+  "add-channel": [];
+  "refresh-channels": [];
+}>();
 defineSlots<{ actions?(props: { close: () => void }): unknown }>();
 
 const pickerId = useId();
@@ -74,6 +80,21 @@ const modelTabs = computed(() => [
 ]);
 const selectedModelGroup = computed(() => browseGroups.value.find((g) => g.id === modelGroupId.value));
 const selectedModelTab = computed(() => selectedModelGroup.value?.id ?? "");
+const editChannelID = computed(() => {
+  const target = modelBrowse.value === "channel" ? selectedModelGroup.value?.items[0]?.value : undefined;
+  return parseModelKey(target ?? selected)?.provider ?? "";
+});
+
+function openChannelEditor(): void {
+  if (!editChannelID.value) return;
+  close();
+  emit("edit-channel", editChannelID.value);
+}
+
+function openNewChannel(): void {
+  close();
+  emit("add-channel");
+}
 const visibleGroups = computed(() => {
   const group = selectedModelGroup.value;
   return group
@@ -355,6 +376,13 @@ function onMenuEscape(event: KeyboardEvent): void {
             <span class="model-key-hint">↑ ↓ 选择 · Enter 切换</span>
           </div>
           <slot name="actions" :close="close" />
+          <div class="model-channel-actions" role="group" aria-label="渠道操作">
+            <VBtn type="button" variant="text" size="small" :disabled="!editChannelID"
+              :title="editChannelID ? `编辑渠道：${editChannelID}` : undefined" @click="openChannelEditor">编辑渠道</VBtn>
+            <VBtn type="button" variant="text" size="small" @click="openNewChannel">新增渠道</VBtn>
+            <VBtn type="button" variant="text" size="small" :loading="refreshingChannels" :disabled="refreshingChannels"
+              @click="emit('refresh-channels')">刷新所有渠道</VBtn>
+          </div>
         </div>
       </VCard>
     </Transition>

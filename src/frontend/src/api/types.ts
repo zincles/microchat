@@ -749,6 +749,7 @@ export interface PresetInfo {
 
 export interface ProviderView {
   id: string;
+  disabled: boolean;
   // 显示别名（空 = 沿用 name / id 的旧回退）。id 才是唯一标识，别名不参与匹配。
   alias: string;
   name: string | null;
@@ -786,6 +787,13 @@ export interface TestProviderResult {
 export interface RefreshRoutesResult {
   provider: string;
   models: number;
+  error?: string;
+}
+
+export interface ProviderRefreshOutcome {
+  provider: string;
+  models: number;
+  skipped?: string;
   error?: string;
 }
 
@@ -1091,6 +1099,7 @@ export interface DraftOutgoingRequest {
 
 export interface CreateProviderRequest {
   id: string;
+  disabled?: boolean;
   name?: string;
   alias?: string;
   kind?: string;
@@ -1105,6 +1114,7 @@ export interface CreateProviderRequest {
 }
 
 export interface UpdateProviderRequest {
+  disabled?: boolean;
   new_id?: string;
   name?: string;
   alias?: string;

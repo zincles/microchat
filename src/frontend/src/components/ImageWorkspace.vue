@@ -19,9 +19,17 @@ const props = defineProps<{
   jobs: ReturnType<typeof useImageJobs>;
   workJob?: ImageJob;
   workGroup?: string | null;
+  refreshingChannels?: boolean;
+  providerRevision: number;
   ask: (text: string, options?: ConfirmOptions) => Promise<boolean>;
 }>();
-const emit = defineEmits<{ submit: [request: CreateImageRequest]; "open-work": [group: string] }>();
+const emit = defineEmits<{
+  submit: [request: CreateImageRequest];
+  "open-work": [group: string];
+  "edit-channel": [id: string];
+  "add-channel": [];
+  "refresh-channels": [];
+}>();
 const tab = defineModel<"work" | "gallery">("tab", { required: true });
 
 const familyOptions = [
@@ -253,7 +261,7 @@ async function refreshProviders() {
     const configured = await sharedApi().providers();
     if (request !== providerRefresh || address !== apiBase()) return;
     providers.value = configured.filter((provider) =>
-      (provider.vendor === "openai" || provider.vendor === "xai" || provider.vendor === "custom") && provider.protocol !== "systemone",
+      !provider.disabled && (provider.vendor === "openai" || provider.vendor === "xai" || provider.vendor === "custom") && provider.protocol !== "systemone",
     );
   } catch (error) {
     if (request === providerRefresh && address === apiBase()) {
@@ -357,9 +365,7 @@ async function deleteSelected(job: ImageJob, fromTray = false) {
 }
 
 watch(() => props.newDraft, resetDraft);
-watch(() => props.active, (active) => {
-  if (active) void refreshProviders();
-});
+watch([() => props.active, () => props.providerRevision], () => { void refreshProviders(); });
 watch(() => props.active, (active) => { if (!active) modelDialog.value = false; });
 watch(previewUrl, () => { previewError.value = false; });
 watch(tab, (value) => {
@@ -394,7 +400,9 @@ onUnmounted(() => {
     <header class="workspace-controls image-header">
       <slot name="sidebar-toggle" />
       <ModelPicker :groups="modelGroups" :selected="selectedModel" :loading="loadingProviders && !providers.length"
-        placeholder="选择绘图模型" menu-name="image-model" trigger-id="image-model-btn" @select="pickModel">
+        :refreshing-channels="refreshingChannels" placeholder="选择绘图模型" menu-name="image-model" trigger-id="image-model-btn"
+        @select="pickModel" @edit-channel="emit('edit-channel', $event)"
+        @add-channel="emit('add-channel')" @refresh-channels="emit('refresh-channels')">
         <template v-if="providerOptions.length" #actions="{ close }">
           <VBtn class="model-default-btn" type="button" variant="tonal" size="small" @click="openManualModel(close)">输入模型 ID</VBtn>
         </template>

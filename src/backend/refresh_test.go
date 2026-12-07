@@ -7,6 +7,7 @@ import (
 
 	"microchat/internal/config"
 	"microchat/internal/providers"
+	"microchat/internal/registry"
 	"microchat/internal/store"
 	"microchat/internal/task"
 )
@@ -30,7 +31,7 @@ func modelsStub(t *testing.T, status int, body string) (*httptest.Server, *[]str
 	return upstream, seen
 }
 
-// **启动那条路**（`refreshModels`：main.go 里启动时与 `-debug refresh-models` 共用的那一段）：
+// 启动、直操与批量刷新共享的发现流程：
 //
 //   - 每个**真去刷**的渠道各自挂号一个 `refresh_models` 的 Task（后台活要挂号）；
 //   - 跳过的（dummy / 要去外网又没配 key）连号都不挂；
@@ -61,7 +62,11 @@ func TestRefreshModelsSkipsRegistersAndIsolatesFailures(t *testing.T) {
 		{ID: "broken", Vendor: "custom", BaseURL: broken.URL},
 	}
 	tasks := task.NewRegistry()
-	outcomes := refreshModels(st, tasks, cfg, list)
+	paths := config.Paths{ConfigDir: dir}
+	if err := config.SaveJSON(paths.Config("providers.json"), config.ProvidersConfig{Providers: list}); err != nil {
+		t.Fatal(err)
+	}
+	outcomes := registry.RefreshConfiguredModels(paths, cfg, st, tasks, list)
 
 	if len(outcomes) != len(list) {
 		t.Fatalf("一个渠道一行：%+v", outcomes)

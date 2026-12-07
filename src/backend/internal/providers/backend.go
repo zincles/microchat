@@ -33,6 +33,7 @@ type Backend struct {
 //  1. provider 不在 `providers.json` 里（没配 / 被删）⇒ `fallback`；
 //  2. provider 是 `dummy` 类型 ⇒ `dummy`（它就是为"显式选中"而存在的）；
 //  3. 模型名为空 ⇒ `fallback`；否则真上游（`Name` 用渠道的 kind）。
+// 停用渠道保留原配置，由请求入口明确拒绝，不回落到本地回复。
 //
 // 必须检查 provider 是否存在：`providers.json` 是手写文件，删掉一个渠道后历史会话里仍留着它的名字
 // —— 那种情况该回兜底话术，而不是去打一个不存在的上游。
@@ -40,6 +41,9 @@ func SelectBackend(provider, model string, providersConfig config.ProvidersConfi
 	found, ok := providersConfig.Get(provider)
 	if !ok {
 		return Backend{Name: BackendFallback}
+	}
+	if found.Disabled {
+		return Backend{Name: found.Vendor, Provider: found}
 	}
 	vendor := Vendor(found.Vendor)
 	if vendor == "" {

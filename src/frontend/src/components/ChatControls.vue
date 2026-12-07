@@ -14,6 +14,7 @@ withDefaults(defineProps<{
   loading?: boolean;
   modelSelectionPending?: boolean;
   savingModelDefault?: boolean;
+  refreshingChannels?: boolean;
   // FlowAgent 的第二个工作区是工作流。
   flow?: boolean;
 }>(), {
@@ -24,6 +25,9 @@ withDefaults(defineProps<{
 const emit = defineEmits<{
   "select-model": [value: string];
   "save-model-default": [];
+  "edit-channel": [id: string];
+  "add-channel": [];
+  "refresh-channels": [];
   "select-workspace": [workspace: string];
 }>();
 function setWorkspace(v: unknown): void {
@@ -50,8 +54,12 @@ defineExpose({ setSession, setModels });
       :groups="modelGroups"
       :selected="curModel"
       :loading="loading"
+      :refreshing-channels="refreshingChannels"
       trigger-id="model-btn"
       @select="emit('select-model', $event)"
+      @edit-channel="emit('edit-channel', $event)"
+      @add-channel="emit('add-channel')"
+      @refresh-channels="emit('refresh-channels')"
     >
       <template #actions>
         <VBtn

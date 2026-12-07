@@ -47,7 +47,7 @@ func TestRenameProviderMovesEveryReference(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := st.RenameProvider(oldID, newID); err != nil {
+	if err := st.UpdateProviderData(oldID, newID, false); err != nil {
 		t.Fatalf("改名失败：%v", err)
 	}
 
@@ -114,7 +114,7 @@ func TestRenameProviderRefusesToMerge(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := st.RenameProvider("old", "taken"); !errors.Is(err, ErrProviderDataConflict) {
+	if err := st.UpdateProviderData("old", "taken", false); !errors.Is(err, ErrProviderDataConflict) {
 		t.Fatalf("该报冲突，得到 %v", err)
 	}
 	// 事务回滚：两边都还是原样
@@ -139,7 +139,7 @@ func TestRenameProviderSameIDIsNoop(t *testing.T) {
 	if _, _, _, err := st.RefreshDiscovered("same", []Discovered{{UpstreamID: "m1"}}, 1); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.RenameProvider("same", "same"); err != nil {
+	if err := st.UpdateProviderData("same", "same", false); err != nil {
 		t.Fatalf("同名改名该是空操作，得到 %v", err)
 	}
 	if rows, err := st.ListModels("same"); err != nil || len(rows) != 1 {

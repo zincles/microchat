@@ -21,7 +21,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -916,8 +915,7 @@ type refreshLine struct {
 	registry.Outcome
 }
 
-// refreshModelsOp：**同步**把每个渠道刷一遍 —— 走的是启动那条路**同一段编排**（`refreshModels`：
-// 串行、逐渠道挂号 Task、跳过规则一份）。给了 provider_id 就只刷那一个。
+// refreshModelsOp：同步走与启动和批量 HTTP 刷新相同的流程；给了 provider_id 就只刷那一个。
 //
 // 有失败 ⇒ **退出码 1**（但每个渠道的结果都照打：一个失败不影响别的，这点与启动那条路一致）。
 func (e *debugEnv) refreshModelsOp(args []string) int {
@@ -940,7 +938,7 @@ func (e *debugEnv) refreshModelsOp(args []string) int {
 		return report(errf("not_found", "一个渠道都没读到：检查配置目录 %s 里的 providers.json", e.paths.ConfigDir))
 	}
 	failed := 0
-	for _, outcome := range refreshModels(e.store, e.tasks, e.cfg, list) {
+	for _, outcome := range registry.RefreshConfiguredModels(e.paths, e.cfg, e.store, e.tasks, list) {
 		if outcome.Error != "" {
 			failed++
 		}
@@ -978,9 +976,8 @@ func (e *debugEnv) refreshRoutesOp(args []string) int {
 	} else if len(list) == 0 {
 		return report(errf("not_found", "一个渠道都没读到：检查配置目录 %s 里的 providers.json", e.paths.ConfigDir))
 	}
-	client := &http.Client{Timeout: 30 * time.Second}
 	failed := 0
-	for _, outcome := range registry.RefreshRoutes(context.Background(), e.store, list, client) {
+	for _, outcome := range registry.RefreshRoutes(e.paths, e.store, list) {
 		if outcome.Error != "" {
 			failed++
 		}

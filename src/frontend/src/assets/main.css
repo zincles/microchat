@@ -125,6 +125,8 @@ code, pre, kbd, samp { font-family: var(--app-font-mono, ui-monospace, SFMono-Re
 .model-menu-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.6em; flex: none; padding: 0.4em 1em; border-top: 1px solid var(--md-outline-variant); color: var(--md-on-surface-variant); }
 .model-menu-meta { display: grid; gap: 0.2em; font-size: var(--md-type-label-small); }
 #app .model-menu-foot .model-default-btn { min-height: var(--chat-control); }
+.model-channel-actions { display: flex; flex-wrap: wrap; gap: 0.2em; flex: 1 0 100%; }
+#app .model-menu-foot .model-channel-actions .v-btn { min-height: var(--chat-control); }
 .model-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 10em; padding: 1em; gap: 0.5em; color: var(--md-on-surface-variant); font-size: var(--md-type-body-medium); text-align: center; }
 .model-empty strong { color: var(--md-on-surface); font-weight: 500; }
 .model-browse { justify-content: flex-end; }

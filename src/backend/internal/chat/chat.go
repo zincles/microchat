@@ -118,6 +118,9 @@ type Accepted struct {
 // 用户消息在后端失败时也留在库里（用户的话不该丢，换个模型接着聊）。
 func (s *Service) Accept(session model.Session, content string) (Accepted, error) {
 	_, _, providersConfig := s.files()
+	if err := s.checkSessionChannel(session, providersConfig); err != nil {
+		return Accepted{}, err
+	}
 	// 预留多条 assistant 消息的 id：用户那句在最前、最终回复在最后；中间留给工具轮。
 	ids, err := store.MintOrderedIDs(2 + maxToolRounds)
 	if err != nil {
@@ -166,6 +169,9 @@ func (s *Service) Accept(session model.Session, content string) (Accepted, error
 // 空会话（0 条消息）⇒ InvalidError（没历史发什么，system prompt 自己不算一轮）。
 func (s *Service) Resend(session model.Session) (Accepted, error) {
 	_, _, providersConfig := s.files()
+	if err := s.checkSessionChannel(session, providersConfig); err != nil {
+		return Accepted{}, err
+	}
 	messages, err := s.Store.ListMessages(session.ID)
 	if err != nil {
 		return Accepted{}, err
@@ -192,6 +198,16 @@ func (s *Service) Resend(session model.Session) (Accepted, error) {
 		}
 	}
 	return s.launch(session, replyID, token, providersConfig, assistantIDs, replyID, lastUser)
+}
+
+// Flow 由各节点选渠道，会话渠道可以不参与本次执行。
+func (s *Service) checkSessionChannel(session model.Session, channels config.ProvidersConfig) error {
+	if p, ok := channels.Get(session.Provider); ok && p.Disabled {
+		if _, isFlow := s.flowAgentOf(session); !isFlow {
+			return store.InvalidError("当前渠道已停用，请切换模型或重新启用渠道")
+		}
+	}
+	return nil
 }
 
 // launch：出站定稿 + 选后端 + 丢给后台跑。调用方已登记（Begin 过了）⇒ 失败摘登记。
@@ -588,6 +604,9 @@ type preparedChat struct {
 // 预演和生成共用模型路由、工具清单和出站装配。
 func (s *Service) prepareChat(session model.Session, outgoing []state.Outgoing, messages []model.Message, channels config.ProvidersConfig, sources map[int]providers.MessageAnnotation) (preparedChat, error) {
 	chosen := providers.SelectBackend(session.Provider, session.Model, channels)
+	if chosen.Provider.Disabled {
+		return preparedChat{}, store.InvalidError("当前渠道已停用，请切换模型或重新启用渠道")
+	}
 	wire := providers.ForModel(chosen.Provider, session.Model, s.Store.ModelRoute)
 	tools, err := s.toolsFor(session, chosen, wire.EffectiveProtocol(), channels)
 	if err != nil {

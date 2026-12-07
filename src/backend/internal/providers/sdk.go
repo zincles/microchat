@@ -85,6 +85,9 @@ func recordRequest(req *http.Request) error {
 }
 
 func (c *Client) generate(ctx context.Context, p Provider, r Request, localReply string, emit func(Delta)) (Result, error) {
+	if err := p.CheckEnabled(); err != nil {
+		return Result{}, err
+	}
 	if localReply != "" {
 		if p.Vendor == VendorDummy {
 			if req, err := Build(p, r); err == nil {

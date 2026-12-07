@@ -319,6 +319,13 @@ func (s *Store) DeleteProviderData(provider string) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := deleteProviderData(tx, provider); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func deleteProviderData(tx *sql.Tx, provider string) error {
 	if _, err := tx.Exec("DELETE FROM models WHERE provider = ?1", provider); err != nil {
 		return err
 	}
@@ -336,7 +343,7 @@ func (s *Store) DeleteProviderData(provider string) error {
 	if _, err := tx.Exec("DELETE FROM provider_state WHERE provider = ?1", provider); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return nil
 }
 
 // ErrProviderDataConflict：改渠道标识时，目标标识在库里已经有数据。
@@ -346,7 +353,7 @@ func (s *Store) DeleteProviderData(provider string) error {
 // 直接拒绝，让用户换一个标识 —— 这比"看起来改成功了、其实模型混在一起"诚实得多。
 var ErrProviderDataConflict = errors.New("provider_data_conflict")
 
-// RenameProvider：把一条渠道在库里的**全部引用**从旧标识搬到新标识（同一事务）。
+// UpdateProviderData 原子迁移渠道引用；停用时删除模型、路由和刷新记录，保留历史引用。
 //
 // 为什么必须搬（2026-11-05 用户定「渠道标识要能改」）：
 //   - `sessions.provider` 是**活引用**：不搬 ⇒ 会话指向一个不存在的渠道 ⇒ `SelectBackend`
@@ -358,8 +365,8 @@ var ErrProviderDataConflict = errors.New("provider_data_conflict")
 //
 // **不合并**：目标标识已有数据 ⇒ `ErrProviderDataConflict`（见上）。
 // 表名是常量、不是外部输入，所以可以拼进 SQL；`model_route` 可能还没建（按需建）。
-func (s *Store) RenameProvider(oldID, newID string) error {
-	if oldID == newID {
+func (s *Store) UpdateProviderData(oldID, newID string, disabled bool) error {
+	if oldID == newID && !disabled {
 		return nil
 	}
 	s.mu.Lock()
@@ -378,17 +385,24 @@ func (s *Store) RenameProvider(oldID, newID string) error {
 	if hasRoute {
 		tables = append(tables, "model_route")
 	}
-	for _, table := range tables {
-		var count int
-		if err := tx.QueryRow("SELECT COUNT(*) FROM "+table+" WHERE provider = ?1", newID).Scan(&count); err != nil {
-			return err
+	if oldID != newID {
+		for _, table := range tables {
+			var count int
+			if err := tx.QueryRow("SELECT COUNT(*) FROM "+table+" WHERE provider = ?1", newID).Scan(&count); err != nil {
+				return err
+			}
+			if count > 0 {
+				return ErrProviderDataConflict
+			}
 		}
-		if count > 0 {
-			return ErrProviderDataConflict
+		for _, table := range tables {
+			if _, err := tx.Exec("UPDATE "+table+" SET provider = ?2 WHERE provider = ?1", oldID, newID); err != nil {
+				return err
+			}
 		}
 	}
-	for _, table := range tables {
-		if _, err := tx.Exec("UPDATE "+table+" SET provider = ?2 WHERE provider = ?1", oldID, newID); err != nil {
+	if disabled {
+		if err := deleteProviderData(tx, newID); err != nil {
 			return err
 		}
 	}

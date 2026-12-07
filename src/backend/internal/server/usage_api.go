@@ -27,6 +27,10 @@ func (s *Server) providerUsage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "渠道不存在")
 		return
 	}
+	if provider.Disabled {
+		writeError(w, http.StatusConflict, "conflict", "渠道已停用")
+		return
+	}
 	if providers.FromConfig(provider).EffectiveVendor() != providers.VendorOpenCodeGo {
 		writeError(w, http.StatusBadRequest, "invalid",
 			"渠道 "+id+" 不是 opencode-go（套餐用量端点只有 OpenCode GO 有）—— 换个渠道，或把它的 vendor 改成 opencode-go")

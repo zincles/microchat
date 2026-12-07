@@ -17,6 +17,7 @@ import (
 type ProviderView struct {
 	LocalToolProvider string `json:"local_tool_provider,omitempty"`
 	ID                string `json:"id"`
+	Disabled          bool   `json:"disabled"`
 	// Alias：界面显示用的别名（空 = 沿用 name / id 的旧回退）。`id` 永远是唯一标识。
 	Alias    string  `json:"alias"`
 	Name     *string `json:"name"`
@@ -92,6 +93,7 @@ type ModelListItem struct {
 type CreateProviderReq struct {
 	LocalToolProvider string            `json:"local_tool_provider,omitempty"`
 	ID                string            `json:"id"`
+	Disabled          bool              `json:"disabled"`
 	Name              *string           `json:"name"`
 	Alias             *string           `json:"alias"` // 显示别名（省略 / 空 = 没有别名）
 	Vendor            *string           `json:"vendor"`
@@ -108,6 +110,7 @@ type CreateProviderReq struct {
 
 type UpdateProviderReq struct {
 	LocalToolProvider *string `json:"local_tool_provider,omitempty"`
+	Disabled          *bool   `json:"disabled"`
 	// NewID：改**渠道标识**（2026-11-05 用户定「渠道标识要能改」）。None = 不动。
 	// 改名会一并搬库里的引用（会话 / 模型 / 路由 / 上次刷新 / 摘要审计列）——
 	// 只改 `providers.json` 会让会话指向一个不存在的渠道，发消息静默回落 fallback。
@@ -204,6 +207,8 @@ func (s *Server) createProvider(w http.ResponseWriter, r *http.Request) {
 		missingField(w, "id")
 		return
 	}
+	config.ProviderWrites.Lock()
+	defer config.ProviderWrites.Unlock()
 	configs := s.loadProviders()
 	for _, existing := range configs.Providers {
 		if existing.ID == req.ID {
@@ -211,7 +216,7 @@ func (s *Server) createProvider(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	provider := config.Provider{ID: req.ID, LocalToolProvider: strings.TrimSpace(req.LocalToolProvider), Headers: req.Headers,
+	provider := config.Provider{ID: req.ID, Disabled: req.Disabled, LocalToolProvider: strings.TrimSpace(req.LocalToolProvider), Headers: req.Headers,
 		APIKey: deref(req.APIKey), ModelFilter: deref(req.ModelFilter), ModelDefineRules: req.ModelDefineRules}
 	if req.MaxConcurrency != nil {
 		if *req.MaxConcurrency < 0 {
@@ -254,6 +259,12 @@ func (s *Server) createProvider(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, "invalid", err.Error())
 		return
 	}
+	if provider.Disabled {
+		if err := s.store.DeleteProviderData(provider.ID); err != nil {
+			writeStoreError(w, err)
+			return
+		}
+	}
 	configs.Providers = append(configs.Providers, provider)
 	if err := s.saveProviders(configs); err != nil {
 		writeStoreError(w, err)
@@ -268,6 +279,8 @@ func (s *Server) updateProvider(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
+	config.ProviderWrites.Lock()
+	defer config.ProviderWrites.Unlock()
 	configs := s.loadProviders()
 	index := -1
 	for i, provider := range configs.Providers {
@@ -281,6 +294,9 @@ func (s *Server) updateProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	provider := configs.Providers[index]
+	if req.Disabled != nil {
+		provider.Disabled = *req.Disabled
+	}
 	if req.LocalToolProvider != nil {
 		provider.LocalToolProvider = strings.TrimSpace(*req.LocalToolProvider)
 	}
@@ -369,23 +385,21 @@ func (s *Server) updateProvider(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	if renamed {
-		if err := s.store.RenameProvider(oldID, provider.ID); err != nil {
-			configs.Providers = original
-			if revertErr := s.saveProviders(configs); revertErr != nil {
-				logx.Errorf("渠道「%s」改名后回滚配置失败（库里已是「%s」）：%v", oldID, provider.ID, revertErr)
-				writeError(w, http.StatusInternalServerError, "internal",
-					"改名失败，且配置没能改回去（库与配置不一致，请检查 data/config/providers.json）")
-				return
-			}
-			if errors.Is(err, store.ErrProviderDataConflict) {
-				writeError(w, http.StatusConflict, "conflict",
-					"标识「"+provider.ID+"」在库里已有数据（会话 / 模型 / 摘要），换一个标识")
-				return
-			}
-			writeStoreError(w, err)
+	if err := s.store.UpdateProviderData(oldID, provider.ID, provider.Disabled); err != nil {
+		if revertErr := s.saveProviders(config.ProvidersConfig{Providers: original}); revertErr != nil {
+			logx.Errorf("渠道 %q 更新失败后回滚配置失败：%v", oldID, revertErr)
+			writeError(w, http.StatusInternalServerError, "internal", "渠道更新失败，且配置没能改回去")
 			return
 		}
+		if errors.Is(err, store.ErrProviderDataConflict) {
+			writeError(w, http.StatusConflict, "conflict", "标识「"+provider.ID+"」在库里已有数据（会话 / 模型 / 摘要），换一个标识")
+			return
+		}
+		writeStoreError(w, err)
+		return
+	}
+	if renamed || provider.Disabled {
+		registry.InvalidateDiscovery(s.paths, oldID)
 	}
 	writeJSON(w, http.StatusOK, providerView(provider))
 }
@@ -406,6 +420,8 @@ func (s *Server) updateProvider(w http.ResponseWriter, r *http.Request) {
 // 所以选前者。删库失败就直接报错、**不动配置**（宁可这次没删成，也不留半截状态）。
 func (s *Server) deleteProvider(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("provider_id")
+	config.ProviderWrites.Lock()
+	defer config.ProviderWrites.Unlock()
 	configs := s.loadProviders()
 	kept := make([]config.Provider, 0, len(configs.Providers))
 	found := false
@@ -434,7 +450,17 @@ func (s *Server) deleteProvider(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
+	registry.InvalidateDiscovery(s.paths, id)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) refreshProviders(w http.ResponseWriter, r *http.Request) {
+	configs, err := config.LoadProviders(s.paths)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, registry.RefreshConfiguredModels(s.paths, s.config, s.store, s.tasks, configs.Providers))
 }
 
 // refreshProvider：拉 `/models` 并落库（**发现列**）；这次没见到的删行。
@@ -449,15 +475,30 @@ func (s *Server) refreshProvider(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "渠道不存在")
 		return
 	}
+	if provider.Disabled {
+		writeError(w, http.StatusConflict, "conflict", registry.ErrProviderDisabled.Error())
+		return
+	}
 	if providers.FromConfig(provider).EffectiveVendor() == providers.VendorDummy {
 		writeError(w, http.StatusBadRequest, "invalid", "dummy 渠道没有上游可拉")
 		return
 	}
-	if _, err := registry.RefreshOne(provider, s.store); err != nil {
-		writeError(w, http.StatusBadGateway, "upstream", err.Error())
+	if _, err := registry.RefreshConfigured(s.paths, s.config, s.store, id); err != nil {
+		switch {
+		case errors.Is(err, registry.ErrProviderDisabled):
+			writeError(w, http.StatusConflict, "conflict", err.Error())
+		case errors.Is(err, store.ErrNotFound):
+			writeError(w, http.StatusNotFound, "not_found", "渠道不存在")
+		default:
+			writeError(w, http.StatusBadGateway, "upstream", err.Error())
+		}
 		return
 	}
-	updated, _ := s.providerByID(id)
+	updated, found := s.providerByID(id)
+	if !found {
+		writeError(w, http.StatusNotFound, "not_found", "渠道不存在")
+		return
+	}
 	writeJSON(w, http.StatusOK, s.providerViewWithModels(updated))
 }
 
@@ -546,7 +587,11 @@ func (s *Server) refreshProviderRoutes(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "渠道不存在")
 		return
 	}
-	outcomes := registry.RefreshRoutes(r.Context(), s.store, []config.Provider{provider}, nil)
+	if provider.Disabled {
+		writeError(w, http.StatusConflict, "conflict", registry.ErrProviderDisabled.Error())
+		return
+	}
+	outcomes := registry.RefreshRoutes(s.paths, s.store, []config.Provider{provider})
 	if len(outcomes) != 1 {
 		writeError(w, http.StatusInternalServerError, "internal", "路由刷新没有返回结果")
 		return
@@ -570,7 +615,12 @@ func (s *Server) listModels(w http.ResponseWriter, r *http.Request) {
 	aliases := map[string]string{}
 	protocols := map[string]string{}
 	rulesByProvider := map[string][]config.ModelDefineRule{}
+	disabled := make(map[string]bool)
 	for _, provider := range configs.Providers {
+		if provider.Disabled {
+			disabled[provider.ID] = true
+			continue
+		}
 		view := providerView(provider)
 		names[provider.ID] = view.Name
 		aliases[provider.ID] = view.Alias
@@ -584,6 +634,9 @@ func (s *Server) listModels(w http.ResponseWriter, r *http.Request) {
 	}
 	items := make([]ModelListItem, 0, len(rows))
 	for _, row := range rows {
+		if disabled[row.Provider] {
+			continue
+		}
 		view := s.modelView(row, protocols[row.Provider], rulesByProvider[row.Provider])
 		items = append(items, ModelListItem{
 			Provider: row.Provider, ProviderName: names[row.Provider], Alias: aliases[row.Provider],
@@ -661,6 +714,7 @@ func providerView(provider config.Provider) ProviderView {
 	}
 	return ProviderView{
 		ID: provider.ID, Alias: strings.TrimSpace(provider.Alias), Name: name,
+		Disabled: provider.Disabled,
 		Vendor: string(effective.EffectiveVendor()), Protocol: string(effective.EffectiveProtocol()),
 		VendorName: effective.EffectiveVendor().VendorName(), ProtocolName: providers.ProtocolLabel(effective.EffectiveProtocol()),
 		ProtocolOptions: providers.ProtocolOptionsFor(effective),
@@ -682,6 +736,9 @@ func providerView(provider config.Provider) ProviderView {
 // （模型其实好好地进了库，只是这句话骗人；改完筛选器后那句"已导入 0 个"更让人以为筛选器坏了）。
 func (s *Server) providerViewWithModels(provider config.Provider) ProviderView {
 	provider = s.config.WithIdentity(provider)
+	if provider.Disabled {
+		return providerView(provider)
+	}
 	rows, err := s.store.ListModels(provider.ID)
 	if err != nil {
 		// 模型表读不出来不该让整个视图失败（渠道本身是好的）：退回空列表，

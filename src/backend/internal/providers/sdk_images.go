@@ -49,6 +49,9 @@ func (p Provider) SupportsImageFamily(family string) bool {
 
 // GenerateImage 请求一张图，返回通过格式与尺寸检查的原始字节。
 func (c *Client) GenerateImage(ctx context.Context, p Provider, jobID, modelID, prompt string, options model.ImageOptions) ([]byte, string, error) {
+	if err := p.CheckEnabled(); err != nil {
+		return nil, "", err
+	}
 	if !p.SupportsImageFamily(options.Family) {
 		return nil, "", errors.New("providers: 此渠道不支持生图")
 	}

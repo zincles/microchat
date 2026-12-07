@@ -474,7 +474,7 @@ export interface Choice {
 // 也可能是一条还没发现模型的渠道（`dummy` 就是这种 —— 它不联网，永远不会有一行模型）。
 // 不在列表里就补一条并说清"不在列表里"：悄悄丢掉它 = 一保存就把人配好的默认值换成别的。
 export function providerChoices(providers?: ProviderView[] | null, cur = ""): Choice[] {
-  const items: Choice[] = (providers ?? []).map((p) => {
+  const items: Choice[] = (providers ?? []).filter((p) => !p.disabled || p.id === cur).map((p) => {
     // 默认值下拉要能区分同服务商的多条渠道（OpenRouter 可以挂两条不同端点），
     // 所以「服务商中文名 + 渠道标识」都留着；dummy 是内置示例，不摆内部 id。
     // 别名优先（它本来就是给人看的那一格），空则完全沿用原来的回退。
@@ -482,7 +482,7 @@ export function providerChoices(providers?: ProviderView[] | null, cur = ""): Ch
     const label = alias || (p.id === "dummy"
       ? "本地示例（不联网）"
       : (p.name || (p.vendor_name ? `${p.vendor_name}（${p.id}）` : p.id)));
-    return { value: p.id, label };
+    return p.disabled ? { value: p.id, label: `${label}（已停用）`, missing: true } : { value: p.id, label };
   });
   if (cur && !items.some((i) => i.value === cur)) {
     items.push({ value: cur, label: `${cur}（不在渠道列表里）`, missing: true });

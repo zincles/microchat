@@ -5,10 +5,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"microchat/internal/config"
 	"microchat/internal/providers"
+	"microchat/internal/registry"
 	"microchat/internal/store"
 )
 
@@ -809,5 +812,71 @@ func TestRenameProviderViaPatch(t *testing.T) {
 	// 拒绝之后渠道还在原标识下（没被半途改掉）
 	if _, ok := server.loadProviders().Get("a-renamed"); !ok {
 		t.Fatal("被拒绝的改名把渠道弄丢了")
+	}
+}
+
+func TestProviderDisableDiscardsInFlightDiscovery(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	var pausedCalls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/paused/models" && pausedCalls.Add(1) == 1 {
+			close(started)
+			<-release
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"id":"discovered"}]}`))
+	}))
+	defer upstream.Close()
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
+	s, st := newProvidersServer(t, `{"providers":[`+
+		`{"id":"paused","vendor":"custom","base_url":"`+upstream.URL+`/paused","api_key":"fixture"},`+
+		`{"id":"active","vendor":"custom","base_url":"`+upstream.URL+`/active"}]}`)
+	if _, _, _, err := st.RefreshDiscovered("paused", []store.Discovered{{UpstreamID: "old"}}, 1); err != nil {
+		t.Fatal(err)
+	}
+	const provider = "/api/v1/providers/paused"
+	finished := make(chan *httptest.ResponseRecorder, 1)
+	go func() { finished <- call(s, "POST", provider+"/refresh", "") }()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("刷新没有到达上游")
+	}
+	if res := call(s, "PATCH", provider, `{"disabled":true}`); res.Code != http.StatusOK {
+		t.Fatalf("停用：%d %s", res.Code, res.Body)
+	}
+	close(release)
+	select {
+	case res := <-finished:
+		if res.Code != http.StatusConflict {
+			t.Fatalf("在途刷新：%d %s", res.Code, res.Body)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("在途刷新未收尾")
+	}
+	batch := call(s, "POST", "/api/v1/providers/refresh", "")
+	outcomes := decodeBody[[]registry.Outcome](t, batch)
+	if batch.Code != http.StatusOK || len(outcomes) != 2 || outcomes[0].Skipped == "" || outcomes[1].Models != 1 || pausedCalls.Load() != 1 {
+		t.Fatalf("批量刷新必须跳过停用渠道、仍刷新其他渠道：%d %+v", batch.Code, outcomes)
+	}
+	if rows, err := st.ListModels("paused"); err != nil || len(rows) != 0 {
+		t.Fatalf("已停用渠道模型残留：%+v %v", rows, err)
+	}
+	if key := call(s, "GET", provider+"/api-key", ""); key.Code != http.StatusOK || !strings.Contains(key.Body.String(), `"fixture"`) {
+		t.Fatalf("停用不能清密钥：%d %s", key.Code, key.Body)
+	}
+	if res := call(s, "PATCH", provider, `{"disabled":false}`); res.Code != http.StatusOK {
+		t.Fatalf("恢复：%d %s", res.Code, res.Body)
+	}
+	res := call(s, "POST", provider+"/refresh", "")
+	view := decodeBody[ProviderView](t, res)
+	if res.Code != http.StatusOK || view.Disabled || len(view.Models) != 1 || view.Models[0].UpstreamID != "discovered" || pausedCalls.Load() != 2 {
+		t.Fatalf("恢复后未重新发现模型：%d %+v", res.Code, view)
 	}
 }

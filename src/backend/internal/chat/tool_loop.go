@@ -39,7 +39,9 @@ func (s *Service) toolsFor(session model.Session, chosen providers.Backend, prot
 		if !ok || executor.Vendor != string(providers.VendorDeepseek) {
 			return tools, fmt.Errorf("本地搜索执行渠道 %q 必须是已配置的 DeepSeek 渠道", channel.LocalToolProvider)
 		}
-		tools.executor = providers.FromConfig(executor)
+		if !executor.Disabled {
+			tools.executor = providers.FromConfig(executor)
+		}
 	} else if channel.Vendor == string(providers.VendorDeepseek) {
 		tools.executor = providers.FromConfig(channel)
 	}

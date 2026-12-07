@@ -113,6 +113,13 @@ func main() {
 		fatal("打开数据库失败: %v", err)
 	}
 	defer st.Close()
+	for _, provider := range providerConfig.Providers {
+		if provider.Disabled {
+			if err := st.DeleteProviderData(provider.ID); err != nil {
+				fatal("清理已停用渠道 %s 的模型失败：%v", provider.ID, err)
+			}
+		}
+	}
 
 	version, _ := st.UserVersion()
 
@@ -182,7 +189,7 @@ func main() {
 	// 三条口径：整批放**后台**（绝不阻塞启动与界面）、逐渠道各自挂号 `refresh_models` 的 Task、
 	// **失败只 log**（不弹错、不退出）。关掉它：`config.json` 的 `server.refresh_models_on_start`（默认 true）。
 	if cfg.RefreshModelsOnStart() {
-		go refreshModelsOnStart(st, tasks, cfg, providerConfig.Providers)
+		go refreshModelsOnStart(paths, st, tasks, cfg, providerConfig.Providers)
 	}
 
 	// 2026-11-01：TUI **删了**（用户：「砍掉CLI对话器，只保留服务web前端的功能」）。
@@ -193,9 +200,9 @@ func main() {
 // refreshModelsOnStart：**启动时的自动刷新**（跑在后台 goroutine 里；见 main 里那段注释）。
 //
 // 这里只"记账"：每个渠道的结果落一行日志 —— **失败只 log**（不弹错、不退出、不挡界面）。
-// 真正的编排（跳过谁 / 顺序 / 失败不响）在 `refreshModels` 与 `registry.RefreshAll`。
-func refreshModelsOnStart(st *store.Store, tasks *task.Registry, cfg config.Config, list []config.Provider) {
-	outcomes := refreshModels(st, tasks, cfg, list)
+// 跳过、发现与任务登记由 registry 统一处理。
+func refreshModelsOnStart(paths config.Paths, st *store.Store, tasks *task.Registry, cfg config.Config, list []config.Provider) {
+	outcomes := registry.RefreshConfiguredModels(paths, cfg, st, tasks, list)
 	if len(outcomes) == 0 {
 		return // 一个渠道都没配：什么都不说
 	}
@@ -224,30 +231,6 @@ func refreshModelsOnStart(st *store.Store, tasks *task.Registry, cfg config.Conf
 	} else {
 		logx.Infof("启动刷新模型：%d 个渠道，失败 %d 个", len(outcomes), failed)
 	}
-}
-
-// refreshModels：**启动与 `-debug refresh-models` 共用的那一段** —— 逐渠道（**串行**）刷一遍。
-//
-// 注入给 `registry.RefreshAll` 的就是"挂号 + 刷 + 收尾"这一下：每个渠道**各自一个
-// `refresh_models` 的 Task**（后台活都要挂号），失败记在 Task 上、也记进 `Outcome.Error`。
-// 编排（跳过谁、顺序、失败不影响别的）只有一份，在 registry 那边（那一份好单测）。
-func refreshModels(st *store.Store, tasks *task.Registry, cfg config.Config, list []config.Provider) []registry.Outcome {
-	applied := make([]config.Provider, 0, len(list))
-	for _, provider := range list {
-		applied = append(applied, cfg.WithIdentity(provider)) // 服务器级默认特征（与 HTTP 那条路同一处规则）
-	}
-	return registry.RefreshAll(applied, func(provider config.Provider) registry.Outcome {
-		guard := tasks.Begin(task.KindRefreshModels, nil, "刷新模型 · "+provider.ID)
-		defer guard.Interrupted() // Go 没有 Drop：兜底那一行必须在（忘了收就记成"中断"）
-		outcome, err := registry.RefreshOne(provider, st)
-		if err != nil {
-			guard.Fail(err.Error())
-			outcome.Error = err.Error()
-			return outcome
-		}
-		guard.Succeed()
-		return outcome
-	})
 }
 
 // fatal：启动失败只输出一条规范错误日志到 stderr 后退出。

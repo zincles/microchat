@@ -66,7 +66,7 @@ import type {
 } from "./api/types.ts";
 import type { ChatSummary } from "./utils/chatrows.ts";
 import type {
-  AppRow, ConfirmOptions, DraftPrefs, EditableSummary, PickerItem, SessionInfo, ThinkPart,
+  AppRow, ConfirmOptions, DraftPrefs, EditableSummary, PickerItem, QuickProvider, SessionInfo, ThinkPart,
 } from "./types/app.ts";
 import { errCode, errText } from "./types/app.ts";
 
@@ -534,6 +534,42 @@ function applyChatConfig(c: { compact_blocks?: number; history_window?: number }
 }
 const sessionSettingsId = ref<string | null>(null);
 const agentFocus = ref("");
+const quickProvider = shallowRef<QuickProvider>();
+const providerRevision = shallowRef(0);
+const refreshingChannels = shallowRef(false);
+
+function openQuickProvider(id?: string): void {
+  quickProvider.value = id ? { kind: "edit", id } : { kind: "new" };
+  openManage("provider");
+}
+
+function onModelsChanged(): void {
+  providerRevision.value++;
+  fillModelSelect(true);
+}
+
+async function refreshAllChannels(): Promise<void> {
+  if (refreshingChannels.value) return;
+  refreshingChannels.value = true;
+  try {
+    const results = await api.refreshProviders();
+    const failed = results.filter((item) => item.error);
+    const skipped = results.filter((item) => item.skipped).length;
+    const refreshed = results.length - failed.length - skipped;
+    if (refreshed) onModelsChanged();
+    if (failed.length) {
+      toast(`刷新成功 ${refreshed} 个渠道；${failed.map((item) => `${item.provider}：${item.error}`).join("；")}`, "error");
+    } else if (!refreshed) {
+      toast("没有可刷新的渠道");
+    } else {
+      toast(`已刷新 ${refreshed} 个渠道${skipped ? `，跳过 ${skipped} 个` : ""}`, "ok");
+    }
+  } catch (err) {
+    toast(`刷新渠道失败：${errText(err)}`, "error");
+  } finally {
+    refreshingChannels.value = false;
+  }
+}
 
 function openAgentFlow(id: string): void {
   if (!id) return;
@@ -542,7 +578,17 @@ function openAgentFlow(id: string): void {
 }
 
 // 离开设置时清掉聚焦，避免下次从普通入口进「智能体」又自动打开同一个编辑器。
-watch(settingsOpen, (open) => { if (!open) agentFocus.value = ""; });
+watch(settingsOpen, (open) => {
+  if (open) return;
+  agentFocus.value = "";
+  if (!quickProvider.value) return;
+  quickProvider.value = undefined;
+  nextTick(() => {
+    if (!settingsOpen.value && (chatVisible.value || imageVisible.value)) {
+      document.getElementById(imageVisible.value ? "image-model-btn" : "model-btn")?.focus({ preventScroll: true });
+    }
+  });
+});
 
 // —— 消息列 ——
 // tmpKey：只给"还没进库"的气泡（乐观用户消息 / 流式占位）当 v-for key —— 不能共用 'stream'（重键）。
@@ -1899,7 +1945,9 @@ onUnmounted(() => {
       </AccountPane>
       <ImageWorkspace v-if="imageOpened" v-show="imageVisible" v-model:tab="imageTab" :active="imageVisible"
         :new-draft="imageDraft" :jobs="imageJobs" :work-job="imageWorkJob" :work-group="imageGroupId"
-        :ask="askConfirm" @submit="submitImage" @open-work="openImageJob">
+        :ask="askConfirm" :refreshing-channels="refreshingChannels" :provider-revision="providerRevision"
+        @submit="submitImage" @open-work="openImageJob"
+        @edit-channel="openQuickProvider" @add-channel="openQuickProvider()" @refresh-channels="refreshAllChannels">
         <template #sidebar-toggle>
           <SidebarToggle v-if="imageVisible && (leftHidden || leftDrawerMode)" id="sidebar-open" @click="toggleLeftFromButton" />
         </template>
@@ -1919,10 +1967,14 @@ onUnmounted(() => {
       :loading="loadingSession"
       :model-selection-pending="pendingModelSelections > 0"
       :saving-model-default="savingModelDefault"
+      :refreshing-channels="refreshingChannels"
       :flow="currentAgentIsFlow"
       @select-workspace="selectWorkspace"
       @select-model="selectSessionModel"
       @save-model-default="saveCurrentModelDefault"
+      @edit-channel="openQuickProvider"
+      @add-channel="openQuickProvider()"
+      @refresh-channels="refreshAllChannels"
     >
       <template #sidebar-toggle>
         <SidebarToggle v-if="chatVisible && (leftHidden || leftDrawerMode)" id="sidebar-open" @click="toggleLeftFromButton" />
@@ -2122,12 +2174,13 @@ onUnmounted(() => {
         ref="settingsModal"
         :only="settingsOnly"
         :focus-agent-id="agentFocus"
+        :quick-provider="quickProvider"
         :ask="askConfirm"
         :esc-blocked="!!sessionSettingsId"
         :agents-library="agentsLibrary"
         @close="closeSettings"
         @sessions-changed="onManagedSessionsChanged"
-        @models-changed="fillModelSelect"
+        @models-changed="onModelsChanged"
         @chat-saved="onChatSaved"
         @prefs-saved="onPrefsSaved"
         @restart-ready="scheduleReload"

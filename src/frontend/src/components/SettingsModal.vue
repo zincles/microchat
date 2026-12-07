@@ -27,7 +27,7 @@ import { downloadJSON, downloadBlob } from "../utils/download.ts";
 import { cartridgeAgent } from "../utils/cartridge.ts";
 import { previewBlock } from "../utils/payload.ts";
 import type { AgentsLibraryResource } from "../composables/agentsLibrary.ts";
-import type { ConfirmOptions } from "../types/app.ts";
+import type { ConfirmOptions, QuickProvider } from "../types/app.ts";
 import type { Agent, ChatConfig, CreateAgentRequest, DefaultsConfig, ProviderView, Segment, SessionView, TavernPreset } from "../api/types.ts";
 
 interface ChatForm {
@@ -57,7 +57,8 @@ const props = withDefaults(defineProps<{
   ask?: ((text: string, options?: ConfirmOptions) => Promise<boolean>) | null;
   escBlocked?: boolean;
   // 品牌进入更新，工作流进入特定智能体；空串进入完整设置目录。
-	only?: "" | "agent" | "update";
+	only?: "" | "agent" | "update" | "provider";
+	quickProvider?: QuickProvider;
 	agentsLibrary: AgentsLibraryResource;
 	focusAgentId?: string;
  }>(), {
@@ -127,7 +128,8 @@ watch(() => props.only, (v) => {
   tab.value = v || "home";
   visited.clear();
   visited.add(tab.value);
-  if (v !== "update") loadSettings();
+  if (v === "provider") void openRequestedProvider();
+  else if (v !== "update") loadSettings();
   if (v === "agent") focusRequestedAgent();
 });
 const chat = ref<ChatForm>({ title_chars: "", title_model: "", model_context_tokens: "", history_window: "", compact_blocks: "", compact_trigger_tokens: "", auto_compact: true });
@@ -404,6 +406,28 @@ const titleModelOptions = computed<Array<{ value: string; label: string }>>(() =
 const editProvider = ref<ProviderView | "new" | null>(null); // null | 'new' | provider（二级编辑器）
 // 渠道页本身也分两页：列表 / 全局模型规则（后者与列表同级，不塞进单个渠道的详情）。
 const providerTab = ref<"list" | "global">("list");
+const quickProviderMissing = shallowRef(false);
+
+async function openRequestedProvider(): Promise<void> {
+  const request = props.quickProvider;
+  if (!request) return;
+  quickProviderMissing.value = false;
+  providerTab.value = "list";
+  if (request.kind === "new") {
+    editProvider.value = "new";
+    return;
+  }
+  await readProviderList();
+  if (props.only !== "provider" || props.quickProvider !== request) return;
+  const target = providers.value.find((p) => p.id === request.id);
+  if (target) editProvider.value = target;
+  else quickProviderMissing.value = reads.providers.ready && !reads.providers.error;
+}
+
+function closeProviderEditor(): void {
+  if (props.only === "provider") emit("close");
+  else editProvider.value = null;
+}
 
 // 合并后的对话页各分节分别到达；搜索目标出现就定位，不等待其它分节。
 const waitingForChatFields = computed(() => Object.values(formWaiting.value).some(Boolean));
@@ -766,8 +790,12 @@ function onDefaultProviderChange(value: unknown): void {
   pickDefaultProvider(String(value ?? ""));
 }
 
+function readProviderList(): Promise<void> {
+  return readSetting("providers", () => api.providers(), (data) => { providers.value = data ?? []; }, "渠道列表失败");
+}
+
 async function loadProviders(): Promise<void> {
-  await readSetting("providers", () => api.providers(), (data) => { providers.value = data ?? []; }, "渠道列表失败");
+  await readProviderList();
   // 模型清单另一个读口（`/models` 跨渠道拍平）：拉失败不该拖垮渠道列表 ⇒ 单独 catch。
   await readSetting("models", () => api.models(), (models) => {
     modelGroups.value = groupModelsByProvider(models).map((g) => ({
@@ -782,16 +810,19 @@ async function loadProviders(): Promise<void> {
 // 顶栏的模型下拉也吃 `/models`（按渠道分组），改名后分组名要跟着换 ⇒ 通知 App 重拉。
 async function onProviderSaved(id: string): Promise<void> {
   const editor = editProvider.value;
+  emit("models-changed");
   providerRefreshes.value++;
   try {
-    await loadProviders();
+    if (props.only === "provider") {
+      if (editor === "new") return;
+      await readProviderList();
+    } else await loadProviders();
     const current = editProvider.value;
     if (id && editor && editor !== "new" && current && current !== "new"
       && (current.id === editor.id || current.id === id)) {
       const updated = providers.value.find((p) => p.id === id);
       if (updated) editProvider.value = updated;
     }
-    emit("models-changed");
   } finally { providerRefreshes.value--; }
 }
 
@@ -846,8 +877,9 @@ function loadSettings(): void {
 }
 onMounted(() => {
   document.addEventListener("keydown", onKey);
-  // 更新页自带 GET /update；别为它白拉设置页那六份数据。
-  if (props.only !== "update") loadSettings();
+  // 直达编辑器只读渠道；更新页自带自己的请求。
+  if (props.only === "provider") void openRequestedProvider();
+  else if (props.only !== "update") loadSettings();
 });
 onUnmounted(() => document.removeEventListener("keydown", onKey));
 function onKey(e: KeyboardEvent): void {
@@ -863,7 +895,7 @@ function onKey(e: KeyboardEvent): void {
 
 function handleAppBack(): void {
   if (inspectingPreset.value) { inspectingPreset.value = null; return; }
-  if (editProvider.value) { editProvider.value = null; return; }
+  if (editProvider.value) { closeProviderEditor(); return; }
   if (editSeg.value) { closeSegmentEditor(); return; }
   if (editAgent.value) { closeAgentEditor(); return; }
   if (tab.value !== "home" && !props.only) { void backToDirectory(); return; }
@@ -994,6 +1026,7 @@ defineExpose({ handleAppBack });
                     <span class="manage-meta manage-name">
                       <strong>{{ providerDisplayName(p) }}</strong>
                       <code v-if="providerDisplayName(p) !== p.id">{{ p.id }}</code>
+                      <span v-if="p.disabled">已停用</span>
                     </span>
                     <span class="manage-meta">
                       <span>{{ p.vendor_name || p.vendor }}</span>
@@ -1010,7 +1043,11 @@ defineExpose({ handleAppBack });
               </li>
             </ul>
             <p v-else-if="reads.providers.ready" class="manage-empty">还没有渠道</p>
-            <p v-if="reads.providers.error" class="status" role="alert">{{ reads.providers.error }}</p>
+            <div v-if="reads.providers.error" class="row">
+              <p class="status" role="alert">{{ reads.providers.error }}</p>
+              <VBtn v-if="only === 'provider'" variant="text" size="small" @click="openRequestedProvider">重试</VBtn>
+            </div>
+            <p v-else-if="quickProviderMissing" class="status" role="alert">所选渠道已不存在，可以从列表选择其他渠道。</p>
             <p v-if="routesStatus" class="status" role="status">{{ routesStatus }}</p>
             </VTabsWindowItem>
             <VTabsWindowItem value="global">
@@ -1021,7 +1058,8 @@ defineExpose({ handleAppBack });
           <ProviderEditor
             v-else
             :provider="editProvider === 'new' ? null : editProvider"
-            @close="editProvider = null"
+            :ask="ask"
+            @close="closeProviderEditor"
             @saved="onProviderSaved"
             @model-saved="emit('models-changed')"
           />

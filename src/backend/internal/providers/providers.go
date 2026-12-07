@@ -90,6 +90,7 @@ const Version = "0.1.0"
 // `Vendor`（找谁）× `Protocol`（说什么话）。
 type Provider struct {
 	ID       string            `json:"id"`
+	Disabled bool              `json:"disabled,omitempty"`
 	Name     string            `json:"name"`
 	Vendor   Vendor            `json:"vendor"`
 	Protocol Protocol          `json:"protocol"`
@@ -119,6 +120,13 @@ type Provider struct {
 	// Endpoints：protocol → 整条 URL（verbatim，原样 POST）。**预设专用**：配置里写了忽略+log；
 	// 缺省 = 老路（base_url + 后缀）。聚合站（opencode 系/openrouter）才带这张表。
 	Endpoints map[Protocol]string `json:"endpoints,omitempty"`
+}
+
+func (p Provider) CheckEnabled() error {
+	if p.Disabled {
+		return fmt.Errorf("渠道 %q 已停用", p.ID)
+	}
+	return nil
 }
 
 type Timeouts struct {
@@ -707,6 +715,9 @@ func urlForEndpoint(baseURL, path string) string {
 // 头只有 Content-Type + Accept: application/json + Authorization（有 key 才发），用户 headers 最后覆盖；
 // 体只有 `{"model","state","questions"}`；SessionID 不进头（state 自带上下文）。
 func BuildSystemOne(p Provider, model string, state any, questions map[string]any) (*http.Request, error) {
+	if err := p.CheckEnabled(); err != nil {
+		return nil, err
+	}
 	p = ApplyPreset(p.Normalize())
 	if err := p.Validate(); err != nil {
 		return nil, err
@@ -804,7 +815,7 @@ func FromConfig(c config.Provider) Provider {
 		logx.Warnf("providers: 配置 %q 的 endpoints 是预设专用，已忽略（沿用预设端点表）", c.ID)
 	}
 	return Provider{
-		ID: c.ID, Name: c.Name, Vendor: Vendor(c.Vendor),
+		ID: c.ID, Disabled: c.Disabled, Name: c.Name, Vendor: Vendor(c.Vendor),
 		Protocol: Protocol(c.Protocol), BaseURL: c.BaseURL,
 		Headers: c.Headers, APIKey: c.APIKey, Identity: Identity(c.Identity),
 		ClientUAOverride: c.ClientUAOverride, MaxConcurrency: c.MaxConcurrency,

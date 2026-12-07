@@ -51,6 +51,9 @@ const maxLocalToolResult = 64 << 10
 
 // runLocalTool：执行一个客户端 function call，返回给模型的**字符串**（JSON 优先）与来源。
 func RunDeepSeekTool(ctx context.Context, channel Provider, call ToolCall) (string, []model.MessageToolSource, error) {
+	if err := channel.CheckEnabled(); err != nil {
+		return "", nil, err
+	}
 	wire := ApplyPreset(channel)
 	base := strings.TrimSuffix(strings.TrimRight(wire.BaseURL, "/"), "/v1")
 	if base == "" {

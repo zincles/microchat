@@ -3,7 +3,7 @@ import { ref } from "vue";
 
 export function useSettingsView({ closeLeftDrawer }: { closeLeftDrawer: () => void }) {
   const settingsOpen = ref(false);
-  const settingsOnly = ref<"" | "agent" | "update">("");
+  const settingsOnly = ref<"" | "agent" | "update" | "provider">("");
 
   // 2026-11-01：账号砍了 ⇒ 没有"只有管理员能进"这回事（本机单人使用）。
   function openSettings(): void {
@@ -12,7 +12,7 @@ export function useSettingsView({ closeLeftDrawer }: { closeLeftDrawer: () => vo
     closeLeftDrawer();
   }
 
-  function openManage(pane: "agent" | "update"): void {
+  function openManage(pane: "agent" | "update" | "provider"): void {
     settingsOnly.value = pane;
     settingsOpen.value = true;
     closeLeftDrawer();

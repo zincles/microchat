@@ -1,12 +1,9 @@
 package registry
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
-	"net/http"
 	"testing"
-	"time"
 
 	"microchat/internal/config"
 	"microchat/internal/store"
@@ -140,17 +137,18 @@ func TestRefreshRoutesWritesTable(t *testing.T) {
 	clearKeyEnv(t)
 	stubModelsDev(t, zenSnapshotFixture)
 	st := openStore(t)
-	client := &http.Client{Timeout: 5 * time.Second}
-	ctx := context.Background()
 	list := []config.Provider{
 		{ID: "zg", Vendor: "opencode-go"},
 		{ID: "plain", Vendor: "openai"},
 	}
-	outcomes := RefreshRoutes(ctx, st, list, client)
+	paths := config.Paths{ConfigDir: t.TempDir()}
+	if err := config.SaveJSON(paths.Config("providers.json"), config.ProvidersConfig{Providers: list}); err != nil {
+		t.Fatal(err)
+	}
+	outcomes := RefreshRoutes(paths, st, list)
 	if len(outcomes) != 2 {
 		t.Fatalf("一家一行：%+v", outcomes)
 	}
-	// 注意：RefreshRoutes 拉的是真快照（stubModelsDev 只劫打标那条路），行数看线上是什么就是什么
 	if outcomes[0].Error != "" || outcomes[0].Models == 0 {
 		t.Fatalf("聚合站该落行：%+v", outcomes[0])
 	}
@@ -164,7 +162,7 @@ func TestRefreshRoutesWritesTable(t *testing.T) {
 	old := modelsDevFetch
 	modelsDevFetch = func() (map[string]map[string]string, error) { return nil, errFakeSnapshot() }
 	t.Cleanup(func() { modelsDevFetch = old })
-	outcomes = RefreshRoutes(ctx, st, list, client)
+	outcomes = RefreshRoutes(paths, st, list)
 	if outcomes[0].Error == "" {
 		t.Fatalf("快照挂了该记错：%+v", outcomes[0])
 	}

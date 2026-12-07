@@ -79,16 +79,22 @@ export function useModelsAgents({
     chatControlsRef.value?.setModels(groups, cur);
   }
 
-  function fillModelSelect(): void {
+  function fillModelSelect(force = false): void {
     const my = getEpoch();
     if (modelsCache) paintModelOptions(modelsCache);
-    if (!modelsInflight) modelsInflight = api.models().finally(() => { modelsInflight = null; });
-    modelsInflight.then((models) => {
-      modelsCache = models;
-      if (my === getEpoch()) paintModelOptions(models);
-    }).catch((err: unknown) => {
-      if (my === getEpoch() && !modelsCache) toast(`模型列表失败：${err instanceof Error ? err.message : String(err)}`, "error");
-    });
+    if (force || !modelsInflight) {
+      const request = api.models();
+      modelsInflight = request;
+      void request.then((models) => {
+        if (modelsInflight !== request) return;
+        modelsCache = models;
+        paintModelOptions(models);
+      }).catch((err: unknown) => {
+        if (modelsInflight === request && my === getEpoch() && (!modelsCache || force)) {
+          toast(`模型列表失败：${err instanceof Error ? err.message : String(err)}`, "error");
+        }
+      }).finally(() => { if (modelsInflight === request) modelsInflight = null; });
+    }
   }
 
   async function applyModelValue(value: string): Promise<void> {
