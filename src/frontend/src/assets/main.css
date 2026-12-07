@@ -2586,7 +2586,7 @@ body.theme-changing *::after {
 }
 
 /* Miuix 页签共用轨道，只有轨道上的指示器移动。 */
-.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) :is(.workspace-tabs, .context-tabs, .compact-subtabs, .session-mode-tabs) {
+.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) :is(.workspace-tabs, .context-tabs, .compact-subtabs, .session-mode-tabs, .model-browse) {
   --tab-count: 2;
   --tab-index: 0;
   --tab-indicator-inset: 3px;
@@ -2596,14 +2596,16 @@ body.theme-changing *::after {
   background: var(--md-surface-container);
   overflow: hidden;
 }
-.v-application.v-theme--miuix-dark :is(.workspace-tabs, .context-tabs, .compact-subtabs, .session-mode-tabs) {
+.v-application.v-theme--miuix-dark :is(.workspace-tabs, .context-tabs, .compact-subtabs, .session-mode-tabs, .model-browse) {
   --tab-indicator-bg: var(--md-surface-container-highest);
 }
-.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) #sessions-bar .session-mode-tabs {
-  --tab-count: 3;
+#app .v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) :is(.session-mode-tabs, .model-browse) {
   position: relative;
   isolation: isolate;
   gap: 0;
+}
+.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) #sessions-bar .session-mode-tabs {
+  --tab-count: 3;
   background: color-mix(in srgb, var(--md-surface-dim), var(--md-surface-container-highest));
   box-shadow: inset 0 6px 3px -2px rgb(0 0 0 / 32%);
 }
@@ -2611,13 +2613,14 @@ body.theme-changing *::after {
   background: color-mix(in srgb, var(--md-surface-container-low) 85%, var(--md-surface-dim));
   --tab-indicator-bg: color-mix(in srgb, var(--md-surface-container-high), var(--md-surface-container-highest));
 }
-.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) #sessions-bar .session-mode-tabs .v-btn {
+#app .v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) :is(.session-mode-tabs, .model-browse) .v-btn {
+  flex: 1 1 0;
   border-radius: var(--md-shape-full);
   background: transparent;
   color: var(--md-on-surface-variant);
 }
-.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) #sessions-bar .session-mode-tabs .v-btn--active { color: var(--md-on-surface); }
-.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) #sessions-bar .session-mode-tabs :is(.v-btn--active > .v-btn__overlay, .v-ripple__container) { display: none; }
+#app .v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) :is(.session-mode-tabs, .model-browse) .v-btn--active { color: var(--md-on-surface); }
+.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) :is(.session-mode-tabs, .model-browse) :is(.v-btn--active > .v-btn__overlay, .v-ripple__container) { display: none; }
 .v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) #context-workspace :is(.context-tabs, .compact-subtabs) {
   width: calc(100% - 2 * var(--chat-inset));
   max-width: calc(var(--tab-count) * 9em);
@@ -2663,7 +2666,7 @@ body.theme-changing *::after {
     color: var(--md-on-surface) !important;
   }
   .v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) :is(.workspace-tabs, .context-tabs, .compact-subtabs) .v-tab__slider { display: none; }
-  .v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) :is(:is(.workspace-tabs, .context-tabs, .compact-subtabs) .v-slide-group__content, .session-mode-tabs) {
+  .v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) :is(:is(.workspace-tabs, .context-tabs, .compact-subtabs) .v-slide-group__content, .session-mode-tabs, .model-browse) {
     &:has(> :nth-child(2):is(.v-tab[aria-selected="true"], .v-btn[aria-pressed="true"])) { --tab-index: 1; }
     &:has(> :nth-child(3):is(.v-tab[aria-selected="true"], .v-btn[aria-pressed="true"])) { --tab-index: 2; }
     &:has(> .v-tab:nth-child(4)[aria-selected="true"]) { --tab-index: 3; }
@@ -2684,7 +2687,7 @@ body.theme-changing *::after {
   }
 }
 @media (forced-colors: active) {
-  .session-mode-tabs .v-btn[aria-pressed="true"] { outline: 1px solid Highlight; outline-offset: -2px; }
+  :is(.session-mode-tabs, .model-browse) .v-btn[aria-pressed="true"] { outline: 1px solid Highlight; outline-offset: -2px; }
 }
 
 /* Miuix：outlined 字段使用独立中性填充底与圆角；
