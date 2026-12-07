@@ -205,12 +205,6 @@ function pickModel(value: string): void {
   // 点当前那一项 = 什么都不做（别为了一次误点发一个 PATCH）。
   if (value && value !== selected) emit("select", value);
 }
-function modelItemDetail(model: ModelChoice): string {
-  const upstream = model.upstream_id !== model.label ? model.upstream_id : "";
-  if (modelBrowse.value === "channel") return upstream;
-  const channel = model.alias || model.provider_name;
-  return [channel, upstream].filter(Boolean).join(" · ");
-}
 
 watch(() => defaultModel, () => {
   const active = document.activeElement;
@@ -371,22 +365,22 @@ function onMenuEscape(event: KeyboardEvent): void {
                   <div class="model-item-copy">
                     <button class="model-select" type="button" tabindex="-1" :title="`${m.alias || m.provider_name} / ${m.upstream_id || m.label}`"
                       @click="pickModel(m.value)">{{ m.label }}</button>
-                    <span v-if="modelBrowse === 'owner' || (m.upstream_id && m.upstream_id !== m.label)" class="model-item-id">{{ modelItemDetail(m) }}</span>
+                    <span v-if="modelBrowse === 'owner' || (m.upstream_id && m.upstream_id !== m.label)" class="model-item-id">
+                      <template v-if="modelBrowse === 'owner' && (m.alias || m.provider_name)">
+                        <button class="model-channel-inline" type="button" :aria-label="`编辑渠道：${m.alias || m.provider_name}`"
+                          @click="openChannelEditor(m.value)">{{ m.alias || m.provider_name }}</button>
+                        <span v-if="m.upstream_id && m.upstream_id !== m.label"> · </span>
+                      </template>
+                      <template v-if="m.upstream_id !== m.label">{{ m.upstream_id }}</template>
+                    </span>
                   </div>
                   <span v-if="defaultModel === undefined && m.value === selected" class="model-check">✓ 当前</span>
                 </div>
-                <div v-if="defaultModel !== undefined" class="model-default-cell" role="gridcell">
-                  <template v-if="m.value === selected">
-                    <span v-if="defaultModel === m.value" class="model-default-label">默认模型</span>
-                    <VBtn v-else class="model-set-default" variant="text" size="small" type="button"
-                      :loading="savingDefault === m.value" :aria-disabled="!!savingDefault"
-                      @click="emit('save-model-default', m.value)">设为默认</VBtn>
-                  </template>
-                  <VBtn v-else-if="defaultModel !== m.value" class="model-action model-star" icon variant="text" type="button"
-                    :loading="savingDefault === m.value" :aria-disabled="!!savingDefault" title="设为默认"
-                    :aria-label="`设为默认：${m.label}`" @click="emit('save-model-default', m.value)">
-                    <span class="model-action-icon" aria-hidden="true" v-html="ICONS.star" />
-                  </VBtn>
+                <div v-if="defaultModel !== undefined && m.value === selected" class="model-default-cell" role="gridcell">
+                  <span v-if="defaultModel === m.value" class="model-default-label">默认模型</span>
+                  <VBtn v-else class="model-set-default" variant="text" size="small" type="button"
+                    :loading="savingDefault === m.value" :aria-disabled="!!savingDefault"
+                    @click="emit('save-model-default', m.value)">设为默认</VBtn>
                 </div>
               </div>
             </template>
