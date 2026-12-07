@@ -251,7 +251,7 @@ func TestRefreshDiscoversModels(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"data":[{"id":"deepseek-v4-flash","owned_by":"deepseek","context_length":131072}]}`))
+		_, _ = w.Write([]byte(`{"data":[{"id":"gpt-6-2-astra","owned_by":"upstream-owner","context_length":131072}]}`))
 	}))
 	defer upstream.Close()
 
@@ -270,7 +270,7 @@ func TestRefreshDiscoversModels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(rows) != 1 || rows[0].UpstreamID != "deepseek-v4-flash" {
+	if len(rows) != 1 || rows[0].UpstreamID != "gpt-6-2-astra" {
 		t.Fatalf("发现没落库：%+v", rows)
 	}
 	if rows[0].ContextLength == nil || *rows[0].ContextLength != 131072 {
@@ -279,7 +279,7 @@ func TestRefreshDiscoversModels(t *testing.T) {
 	// 列表要保留上游发现的归属，模型规则推断的品牌不能替换它。
 	var items []ModelListItem
 	_ = json.Unmarshal(call(server, "GET", "/api/v1/models", "").Body.Bytes(), &items)
-	if len(items) != 1 || items[0].Name != "Deepseek V4 Flash" || items[0].OwnedBy == nil || *items[0].OwnedBy != "deepseek" {
+	if len(items) != 1 || items[0].Name != "GPT 6.2 Astra" || items[0].OwnedBy == nil || *items[0].OwnedBy != "upstream-owner" {
 		t.Fatalf("拍平 = %+v", items)
 	}
 }

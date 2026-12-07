@@ -8,6 +8,8 @@ package registry
 
 import (
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"microchat/internal/store"
 )
@@ -26,8 +28,17 @@ type ModelsResponse struct {
 	Data []store.Discovered `json:"data"`
 }
 
-// Prettify：`deepseek-v4-flash` → `Deepseek V4 Flash`（照旧版逐字一致）。
-// 取 `/` 后的尾巴，按 `-`/`_` 切词，每词首字母大写，空格相连。
+// 按表中顺序匹配同一位置的子串。规则重叠时，把更具体的拼写放在前面。
+var modelNameSpellings = [...]struct{ match, display string }{
+	{"gpt", "GPT"},
+	{"glm", "GLM"},
+	{"minimax", "MiniMax"},
+	{"mimo", "MiMo"},
+	{"deepseek", "DeepSeek"},
+}
+
+// Prettify 把上游 ID 的末段转成显示名。
+// 取 `/` 后的尾巴，按 `-`/`_` 切词。专名按子串匹配且忽略大小写，其余词首字母大写。
 //
 // 版本号：两个**单数字**相邻时合成点号（`claude-opus-5-5` → `Claude Opus 5.5`）。
 // 日期这种多位数段不动（`...-4-5-20251101` → `4.5 20251101`），避免把 2025-11-01 拼成
@@ -38,23 +49,51 @@ func Prettify(upstreamID string) string {
 		tail = upstreamID[index+1:]
 	}
 	words := strings.FieldsFunc(tail, func(r rune) bool { return r == '-' || r == '_' })
-	merged := make([]string, 0, len(words))
+	if len(words) == 0 {
+		return ""
+	}
+	var name strings.Builder
+	name.Grow(len(tail))
 	for i := 0; i < len(words); i++ {
-		if i+1 < len(words) && singleDigit(words[i]) && singleDigit(words[i+1]) {
-			merged = append(merged, words[i]+"."+words[i+1])
+		if i > 0 {
+			name.WriteByte(' ')
+		}
+		word := words[i]
+		if i+1 < len(words) && singleDigit(word) && singleDigit(words[i+1]) {
+			name.WriteString(word)
+			name.WriteByte('.')
+			name.WriteString(words[i+1])
 			i++
 			continue
 		}
-		merged = append(merged, words[i])
+		writeModelNameWord(&name, word)
 	}
-	words = merged
-	for index, word := range words {
-		if word == "" {
+	return name.String()
+}
+
+func writeModelNameWord(name *strings.Builder, word string) {
+	start := 0
+	for i, r := range word {
+		if i < start {
 			continue
 		}
-		words[index] = strings.ToUpper(word[:1]) + word[1:]
+		matched := false
+		for _, rule := range modelNameSpellings {
+			end := i + len(rule.match)
+			if end <= len(word) && strings.EqualFold(word[i:end], rule.match) {
+				name.WriteString(word[start:i])
+				name.WriteString(rule.display)
+				start = end
+				matched = true
+				break
+			}
+		}
+		if i == 0 && !matched {
+			name.WriteRune(unicode.ToUpper(r))
+			_, start = utf8.DecodeRuneInString(word)
+		}
 	}
-	return strings.Join(words, " ")
+	name.WriteString(word[start:])
 }
 
 func singleDigit(word string) bool {
