@@ -2741,6 +2741,10 @@ body.theme-changing *::after {
 .v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) :is(.palette, .picker) {
   border: 1px solid var(--md-outline-variant);
 }
+
+#app .model-menu:is(.v-theme--miuix-light, .v-theme--miuix-dark) .model-action {
+  color: var(--md-on-surface-variant);
+}
 .v-dialog:is(.v-theme--miuix-light, .v-theme--miuix-dark):not(.v-dialog--fullscreen) > .v-overlay__content > :is(.v-card, .v-sheet) {
   background-color: var(--md-surface-bright);
   border-radius: var(--v-miuix-dialog-radius);
