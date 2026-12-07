@@ -2604,14 +2604,14 @@ body.theme-changing *::after {
   isolation: isolate;
   gap: 0;
 }
-.v-application.v-theme--miuix-light .model-browse { background: var(--md-surface-container-highest); }
-.v-application.v-theme--miuix-dark .model-browse { background: var(--md-surface-dim); }
 .v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) #sessions-bar .session-mode-tabs {
   --tab-count: 3;
+}
+.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) :is(.session-mode-tabs, .model-browse) {
   background: color-mix(in srgb, var(--md-surface-dim), var(--md-surface-container-highest));
   box-shadow: inset 0 6px 3px -2px rgb(0 0 0 / 32%);
 }
-.v-application.v-theme--miuix-dark #sessions-bar .session-mode-tabs {
+.v-application.v-theme--miuix-dark :is(.session-mode-tabs, .model-browse) {
   background: color-mix(in srgb, var(--md-surface-container-low) 85%, var(--md-surface-dim));
   --tab-indicator-bg: color-mix(in srgb, var(--md-surface-container-high), var(--md-surface-container-highest));
 }
