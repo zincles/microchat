@@ -172,6 +172,8 @@ export default defineConfig({
     VitePWA({
       // SW 自动接管；应用从版本清单确认服务已上线，再提示五秒倒计时。
       registerType: "autoUpdate",
+      // 即使同源，Chrome 默认也不带凭据请求 manifest；安装清单仍须通过站点鉴权。
+      useCredentials: true,
       includeManifestIcons: false,
       integration: {
         // 插件会额外加入安装清单，这里让它也经过实时 Cookie 校验。
