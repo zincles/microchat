@@ -3375,15 +3375,17 @@ test("Roboto Flex 是 MD3 默认字体，且是子集（别把全量塞回首屏
   assert.match(prefs, /DEFAULT_FONT_BODY = '"?Roboto Flex|DEFAULT_FONT_BODY = '"Roboto Flex/, "默认字体栈不是 Roboto Flex");
 });
 
-test("左栏不再提供应用内安装入口", () => {
-  const pwa = readFileSync(join(SRC, "utils", "pwa.ts"), "utf8");
-  const bar = readFileSync(join(SRC, "components", "SessionBar.vue"), "utf8");
-  const app = readFileSync(join(SRC, "App.vue"), "utf8");
-  for (const dead of ["install-app", "安装说明", "installable", "standalone", "download"]) {
-    assert.ok(!bar.includes(dead), `左栏还留着安装入口的 ${dead}`);
-  }
-  assert.ok(!/beforeinstallprompt/.test(pwa), "PWA 安装事件还挂在模块里（入口已删）");
-  assert.ok(!/installApp/.test(app), "App 还留着 installApp 死代码");
+test("PWA 安装事件与可见入口保持连接，不能无提示地移除安装能力", () => {
+	const pwa = readFileSync(join(SRC, "utils", "pwa.ts"), "utf8");
+	const pane = readFileSync(join(SRC, "components", "UpdatePane.vue"), "utf8");
+	const bar = readFileSync(join(SRC, "components", "SessionBar.vue"), "utf8");
+	assert.match(pwa, /beforeinstallprompt/, "没有捕获浏览器安装事件");
+	assert.match(pwa, /appinstalled/, "安装完成后没有更新状态");
+	assert.match(pwa, /promptPwaInstall/, "没有消费一次性安装提示");
+	assert.match(pane, /安装到此设备/, "PWA 更新页没有一键安装入口");
+	assert.match(pane, /Chrome 菜单[\s\S]*安装应用/, "没有告知 Chrome 内置安装路径");
+	assert.match(pane, /HTTPS[\s\S]*局域网 IP/, "没有解释不安全来源为什么无法安装");
+	assert.ok(!bar.includes("install-app"), "不应把安装入口塞回侧栏底部");
 });
 
 // 更新面板（2026-11-09）：显示当前提交；容器里一键 git pull --ff-only + 重启。
@@ -3568,6 +3570,7 @@ test("左栏：对话与生图分面板；主题三态按钮在品牌与收起�
 
 test("PWA 安装图标的位图尺寸与 manifest 一致", () => {
   const dir = join(SRC, "assets", "app-icons");
+	const vite = readFileSync(join(SRC, "..", "vite.config.ts"), "utf8");
   const sizeOf = (name) => {
     const b = readFileSync(join(dir, name));
     assert.equal(b.toString("ascii", 1, 4), "PNG", `${name} 不是 PNG`);
@@ -3577,6 +3580,9 @@ test("PWA 安装图标的位图尺寸与 manifest 一致", () => {
   assert.deepEqual(sizeOf("pwa-512.png"), { w: 512, h: 512 });
   assert.deepEqual(sizeOf("pwa-maskable-512.png"), { w: 512, h: 512 });
   assert.deepEqual(sizeOf("apple-touch-icon.png"), { w: 180, h: 180 });
+	assert.match(vite, /start_url:\s*"\."/, "manifest 缺少根启动地址");
+	assert.match(vite, /display:\s*"standalone"/, "manifest 不是独立应用显示模式");
+	assert.match(vite, /icons:\s*installIcons\.map/, "manifest 没登记生成的安装图标");
 });
 
 // ── CSS 复用（2026-11-02）────────────────────────────────────────────────────

@@ -12,6 +12,72 @@
 // 那会跟它的自动检测打架。
 import { registerSW } from "virtual:pwa-register";
 
+interface InstallPromptEvent extends Event {
+	prompt(): Promise<void>;
+	userChoice: Promise<{ outcome: "accepted" | "dismissed"; platform: string }>;
+}
+
+export interface PwaInstallState {
+	available: boolean;
+	installed: boolean;
+	secure: boolean;
+	ios: boolean;
+}
+
+let deferredInstallPrompt: InstallPromptEvent | null = null;
+let installedInSession = false;
+const installStateListeners = new Set<() => void>();
+
+function notifyInstallState(): void {
+	for (const listener of installStateListeners) listener();
+}
+
+if (typeof window !== "undefined") {
+	window.addEventListener("beforeinstallprompt", (event: Event) => {
+		event.preventDefault();
+		deferredInstallPrompt = event as InstallPromptEvent;
+		notifyInstallState();
+	});
+	window.addEventListener("appinstalled", () => {
+		deferredInstallPrompt = null;
+		installedInSession = true;
+		notifyInstallState();
+	});
+}
+
+export function readPwaInstallState(): PwaInstallState {
+	const ua = typeof navigator === "undefined" ? "" : navigator.userAgent;
+	const ios = /iPad|iPhone|iPod/.test(ua)
+		|| (/Macintosh/.test(ua) && (navigator.maxTouchPoints ?? 0) > 1);
+	const installed = typeof window !== "undefined"
+		&& (installedInSession || !!window.matchMedia?.("(display-mode: standalone)")?.matches
+			|| (navigator as Navigator & { standalone?: boolean }).standalone === true);
+	return {
+		available: deferredInstallPrompt !== null,
+		installed,
+		secure: typeof window === "undefined" || window.isSecureContext,
+		ios,
+	};
+}
+
+export function onPwaInstallStateChange(listener: () => void): () => void {
+	installStateListeners.add(listener);
+	return () => installStateListeners.delete(listener);
+}
+
+export async function promptPwaInstall(): Promise<"accepted" | "dismissed" | "unavailable"> {
+	const prompt = deferredInstallPrompt;
+	if (!prompt) return "unavailable";
+	deferredInstallPrompt = null;
+	notifyInstallState();
+	try {
+		await prompt.prompt();
+		return (await prompt.userChoice).outcome;
+	} catch {
+		return "dismissed";
+	}
+}
+
 let swRegistration: ServiceWorkerRegistration | null = null;
 let updateCheckTimer: number | null = null;
 let lastUpdateCheckAt = 0;

@@ -1312,7 +1312,7 @@ Flow 的 `judge` 节点吃左侧 `state` 输入，节点配置里填 `provider`/
   **星标与三点菜单共用可见规则**：当前会话、鼠标悬停或键盘聚焦时显示；已收藏的金黄色实星及正在展开的三点入口常亮。闲置时用 `opacity:0` 与 `pointer-events:none` 保留布局和键盘可达性。触屏不全量点亮；先选会话再操作。
   **有任务在跑的行，标题右侧一枚小环**（2026-11-05 用户定：「如果一个对话有正在运行的 TASK，那么这个对话在左侧对话列表里，就应该有些反应」）：判定在 `utils/tasks.ts` 的 `busySessionIds`（唯一处）—— 取 `/tasks` 同一拍的快照里 `finished_at` 为空且带 `session` 的原子任务，外加队列 `current.session_id`（两步之间可能短暂没有原子任务）；**已完成的不算**（面板还会把记录列一阵子，那是账不是状态）。App 在 `refreshTasks` 里算好、经 `:busy-ids` 传给 `SessionBar`；读不到 `/tasks` 就清空（别留一条永远转的假象）。样式 `.session-busy`：边框旋转、尺寸随字号、`prefers-reduced-motion` 下停转但保留缺口环。
 - **消息列只挂窗口**（2026-10-10 加，防浏览器被撑炸）：进入会话只拉**最后 `history_window` 段**（默认 **5**；段 = 一条消息或**一张顶层摘要卡**，所以原始消息通常 ≤5）；更老的按 `↑ 加载更多历史` 一页一页往回（一页也这么多；值来自 `chat.history_window`，设置 → 聊天可改；插入前记高度、插完补回滚动锚）。**被摘要盖住的原文一个字节都不取**（按"消息段"拼连续区间，走 `POST /messages/batch` 一发拿全；摘要段整段跳过）；`查看未压缩文本` **按下才拉**（每次按下都拉新的一版，不吃旧缓存）。总数拿 `?last=1` 问尾条（比会话列表计数新鲜）；`reloadWindow` = 按最新段布局重拉当前窗口（一轮结束/编辑/删除/压缩/切版后），起点先 `alignWindowFrom` 对回段边界。**压缩树 tab 是例外**：看着它才拉**全量**消息+摘要建树（分析视图 = 用户显式要全量）。
-- **PWA（可安装）**：安装要求 HTTPS 或 localhost。Service Worker 负责通知版本变化，导航和资源重新向 Cookie 网关请求。前端构建身份同时写入 JS 和 `dist/build.json`。改 `src/frontend/public/favicon.svg` 后用 `script/render-app-icons.sh` 同步生成位图。
+- **PWA 安装与测试验收**：安装入口在「设置 → 关于与更新 → 前端缓存（PWA）」，浏览器提供 `beforeinstallprompt` 时可一键安装；否则按页面提示从 Chrome 菜单安装或先修正 HTTPS 来源。每次测试/验收都必须包含生产构建后的 PWA 冒烟：真 Chromium 打开构建产物，确认 manifest 无安装性错误、192/512 图标与 Service Worker 均成功加载并激活；涉及移动端/PWA 的改动还必须在 Android Chrome 用 HTTPS 实际安装、启动独立窗口并验证更新。仅 `curl`、单测或 dev server 通过不算 PWA 验收。
 - **部署后网页自动刷新**：所有打开的页面独立核对 `/build.json`，发现构建或服务端启动标记变更时共用顶部五秒倒计时，无需点按钮。与「自动拉取」偏好独立；非 PWA 网页也生效。后台标签页恢复或网络恢复时立即补查。
   `registerType: "autoUpdate"` 保留；SW 回调也只触发版本核对，不绕过倒计时。Go 用构建清单的 `X-Microchat-Started-At` 响应头标记当前进程，因此只重新编译后端也能被识别。
   ⚠ **验证这类事有个方法论陷阱**：`curl` **没有 SW**，它永远拿到服务器上那份新文件 ——
@@ -1466,8 +1466,8 @@ Flow 的 `judge` 节点吃左侧 `state` 输入，节点配置里填 `provider`/
   （项目一句话 + 作者 Zincles / DeepSeekV4.1Flash + GitHub 链接）。
   **左上角品牌头可点击**（2026-11-11 用户定）：点它直接 `openManage('update')`；完整设置目录里
   也有「关于与更新」入口；其中的品牌图标使用按钮可用内框，不改全局图标尺寸。
-  **PWA / 已安装应用**：显示当前页面构建时间（`__BUILD_ID__`）、服务器最新（`GET /build.json`，`cache: no-store`）与
-  Service Worker 状态；「检查 PWA 更新」调 `registration.update()`；自动刷新异常时仍可手动「强制重新加载」（注销 SW + 清 Cache Storage + reload，先确认）。
+  **PWA / 已安装应用**：显示当前页面构建时间（`__BUILD_ID__`）、服务器最新（`GET /build.json`，`cache: no-store`）与 Service Worker 状态；「检查 PWA 更新」调用 `registration.update()`；自动刷新异常时仍可手动「强制重新加载」（注销 SW + 清 Cache Storage + reload，先确认）。
+  另提供「安装到此设备」入口（浏览器提供安装事件时）与 HTTPS / Chrome 菜单指引；移除 Service Worker 或安装入口前必须先更新契约与真机验收。
   后端：上「当前本地版本」（提交 / 分支 / 标题 / 完整 hash / 脏工作区），下「GitHub 最新版本」（远端 short/full + `remote_relation` 人话：已是最新 / 本地领先 N（未推送）/ 远端有新提交 N / 已分叉）。**分叉时主按钮自动切成「变基并重启」**（走 `/update/rebase`；默认 `/update/pull` 仍只 `--ff-only`，不会偷改历史）。
   `GET /update` 的 `git ls-remote` 有 6s 超时；读不到只填 `remote_error`，不影响本地区块。
   面板里还有 **「自动更新（每 5 分钟）」开关**（`prefs.json` 的 `update_auto_check`，默认开）：

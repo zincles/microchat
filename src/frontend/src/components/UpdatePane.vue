@@ -4,7 +4,7 @@
 // 后端只负责拉取与写重启标记；真正重启由容器的 entrypoint 看家循环完成
 //（重新编译 Go、重新构建 vite、再把两个进程拉起来）。前端在这里等新进程的
 // `started_at` 变了才刷新 —— 只看 /health 会被尚未被收掉的旧进程骗过去。
-import { computed, onMounted, ref, shallowRef } from "vue";
+import { computed, onMounted, onUnmounted, ref, shallowRef } from "vue";
 import { VBtn, VSwitch, VTextField } from "vuetify/components";
 import { sharedApi, saveBrandPrefs, prefsSnapshot, refreshPrefs, saveUpdateAutoCheck, updateAutoCheckOn } from "../utils/prefs.ts";
 import { waitForRestart } from "../utils/update.ts";
@@ -12,7 +12,10 @@ import {
   checkPwaUpdate,
   fetchLatestBuild,
   forceReloadPwa,
-  readPwaSnapshot,
+	readPwaSnapshot,
+  onPwaInstallStateChange,
+  promptPwaInstall,
+  readPwaInstallState,
 } from "../utils/pwa.ts";
 import type { PwaBuild, PwaSnapshot } from "../utils/pwa.ts";
 import type { UpdateStatus } from "../api/types.ts";
@@ -67,6 +70,9 @@ const pwaSnapshot = ref<PwaSnapshot | null>(null);
 const latestBuild = ref<PwaBuild | null>(null);
 const pwaAction = shallowRef<"initial" | "check" | "reload" | null>("initial");
 const pwaError = ref("");
+const pwaInstallState = ref(readPwaInstallState());
+const pwaInstallMessage = ref("");
+let stopPwaInstallListener: (() => void) | undefined;
 
 const supported = computed(() => !!status.value?.restart_supported);
 const needsRebase = computed(() => status.value?.remote_relation === "diverged");
@@ -102,6 +108,22 @@ const pwaStatus = computed(() => {
   if (pwaBuildMatch.value) return "当前页面与服务器构建一致。";
   return "无法确认服务器前端版本（可能不是构建产物）。";
 });
+
+const pwaInstallHint = computed(() => {
+	if (pwaInstallState.value.installed) return "已安装为独立应用。";
+	if (!pwaInstallState.value.secure) return "当前地址不是安全上下文。请用 HTTPS 访问；局域网 IP 的 HTTP 地址不能安装 PWA。";
+	if (pwaInstallState.value.ios) return "在 Safari 中点「分享」→「添加到主屏幕」。";
+	if (pwaInstallState.value.available) return "浏览器已准备好安装 MicroChat。";
+	return "Chrome 菜单（⋮）→「安装应用」或「添加到主屏幕」。若菜单没有此项，请确认使用 HTTPS，并刷新页面后重试。";
+});
+
+async function installPwa(): Promise<void> {
+	pwaInstallMessage.value = "";
+	const result = await promptPwaInstall();
+	if (result === "accepted") pwaInstallMessage.value = "已接受安装提示，请按系统步骤完成安装。";
+	else if (result === "dismissed") pwaInstallMessage.value = "安装已取消。";
+	else pwaInstallState.value = readPwaInstallState();
+}
 const buttonText = computed(() => {
   if (phase.value === "pulling") return needsRebase.value ? "正在变基…" : "正在拉取…";
   if (phase.value === "restarting") return "正在重启…";
@@ -205,10 +227,15 @@ async function pullAndRestart(rebase = false): Promise<void> {
 }
 
 onMounted(() => {
+  stopPwaInstallListener = onPwaInstallStateChange(() => {
+    pwaInstallState.value = readPwaInstallState();
+  });
   load().catch(() => {});
   loadPwa().catch(() => {});
   refreshPrefs().then(loadBrandPrefs).catch(() => loadBrandPrefs());
 });
+
+onUnmounted(() => stopPwaInstallListener?.());
 </script>
 
 <template>
@@ -300,7 +327,8 @@ onMounted(() => {
       <section id="setting-pwa" tabindex="-1" class="settings-group" aria-labelledby="pwa-title">
         <h3 id="pwa-title">前端缓存（PWA）</h3>
         <div class="settings-group-body">
-          <p class="hint">核对当前页面与服务器上的前端构建；如果安装的 PWA 还显示旧界面，用这里直接检查并切换。</p>
+          <p class="hint">{{ pwaInstallHint }}</p>
+          <p v-if="pwaInstallMessage" class="hint" role="status">{{ pwaInstallMessage }}</p>
           <div class="update-row"><span>当前页面</span><code :title="pageBuildId">{{ currentBuildLabel }}</code></div>
           <template v-if="pwaAction !== 'initial'">
             <div class="update-row"><span>服务器最新</span><code :title="latestBuild?.build_id">{{ latestBuildLabel }}</code></div>
@@ -317,6 +345,10 @@ onMounted(() => {
               </VBtn>
             </div>
             <p v-if="pwaError" class="hint update-warn" role="alert">{{ pwaError }}</p>
+            <VBtn v-if="pwaInstallState.available && !pwaInstallState.installed"
+              color="primary" variant="outlined" size="small" type="button" @click="installPwa">
+              安装到此设备
+            </VBtn>
           </template>
         </div>
       </section>
