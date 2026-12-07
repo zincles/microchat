@@ -2604,6 +2604,8 @@ body.theme-changing *::after {
   isolation: isolate;
   gap: 0;
 }
+.v-application.v-theme--miuix-light .model-browse { background: var(--md-surface-container-highest); }
+.v-application.v-theme--miuix-dark .model-browse { background: var(--md-surface-dim); }
 .v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) #sessions-bar .session-mode-tabs {
   --tab-count: 3;
   background: color-mix(in srgb, var(--md-surface-dim), var(--md-surface-container-highest));
