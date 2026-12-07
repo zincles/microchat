@@ -16,6 +16,8 @@ docker compose up -d
 
 会话库、配置、背景和生图原图都在 `data/`。生图文件在 `data/images/`，可在「生图 → 图库」预览、下载或删除。请备份或迁移整个数据目录，另行指定的配置目录也要备份。只改源码用 `docker compose restart`，改镜像或依赖构建层用 `docker compose up -d --build`，改端口映射要重建容器。
 
+每个数据目录仅允许一个服务实例。服务运行期间独占 `data/microchat.lock`，另一个实例会报告启动冲突；进程退出自动释放。升级旧版时先停止原服务，旧版的 `microchat.pid` 不再用于接管。数据库迁移在打开库时由 `microchat.db.migrate.lock` 串行化；直操模式仍可并行打开 SQLite。
+
 ## 内置更新
 
 点左栏品牌「MicroChat」，或进入「设置 → 更新」。版本区显示本地提交与远端分支关系；前端缓存区单独显示当前页面、服务器构建及 Service Worker 状态。

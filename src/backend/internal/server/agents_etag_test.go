@@ -13,8 +13,8 @@ import (
 )
 
 func TestAgentsETagTracksEffectiveSnapshot(t *testing.T) {
-	box := newDummySandboxWith(t, true)
-	first := authCall(box.server, http.MethodGet, "/api/v1/agents", "", testSysToken)
+	box := newDummySandbox(t)
+	first := call(box.server, http.MethodGet, "/api/v1/agents", "")
 	if first.Code != http.StatusOK {
 		t.Fatalf("initial GET /agents = %d (%s)", first.Code, first.Body.String())
 	}
@@ -38,17 +38,17 @@ func TestAgentsETagTracksEffectiveSnapshot(t *testing.T) {
 		t.Fatalf("conditional GET = %d body=%q tag=%q, want 304 empty with original tag", rec.Code, rec.Body.String(), rec.Header().Get("ETag"))
 	}
 
-	if changed := authCall(box.server, http.MethodPost, "/api/v1/segments", `{"id":"etag-segment","text":"changed <&>"}`, testSysToken); changed.Code != http.StatusCreated {
+	if changed := call(box.server, http.MethodPost, "/api/v1/segments", `{"id":"etag-segment","text":"changed <&>"}`); changed.Code != http.StatusCreated {
 		t.Fatalf("create segment = %d (%s)", changed.Code, changed.Body.String())
 	}
-	updated := authCall(box.server, http.MethodGet, "/api/v1/agents", "", testSysToken)
+	updated := call(box.server, http.MethodGet, "/api/v1/agents", "")
 	if updated.Code != http.StatusOK || updated.Header().Get("ETag") == tag || !strings.Contains(updated.Body.String(), `"id":"etag-segment"`) || !strings.Contains(updated.Body.String(), "changed <&>") {
 		t.Fatalf("segment update did not alter effective response/tag: code=%d tag=%q body=%s", updated.Code, updated.Header().Get("ETag"), updated.Body.String())
 	}
 }
 
 func TestSaveAgentsPublishesOnlyAfterSuccessfulWrite(t *testing.T) {
-	box := newDummySandboxWith(t, true)
+	box := newDummySandbox(t)
 	events, unsubscribe := box.server.live.Subscribe()
 	defer unsubscribe()
 	if err := box.server.saveAgents(config.AgentsConfig{}); err != nil {

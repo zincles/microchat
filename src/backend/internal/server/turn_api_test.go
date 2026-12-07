@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -13,71 +12,20 @@ import (
 	"testing/synctest"
 	"time"
 
+	"microchat/internal/application"
 	"microchat/internal/chat"
-	"microchat/internal/compact"
 	"microchat/internal/config"
 	"microchat/internal/model"
-	"microchat/internal/queue"
-	"microchat/internal/reroll"
 	"microchat/internal/store"
-	"microchat/internal/task"
-	"microchat/internal/title"
 	"microchat/internal/turn"
 )
 
-// 测试用凭据：系统令牌（call 帮手默认带上）+ 一枚随便的 JWT 签名密钥。
-const (
-	// 鉴权砍了（2026-11-01）⇒ 不再有凭据。这两个留成空串，只为不惊动那几十处调用点。
-	testSysToken = ""
-	testJWTKey   = ""
-)
-
-// enableService：**现在什么也不用做**（从前要给 root 设口令才能让服务"启用"）。
-//
-// 留着这个空壳是因为 `newDummySandboxWith(t, false)` 那条路还在（它表示"停在没初始化的状态"），
-// 而那个状态**已经不存在了** —— 参数 `enable` 现在被忽略，见下面的注释。
-func enableService(t *testing.T, st *store.Store) {
+func newTestServer(t *testing.T, st *store.Store, paths config.Paths) *Server {
 	t.Helper()
-	_, _ = t, st
-}
-
-// newTestServer：一台测试用服务（进程内的 turn / task 登记表各一份，走真的 chat / compact / title / reroll 四层）。
-func newTestServer(st *store.Store, paths config.Paths) *Server {
-	turns, tasks := turn.NewRegistry(), task.NewRegistry()
-	chatService := chat.New(st, paths, turns, tasks)
-	// 与 main.go 同一条接线：起标题挂在一轮生成上（这里也接上，测的才是真跑的那条路）
-	chatService.Titles = title.New(st, paths, tasks)
-	// 重摇那两条线也照着 main.go 接：装配借 chat、新消息一到清候选
-	rerollService := reroll.New(st, paths, turns, tasks, chatService)
-	chatService.Candidates = rerollService
-	// 鉴权（DEFINE「用户与鉴权」）：测试统一用**测试系统令牌**——call/新构造的请求都带上它，
-	// 于是既有测试全按"系统身份"跑（等于从前的"没配口令就放行"）；鉴权本身另有专测。
-	compactService := compact.New(st, paths, turns, tasks)
-	// 队列（2026-11-01）：与 main.go 同一条接线 —— 每一步就是一次**阻塞**压缩。
-	queueService := queue.New(st, tasks)
-	queueService.Runner = testStepper{store: st, compact: compactService}
-	return New(st, paths, chatService, compactService, rerollService, tasks, queueService)
-}
-
-// testStepper：`main.compactStepper` 的测试版。
-//
-// 真适配器住 `main` 包（那是组装点），测试里 import 不了 `main` ⇒ 照抄一份**最小**的。
-// 两者做的事必须一样：取会话 → 阻塞跑一次压缩。改了那边记得也看这里一眼。
-type testStepper struct {
-	store   *store.Store
-	compact *compact.Service
-}
-
-func (s testStepper) RunStep(ctx context.Context, step queue.Step) error {
-	session, err := s.store.GetSession(step.SessionID)
-	if err != nil {
-		return err
-	}
-	if session == nil {
-		return errors.New("会话不存在")
-	}
-	_, err = s.compact.Compact(ctx, *session, compact.Request{Blocks: step.Blocks})
-	return err
+	services := application.New(st, paths)
+	server := New(st, paths, services.Chat, services.Compact, services.Reroll, services.Tasks, services.Queue)
+	t.Cleanup(server.live.Close)
+	return server
 }
 
 // dummySandbox：一条会话 + dummy 渠道（**确定性、不联网** —— 验收与测试都靠它）。
@@ -89,34 +37,21 @@ type dummySandbox struct {
 }
 
 func newDummySandbox(t *testing.T) *dummySandbox {
-	return newDummySandboxWith(t, true)
-}
-
-// newDummySandboxWith：enable=false ⇒ 停在"未初始化"（root 无口令）——鉴权专测用。
-func newDummySandboxWith(t *testing.T, enable bool) *dummySandbox {
 	t.Helper()
-	dir := t.TempDir()
+	st, paths := newTestStore(t)
 	// dummy 渠道照着开箱默认（`config.DefaultConfig` 的 defaults 就是 dummy/dummy）
-	if err := config.SaveJSON(dir+"/providers.json", mustJSON(t, `{"providers":[{"id":"dummy","vendor":"dummy"}]}`)); err != nil {
+	if err := config.SaveJSON(paths.ConfigDir+"/providers.json", mustJSON(t, `{"providers":[{"id":"dummy","vendor":"dummy"}]}`)); err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.Open(dir + "/microchat.db")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
 	session, err := st.CreateSession("dummy", "dummy", "", "")
 	if err != nil {
 		t.Fatal(err)
-	}
-	if enable {
-		enableService(t, st)
 	}
 	box := &dummySandbox{
 		store: st, sessionID: session.ID,
 		path: "/api/v1/sessions/" + session.ID,
 	}
-	box.server = newTestServer(st, config.Paths{ConfigDir: dir, DataDir: dir})
+	box.server = newTestServer(t, st, paths)
 	return box
 }
 
@@ -138,35 +73,31 @@ func (b *dummySandbox) send(t *testing.T, content string) TurnAccepted {
 	return accepted
 }
 
-// waitPhase：等到这一轮进到某一档（或超时）—— 生成在后台跑，测试必须等它。
+// waitPhase 等到指定会话进入所需状态。
 func (b *dummySandbox) waitPhase(t *testing.T, sessionID string, phases ...string) turnPhase {
 	t.Helper()
+	path := "/api/v1/sessions/" + sessionID + "/status"
 	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		var status struct {
-			Phase string `json:"phase"`
-			Error string `json:"error"`
-		}
-		recorder := call(b.server, "GET", b.path+"/status", "")
+	for {
+		recorder := call(b.server, http.MethodGet, path, "")
 		if recorder.Code == http.StatusOK {
-			if err := json.Unmarshal(recorder.Body.Bytes(), &status); err != nil {
-				t.Fatal(err)
-			}
+			status := decodeBody[turnPhase](t, recorder)
 			for _, phase := range phases {
 				if status.Phase == phase {
-					return turnPhase{Phase: status.Phase, Error: status.Error}
+					return status
 				}
 			}
 		}
+		if !time.Now().Before(deadline) {
+			t.Fatalf("会话 %s 未进入状态 %v，最后响应 HTTP %d：%s", sessionID, phases, recorder.Code, recorder.Body.String())
+		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("等不到这些状态：%v", phases)
-	return turnPhase{}
 }
 
 type turnPhase struct {
-	Phase string
-	Error string
+	Phase string `json:"phase"`
+	Error string `json:"error"`
 }
 
 type TurnAccepted = chat.Accepted

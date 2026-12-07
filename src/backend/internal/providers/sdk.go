@@ -76,25 +76,11 @@ func (c *Client) Complete(ctx context.Context, p Provider, r Request, localReply
 	return c.generate(ctx, p, r, localReply, nil)
 }
 
-func recordRequest(req *http.Request) error {
-	snapshot, err := Snapshot(req, time.Now())
-	if err == nil {
-		RecordLastPayload(snapshot)
-	}
-	return err
-}
-
 func (c *Client) generate(ctx context.Context, p Provider, r Request, localReply string, emit func(Delta)) (Result, error) {
 	if err := p.CheckEnabled(); err != nil {
 		return Result{}, err
 	}
 	if localReply != "" {
-		if p.Vendor == VendorDummy {
-			if req, err := Build(p, r); err == nil {
-				_ = recordRequest(req)
-				req.Body.Close()
-			}
-		}
 		if r.Stream {
 			return streamLocal(ctx, localReply, emit)
 		}
@@ -106,11 +92,11 @@ func (c *Client) generate(ctx context.Context, p Provider, r Request, localReply
 	}
 	defer release()
 	if c.recordCall == nil {
-		return invokeSDK(ctx, c.http, p, r, emit, recordRequest, nil)
+		return invokeSDK(ctx, c.http, p, r, emit, nil, nil)
 	}
 	entry := model.CallLog{SessionID: r.SessionID, Operation: c.logOperation, Provider: p.ID, Model: r.Model, Protocol: string(p.EffectiveProtocol())}
 	started := time.Now()
-	result, callErr := invokeSDK(ctx, c.http, p, r, emit, recordRequest, &entry)
+	result, callErr := invokeSDK(ctx, c.http, p, r, emit, nil, &entry)
 	c.recordCall(FinishCallLog(ctx, entry, started, result.Exchange, callErr))
 	return result, callErr
 }
@@ -248,8 +234,10 @@ func sdkOptions(p Provider, r Request, client *http.Client, observe func(*http.R
 			req.URL = endpoint
 			req.Host = endpoint.Host
 		}
-		if err := observe(req); err != nil {
-			return nil, err
+		if observe != nil {
+			if err := observe(req); err != nil {
+				return nil, err
+			}
 		}
 		resp, err := next(req)
 		if err != nil {

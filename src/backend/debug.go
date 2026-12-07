@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"microchat/internal/abilities"
+	"microchat/internal/application"
 	"microchat/internal/chat"
 	"microchat/internal/compact"
 	"microchat/internal/config"
@@ -57,8 +58,8 @@ op：
   outgoing <session_id>                             逐条打印要发出去的东西（含出处）
   status <session_id>                               这一轮的 turn 状态
   delete-preview <session_id> <message_id>          删除预览（只算不动）
-  delete <session_id> <message_id> <last_deleted_message_id>
-                                                    执行删除（末尾核对不符 ⇒ 409）
+  delete <session_id> <message_id> [last_deleted_message_id]
+                                                    执行删除（若提供末尾 ID，核对不符 ⇒ 409）
   copy <session_id>                                 复制会话
   state <session_id>                                世界状态（effective / tables）
   compact <session_id> [--blocks N | --begin-idx N --end-idx M]
@@ -71,11 +72,6 @@ op：
   refresh-routes [provider_id]                      只刷路由表：拉 models.dev 快照 → model_route 落库
                                                     （只认聚合站；快照失败不拦这一家之外的；启动时**不跑**）
   tasks                                             任务面板
-  last-payload                                      最近一发**真发出去**的请求（含请求头；没发过 = null）
-                                                    ⚠ 它是**唯一**能回答"网关为什么 403"的东西 ——
-                                                    拒的往往是头不是体（见 AGENTS.md 的实测表）。
-                                                    2026-11-01：原来只有 GET /debug/last-payload 一个
-                                                    入口，而它没有前端、TUI 也砍了 ⇒ 搬到这里。
   usage [provider_id]                               OpenCode GO 的套餐余量（只读 GET；不给 id 就用第一个 opencode-go 渠道）
 
 输出：每行一条 JSON；错误体固定 {"error":{"code","message"}}（与 HTTP 契约同一个形状）。
@@ -103,15 +99,13 @@ func runDebug(paths config.Paths, cfg config.Config, args []string) int {
 	}
 	defer st.Close()
 
-	turns, tasks := turn.NewRegistry(), task.NewRegistry()
+	services := application.New(st, paths)
+	// 直操只等待本次操作，自动压缩由常驻服务执行。
+	services.Chat.Compactor = nil
 	env := &debugEnv{
-		store: st, cfg: cfg, paths: paths, turns: turns, tasks: tasks,
-		chat:    chat.New(st, paths, turns, tasks),
-		compact: compact.New(st, paths, turns, tasks),
-		titles:  title.New(st, paths, tasks),
+		store: st, cfg: cfg, paths: paths, turns: services.Turns, tasks: services.Tasks,
+		chat: services.Chat, compact: services.Compact, titles: services.Title,
 	}
-	// 起标题挂在一轮生成上（拿到回复之后自动一次）—— 与 main.go 同一条口径
-	env.chat.Titles = env.titles
 
 	switch op := args[0]; op {
 	case "sessions":
@@ -150,8 +144,6 @@ func runDebug(paths config.Paths, cfg config.Config, args []string) int {
 		return env.board()
 	case "usage":
 		return env.usageOf(args[1:])
-	case "last-payload":
-		return env.lastPayloadOp()
 	default:
 		fmt.Fprintf(os.Stderr, "直操模式：不认识这个 op：%s\n\n", op)
 		fmt.Fprint(os.Stderr, debugUsage)
@@ -219,6 +211,8 @@ func messageError(err error) error {
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		return errf("not_found", "这条会话里没有这条消息")
+	case errors.Is(err, store.ErrDeletionConflict):
+		return errf("conflict", "要删的这一段变了（会话末尾已经不是预览时的那条）：请重新取一次删除预览")
 	case errors.As(err, &invalid):
 		return errf("invalid", "%s", invalid.Error())
 	}
@@ -272,16 +266,16 @@ func (e *debugEnv) newSession(args []string) int {
 	if value, ok := values["model"]; ok {
 		modelID = value
 	}
-	session, err := e.store.CreateSession(provider, modelID, "", values["title"]) // 直操 = 系统身份
+	agents, err := config.LoadAgents(e.paths)
 	if err != nil {
 		return report(err)
 	}
-	agentID := e.defaultAgentID()
-	if agentID != "" && agentID != session.AgentID {
-		if err := e.store.SetSessionAgent(session.ID, agentID); err != nil {
-			return report(err)
-		}
-		session.AgentID = agentID
+	agentID := config.EffectiveDefaultAgent(agents, e.cfg)
+	session, err := e.store.CreateSessionWithGreeting(model.Session{
+		Provider: provider, Model: modelID, AgentID: agentID, Title: values["title"],
+	}, agents.FirstMessageOf(agentID))
+	if err != nil {
+		return report(err)
 	}
 	emit(session)
 	return 0
@@ -294,7 +288,7 @@ func (e *debugEnv) newSession(args []string) int {
 // extra.reasoning ⇒ reasoning（assistant 才收）；send_date ⇒ created_at（毫秒）。
 // 没有 send_date / 坏时间 ⇒ 用"现在"（顺序不靠它：id 是 UUIDv7，按落库顺序铸 ⇒ 文件顺序 = 会话顺序）。
 //
-// 落库走 `store.InsertMessage`（与 copy 同一条路：插消息 + 推 updated_at，同一事务）。
+// 会话与导入的消息在同一个事务提交；顺序为文件中的消息顺序。
 // 标题：`--title` 给了就用它；没给 ⇒ 用第一条用户消息起（`model.TitleFrom`，与自动起名同口径）。
 func (e *debugEnv) importSt(args []string) int {
 	if len(args) == 0 || strings.TrimSpace(args[0]) == "" {
@@ -312,34 +306,22 @@ func (e *debugEnv) importSt(args []string) int {
 	if len(parsed) == 0 {
 		return report(errf("invalid", "文件里没有可导入的消息（跳过 %d 行）", skipped))
 	}
-	provider := e.cfg.Defaults.Provider
-	modelID := e.cfg.Defaults.Model
-	session, err := e.store.CreateSession(provider, modelID, "", values["title"]) // 直操 = 系统身份
+	sessionTitle, specified := values["title"]
+	if !specified {
+		sessionTitle = store.TitleFromImport(parsed, e.cfg.Chat.TitleChars)
+	}
+	agents, err := config.LoadAgents(e.paths)
 	if err != nil {
 		return report(err)
 	}
-	if agentID := e.defaultAgentID(); agentID != "" && agentID != session.AgentID {
-		if err := e.store.SetSessionAgent(session.ID, agentID); err != nil {
-			return report(err)
-		}
-		session.AgentID = agentID
-	}
-	if err := e.store.ImportMessages(session.ID, parsed); err != nil {
-		return report(err)
-	}
-	if _, ok := values["title"]; !ok {
-		for _, item := range parsed {
-			if item.IsUser && strings.TrimSpace(item.Content) != "" {
-				_, _ = e.store.SetTitleIfEmpty(session.ID, model.TitleFrom(item.Content, e.cfg.Chat.TitleChars))
-				break
-			}
-		}
-	}
-	sessionFresh, err := e.store.GetSession(session.ID)
+	session, err := e.store.CreateSessionWithArchive(model.Session{
+		Provider: e.cfg.Defaults.Provider, Model: e.cfg.Defaults.Model,
+		AgentID: config.EffectiveDefaultAgent(agents, e.cfg), Title: sessionTitle,
+	}, parsed, nil)
 	if err != nil {
 		return report(err)
 	}
-	emit(importResult{Session: *sessionFresh, Messages: len(parsed), Skipped: skipped})
+	emit(importResult{Session: session, Messages: len(parsed), Skipped: skipped})
 	return 0
 }
 
@@ -347,15 +329,6 @@ type importResult struct {
 	Session  model.Session `json:"session"`
 	Messages int           `json:"messages"`
 	Skipped  int           `json:"skipped"`
-}
-
-// defaultAgentID：`agents.json` 的 `default_agent`（空串 / 缺失都算没配 ⇒ 内置默认）。
-func (e *debugEnv) defaultAgentID() string {
-	_, agents, _, _ := config.Load(e.paths)
-	if id := strings.TrimSpace(agents.DefaultAgent); id != "" {
-		return id
-	}
-	return model.DefaultAgentID()
 }
 
 // session：取会话；不存在 ⇒ 打一行 `not_found`（与 HTTP 的 404 一个口径）。
@@ -667,24 +640,14 @@ func (e *debugEnv) deletionPreview(args []string) int {
 	return 0
 }
 
-// deleteMessage：执行删除 —— **先预览再删**（末条核对 id 就是那次预览给的）。
-//
-// 核对不符 ⇒ **409**（与 HTTP 那条路同一个错误码）：预览之后、执行之前有人往尾巴上追加 ⇒
-// 照旧计划删会**多删**且静默。回的就是刚执行的那份计划（与预览同一个形状）。
+// deleteMessage 在同一事务计算并执行删除，可用预览末条核对计划是否过期。
 func (e *debugEnv) deleteMessage(args []string) int {
-	if len(args) < 3 {
-		return report(errf("invalid", "用法：-debug delete <session_id> <message_id> <last_deleted_message_id>"))
+	if len(args) < 2 {
+		return report(errf("invalid", "用法：-debug delete <session_id> <message_id> [last_deleted_message_id]"))
 	}
-	sessionID, messageID, lastDeleted := args[0], args[1], args[2]
-	plan, err := e.store.DeletionPlan(sessionID, messageID)
+	plan, err := e.store.DeleteSuffix(args[0], args[1], argAt(args, 2))
 	if err != nil {
 		return report(messageError(err))
-	}
-	if lastDeleted != plan.LastDeletedMessageID {
-		return report(errf("conflict", "要删的这一段变了（会话末尾已经不是预览时的那条）：请重新取一次删除预览"))
-	}
-	if err := e.store.ApplyDeletion(plan); err != nil {
-		return report(err)
 	}
 	emit(plan)
 	return 0
@@ -696,20 +659,6 @@ func (e *debugEnv) board() int {
 	return 0
 }
 
-// lastPayloadOp：最近一发**真发出去**的请求（含请求头，Authorization 已打码）。
-//
-// 这一发**不可重算** ✗ —— 它是历史事实（改一条旧消息也回不去），而且**含请求头**。
-// 上游 / 网关为什么 403，答案通常就在这里（拒的往往是头不是体）。
-// 没发过 ⇒ 打 `null`（照实说，不编）。
-func (e *debugEnv) lastPayloadOp() int {
-	payload, ok := providers.LastSent()
-	if !ok {
-		emit(nil)
-		return 0
-	}
-	emit(payload)
-	return 0
-}
 
 // usageOf：某个渠道的**套餐余量** —— 只读 GET（不碰会话、不调模型、不发消息）。
 //

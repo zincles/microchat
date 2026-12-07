@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -15,6 +16,9 @@ import (
 
 // ErrNotFound：找不到（HTTP 层的 404）。
 var ErrNotFound = errors.New("not_found")
+
+// ErrSessionConflict 表示调用方指定的会话 UUID 已被使用。
+var ErrSessionConflict = errors.New("session_conflict")
 
 // InvalidError：请求不合规矩（HTTP 层的 400）。
 type InvalidError string
@@ -60,12 +64,11 @@ func scanSession(row scanner) (model.Session, error) {
 func (s *Store) GetSession(id string) (*model.Session, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.session(id)
+	return sessionFrom(s.db, id)
 }
 
-// session：**调用方持锁**（内部版，事务与复合操作要用）。
-func (s *Store) session(id string) (*model.Session, error) {
-	row := s.db.QueryRow("SELECT "+sessionColumns+" FROM sessions WHERE id = ?1", id)
+func sessionFrom(q rowQuerier, id string) (*model.Session, error) {
+	row := q.QueryRow("SELECT "+sessionColumns+" FROM sessions WHERE id = ?1", id)
 	session, err := scanSession(row)
 	if err == sql.ErrNoRows {
 		return nil, nil // 找不到不是错误（Rust 版回 None）
@@ -99,47 +102,191 @@ func (s *Store) ListSessions() ([]model.Session, error) {
 	return sessions, rows.Err()
 }
 
-// CreateSession：新会话（id 现铸）。`title` 由调用方给（`POST /sessions` 的 `title`；不给 ⇒ 空串 ⇒
-// 首条用户消息落库时才自动起名），`agent` 先落内置默认 —— 调用方（server）再按
-// `agents.json` 的 default_agent 覆盖。
-// 注意参数名不叫 model —— 那会遮蔽 model **包**（Go 会把它当成 string 用）。
+// CreateSession 建一条没有历史的新会话，由服务端生成 UUID。
 func (s *Store) CreateSession(provider, modelID, systemPrompt, title string) (model.Session, error) {
-	return s.CreateSessionWithID("", provider, modelID, systemPrompt, title)
+	return s.CreateSessionWithArchive(model.Session{
+		Provider: provider, Model: modelID, SystemPrompt: systemPrompt, Title: title,
+	}, nil, nil)
 }
 
-// CreateSessionWithID：`id` 空 ⇒ 现铸 UUIDv7；给了就落给的 —— 这是**草稿铸的 id**
-// （预演的那一发已经拿它当 `sessions.id` 进过请求头，两边必须逐字节同一个）。
-// ⚠ 这是全项目唯一一处"落客户端给的 id"（HACK，动机见 `server.CreateSessionReq` 的注释）——
-// 消息 / 摘要的 id 仍然一律服务端铸。
-// **合法性与撞车由调用方（server）收口**：这里只负责插入，PK 冲突就照实报错。
-func (s *Store) CreateSessionWithID(id, provider, modelID, systemPrompt, title string) (model.Session, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if id == "" {
-		minted, err := uuid.NewV7()
+// CreateSessionWithGreeting 建会话，并在有开场白时把它保存为首条消息。
+func (s *Store) CreateSessionWithGreeting(session model.Session, greeting string) (model.Session, error) {
+	var messages []ImportMessage
+	if greeting != "" {
+		messages = []ImportMessage{{Content: greeting}}
+	}
+	return s.CreateSessionWithArchive(session, messages, nil)
+}
+
+// CreateSessionWithArchive 在同一事务写入会话、开场白或导入消息及摘要。
+// 调用方可提供草稿 UUID，空 UUID 则由服务端生成。
+func (s *Store) CreateSessionWithArchive(session model.Session, messages []ImportMessage, summaries []ImportSummary) (model.Session, error) {
+	if session.ID == "" {
+		id, err := newID()
 		if err != nil {
 			return model.Session{}, err
 		}
-		id = minted.String()
+		session.ID = id
 	}
-	now := nowMS()
-	session := model.Session{
-		ID: id, Title: title, SystemPrompt: systemPrompt,
-		Provider: provider, Model: modelID,
-		AgentID:             "default", // 内置默认，server 再按 agents.json 覆盖
-		NativeToolsDisabled: []string{},
-		RequestOverrides:    map[string]json.RawMessage{},
-		CreatedAt:           now, UpdatedAt: now,
-	}
-	_, err := s.db.Exec(
-		`INSERT INTO sessions (id, title, system_prompt, provider, model, agent_id, created_at, updated_at)
-		 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)`,
-		session.ID, session.Title, session.SystemPrompt,
-		session.Provider, session.Model, session.AgentID, now, now)
+	ids, err := mintOrderedIDs(len(messages))
 	if err != nil {
 		return model.Session{}, err
 	}
+	if session.AgentID == "" {
+		session.AgentID = model.DefaultAgentID()
+	}
+	if session.NativeToolsDisabled == nil {
+		session.NativeToolsDisabled = []string{}
+	}
+	if session.RequestOverrides == nil {
+		session.RequestOverrides = map[string]json.RawMessage{}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return model.Session{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	now := nowMS()
+	session.CreatedAt, session.UpdatedAt = now, now
+	if err := insertSession(tx, session); err != nil {
+		return model.Session{}, err
+	}
+	if err := insertImportedMessages(tx, session.ID, ids, messages, now); err != nil {
+		return model.Session{}, err
+	}
+	if err := restoreSummaries(tx, session.ID, ids, summaries); err != nil {
+		return model.Session{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return model.Session{}, err
+	}
 	return session, nil
+}
+
+func insertSession(tx *sql.Tx, session model.Session) error {
+	overrides, err := json.Marshal(session.RequestOverrides)
+	if err != nil {
+		return err
+	}
+	result, err := tx.Exec(`INSERT INTO sessions (`+sessionColumns+`)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
+		session.ID, session.Title, session.SystemPrompt, session.Provider, session.Model,
+		session.AgentID, session.ThinkingLevel, mustJSON(session.NativeToolsDisabled), string(overrides),
+		session.CreatedAt, session.UpdatedAt, session.Favorite)
+	if err != nil {
+		return err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return ErrSessionConflict
+	}
+	return nil
+}
+
+// beginSessionWrite 在任何快照读取前拿 SQLite 写锁。零行更新不触发逐行触发器，
+// 但会进入写事务，让其它连接（含直操进程）的写入与这次读改写串行。
+// 调用方持有 s.mu，并负责提交或回滚返回的事务。
+func (s *Store) beginSessionWrite() (*sql.Tx, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec("UPDATE sessions SET id = id WHERE 0"); err != nil {
+		_ = tx.Rollback()
+		return nil, err
+	}
+	return tx, nil
+}
+
+// SessionPatch 只携带请求中出现的设置。空值仍可清除原有覆盖。
+type SessionPatch struct {
+	Title, Provider, Model, AgentID, SystemPrompt *string
+	ThinkingLevel                                *string
+	NativeToolsDisabled                          *[]string
+	RequestOverrides                             *map[string]json.RawMessage
+	Favorite                                     *bool
+}
+
+// PatchSession 在同一写事务里读取最新设置、用目标模型校验思考档位和提交修改。
+// normalizeThinking 只做校验及规范化，不能再次调用 Store。
+func (s *Store) PatchSession(id string, patch SessionPatch, normalizeThinking func(modelID, level string) (string, error)) (model.Session, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.beginSessionWrite()
+	if err != nil {
+		return model.Session{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	current, err := sessionFrom(tx, id)
+	if err != nil {
+		return model.Session{}, err
+	}
+	if current == nil {
+		return model.Session{}, ErrNotFound
+	}
+	if patch == (SessionPatch{}) {
+		return *current, nil
+	}
+	if patch.ThinkingLevel != nil {
+		modelID := current.Model
+		if patch.Model != nil {
+			modelID = *patch.Model
+		}
+		level, err := normalizeThinking(modelID, *patch.ThinkingLevel)
+		if err != nil {
+			return model.Session{}, err
+		}
+		patch.ThinkingLevel = &level
+	}
+	var disabled, overrides any
+	if patch.NativeToolsDisabled != nil {
+		disabled = mustJSON(*patch.NativeToolsDisabled)
+	}
+	if patch.RequestOverrides != nil {
+		encoded, err := json.Marshal(*patch.RequestOverrides)
+		if err != nil {
+			return model.Session{}, err
+		}
+		overrides = string(encoded)
+	}
+	fields := []struct {
+		column string
+		set    bool
+		value  any
+	}{
+		{"title", patch.Title != nil, patch.Title},
+		{"provider", patch.Provider != nil, patch.Provider},
+		{"model", patch.Model != nil, patch.Model},
+		{"agent_id", patch.AgentID != nil, patch.AgentID},
+		{"system_prompt", patch.SystemPrompt != nil, patch.SystemPrompt},
+		{"thinking_level", patch.ThinkingLevel != nil, patch.ThinkingLevel},
+		{"native_tools_disabled", disabled != nil, disabled},
+		{"request_overrides", overrides != nil, overrides},
+		{"favorite", patch.Favorite != nil, patch.Favorite},
+	}
+	columns := make([]string, 0, len(fields))
+	args := make([]any, 0, len(fields)+1)
+	for _, field := range fields {
+		if field.set {
+			columns = append(columns, field.column+" = ?")
+			args = append(args, field.value)
+		}
+	}
+	args = append(args, id)
+	updated, err := scanSession(tx.QueryRow("UPDATE sessions SET "+strings.Join(columns, ", ")+
+		" WHERE id = ? RETURNING "+sessionColumns, args...))
+	if err != nil {
+		return model.Session{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return model.Session{}, err
+	}
+	return updated, nil
 }
 
 // 下面几个 UPDATE 都**不碰 updated_at** —— 与 Rust 版的 SQL 逐字一致
@@ -193,24 +340,9 @@ func (s *Store) SetSessionFavorite(id string, favorite bool) error {
  return s.execTouch("UPDATE sessions SET favorite = ?1 WHERE id = ?2", favorite, id)
 }
 
-// SetSessionRequestOverrides：写请求体顶层覆盖（原样 JSON 对象；空 map = 清空）。
-func (s *Store) SetSessionRequestOverrides(id string, overrides map[string]json.RawMessage) error {
-	if overrides == nil {
-		overrides = map[string]json.RawMessage{}
-	}
-	return s.execTouch("UPDATE sessions SET request_overrides = ?1 WHERE id = ?2", mustJSON(overrides), id)
-}
-
 func mustJSON(value any) string {
 	raw, _ := json.Marshal(value)
 	return string(raw)
-}
-
-// SetSessionSystemPrompt：写会话级提示词覆盖（空串 = **清掉覆盖** ⇒ 解析回落到 agent 的）。
-//
-// 与其它几个 UPDATE 一样**不碰 updated_at**（改提示词不该让会话跳到列表最上面）。
-func (s *Store) SetSessionSystemPrompt(id, systemPrompt string) error {
-	return s.execTouch("UPDATE sessions SET system_prompt = ?1 WHERE id = ?2", systemPrompt, id)
 }
 
 // RenameAgentReferences 迁移会话中的软引用。persist 在同一写事务内发布配置，
@@ -277,18 +409,23 @@ func (s *Store) CopySession(sessionID string) (model.Session, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	source, err := s.session(sessionID)
+	tx, err := s.beginSessionWrite()
+	if err != nil {
+		return model.Session{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	source, err := sessionFrom(tx, sessionID)
 	if err != nil {
 		return model.Session{}, err
 	}
 	if source == nil {
 		return model.Session{}, ErrNotFound
 	}
-	messages, err := s.allMessages(sessionID)
+	messages, err := s.allMessagesFrom(tx, sessionID)
 	if err != nil {
 		return model.Session{}, err
 	}
-	summaries, err := s.listSummaries(sessionID)
+	summaries, err := s.listSummariesFrom(tx, sessionID)
 	if err != nil {
 		return model.Session{}, err
 	}
@@ -318,20 +455,11 @@ func (s *Store) CopySession(sessionID string) (model.Session, error) {
 		ID: newSessionID, Title: source.Title, SystemPrompt: source.SystemPrompt,
 		Provider: source.Provider, Model: source.Model, AgentID: source.AgentID,
 		ThinkingLevel:       source.ThinkingLevel,
-		NativeToolsDisabled: append([]string{}, source.NativeToolsDisabled...),
+		NativeToolsDisabled: source.NativeToolsDisabled,
 		RequestOverrides:    source.RequestOverrides,
 		CreatedAt:           now, UpdatedAt: now,
 	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return model.Session{}, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.Exec(
-		`INSERT INTO sessions (id, title, system_prompt, provider, model, agent_id, thinking_level, native_tools_disabled, request_overrides, created_at, updated_at)
-		 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)`,
-		copied.ID, copied.Title, copied.SystemPrompt, copied.Provider, copied.Model,
-		copied.AgentID, copied.ThinkingLevel, mustJSON(copied.NativeToolsDisabled), mustJSON(copied.RequestOverrides), copied.CreatedAt, copied.UpdatedAt); err != nil {
+	if err := insertSession(tx, copied); err != nil {
 		return model.Session{}, err
 	}
 	// 摘要先插（消息的 `summary_id` 外键指着它）；父指针由 `insertSummary` 先留 NULL、插完回填。
@@ -477,8 +605,8 @@ func dirtyArg(dirty bool) int64 {
 //
 // 一行一条（第一行是 chat_metadata，没有 `mes` ⇒ 天然跳过）。映射只认四样，
 // 其余全丢：`is_user` ⇒ role；`mes` ⇒ content；`extra.reasoning` ⇒ reasoning
-// （assistant 才收）；`send_date`（RFC3339）⇒ created_at（毫秒；坏时间/没给 ⇒ 0，
-// 由 `InsertMessage` 填"现在"）。顺序不靠时间：id 批铸排序 ⇒ 文件顺序 = 会话顺序。
+// （assistant 才收）；`send_date`（RFC3339）⇒ created_at（毫秒；坏时间/没给 ⇒ 使用导入时间）。
+// 顺序不靠时间：id 批铸排序 ⇒ 文件顺序 = 会话顺序。
 // 跳过：空行不计数 / 解不出 JSON / 无 mes 或空白 / `is_system`（role 只有 user/assistant）。
 
 // STMessage：一行 ST 消息的原文形状（只读这几格）。
@@ -549,26 +677,35 @@ func stMillis(sendDate string) int64 {
 	return 0
 }
 
-// ImportMessages：按序落库（调用方已建好会话）。id 批铸排序 ⇒ 文件顺序 = 会话顺序
-// （UUIDv7 只在毫秒上有序 ⇒ 一口气连铸会乱序，排序这一刀别省）。
-func (s *Store) ImportMessages(sessionID string, parsed []ImportMessage) error {
-	ids, err := MintOrderedIDs(len(parsed))
-	if err != nil {
-		return err
+// TitleFromImport 用第一条非空用户消息为导入的对话起标题。
+func TitleFromImport(messages []ImportMessage, maxChars int) string {
+	for _, message := range messages {
+		if message.IsUser && strings.TrimSpace(message.Content) != "" {
+			return model.TitleFrom(message.Content, maxChars)
+		}
 	}
-	rows := make([]model.Message, 0, len(parsed))
+	return ""
+}
+
+func insertImportedMessages(tx *sql.Tx, sessionID string, ids []string, parsed []ImportMessage, now int64) error {
 	for index, item := range parsed {
 		role := model.RoleAssistant
 		if item.IsUser {
 			role = model.RoleUser
 		}
-		rows = append(rows, model.Message{Exchanges: item.Exchanges,
+		createdAt := item.CreatedAt
+		if createdAt == 0 {
+			createdAt = now
+		}
+		message := model.Message{
 			ID: ids[index], SessionID: sessionID, Role: role,
 			Kind: model.MessageKind(item.Kind), Status: model.MessageStatus(item.Status),
 			RunID: item.RunID, Content: item.Content, Reasoning: item.Reasoning,
-			CreatedAt: item.CreatedAt, Tools: item.Tools,
-		})
+			CreatedAt: createdAt, UpdatedAt: createdAt, Tools: slices.Clone(item.Tools), Exchanges: item.Exchanges,
+		}
+		if err := insertArchivedMessage(tx, &message); err != nil {
+			return err
+		}
 	}
-	_, err = s.InsertMessagesWithTools(rows)
-	return err
+	return nil
 }

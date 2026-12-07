@@ -2,7 +2,10 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -14,9 +17,7 @@ import (
 
 // ── (c) `POST /sessions/{session_id}/outgoing`：把待发那句追加进去之后，真会发出去的那一发 ──
 //
-// 三件事别混：**(a)** `GET /debug/last-payload` = 上一次真发出去的那一发（快照、不可重算）；
-// **(b)** `GET /outgoing` = 当前已定历史的载荷（**不含待发那句**，给人看的形状）；
-// **(c)** `POST /outgoing` = 真请求（method/url/headers/体 —— 与 (a) 同一支笔 `Snapshot`）。
+// POST /outgoing 返回 SDK 构造的请求预演，包含 method/url/headers/体。
 //
 // (c) 说的是"发出去什么"，不是"库里有什么" ⇒ 它**不走** `state.Outgoing` 那套给人看的形状：
 // 调试工具必须说真话 —— 体里只有上游要的 `role/content`（外加思考回传字段），
@@ -86,28 +87,107 @@ func wireBody(t *testing.T, payload providers.LastPayload) []map[string]any {
 	return body.Messages
 }
 
-// 核心：待发那句里的 `<state>` 块**真的重算状态表** ——
-// (c) 的第一条 system 里有新值，(b) 里没有（拿掉"重算"这一步就该红）。
-func TestOutgoingWireRecomputesState(t *testing.T) {
-	box := newDummySandbox(t)
-	box.seedTurn(t, "先聊两句")
-
-	messages := wireBody(t, box.wireOf(t, "<state>\nHP = 7\n</state>"))
-	if len(messages) == 0 || messages[0]["role"] != "system" {
-		t.Fatalf("第一条该是 system：%v", messages)
+func TestOutgoingWireMatchesSentRequest(t *testing.T) {
+	type capturedRequest struct {
+		method, path, session, auth string
+		body                        map[string]any
 	}
-	if got, _ := messages[0]["content"].(string); !containsText(got, "HP = 7") {
-		t.Fatalf("(c) 的 system 该出现 HP = 7（状态表只在这一轮被重算）：%q", got)
+	requests := make(chan capturedRequest, 8)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("上游收到无效 JSON：%v", err)
+			http.Error(w, "fixture requires JSON", http.StatusBadRequest)
+			return
+		}
+		requests <- capturedRequest{r.Method, r.URL.Path, r.Header.Get("x-opencode-session"), r.Header.Get("Authorization"), body}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: "+`{"choices":[{"delta":{"content":"助手回复。"},"finish_reason":"stop"}]}`+"\n\ndata: [DONE]\n\n")
+	}))
+	t.Cleanup(upstream.Close)
+	dir := t.TempDir()
+	paths := config.Paths{ConfigDir: dir, DataDir: dir}
+	if err := config.SaveJSON(paths.Config("providers.json"), config.ProvidersConfig{Providers: []config.Provider{{
+		ID: "fixture", Vendor: "opencode-go", BaseURL: upstream.URL, APIKey: "fixture-key",
+	}}}); err != nil {
+		t.Fatal(err)
 	}
-	// 整句就是 `<state>` 块 ⇒ 剔除后为空 ⇒ 体里不许多出一条带标签的 user 消息
-	for _, m := range messages {
-		if c, _ := m["content"].(string); containsText(c, "<state>") {
-			t.Fatalf("标签不许出现在体里：%v", m)
+	const greeting = "开场。\n<state>\nHP = 12\n</state>"
+	if err := config.SaveJSON(paths.Config("agents.json"), map[string]any{
+		"agents": []map[string]string{{"id": "fixture", "first_message": greeting}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(dir + "/microchat.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	const id = "0198ba3c-1234-7abc-8def-0123456789ab"
+	server := newTestServer(t, st, paths)
+	server.chat.Titles = nil
+	box := &dummySandbox{server: server, store: st, sessionID: id, path: "/api/v1/sessions/" + id}
+	const selection = `"id":"` + id + `","provider":"fixture","model":"fixture-model","agent_id":"fixture"`
+	const content = "继续前进。\n<state>\nHP = 700\n</state>"
+	pending := `{"content":` + mustQuote(t, content) + `}`
+	previewThenSend := func(t *testing.T, path, body string, wantMessages int, send func()) {
+		t.Helper()
+		previewResponse := call(server, http.MethodPost, path, body)
+		if previewResponse.Code != http.StatusOK {
+			t.Fatalf("预演 HTTP %d：%s", previewResponse.Code, previewResponse.Body.String())
+		}
+		var preview providers.LastPayload
+		if err := json.Unmarshal(previewResponse.Body.Bytes(), &preview); err != nil {
+			t.Fatal(err)
+		}
+		messages, err := st.ListMessages(id)
+		if err != nil || len(requests) != 0 || len(messages) != wantMessages {
+			t.Fatal("预演触发上游或写入消息")
+		}
+		if session, err := st.GetSession(id); err != nil || (session != nil) != (wantMessages > 0) {
+			t.Fatalf("预演改变了会话：%+v，%v", session, err)
+		}
+		if got := string(preview.Body); !strings.Contains(got, "HP = 12") || strings.Contains(got, "700") {
+			t.Fatalf("预演应只采用已存档开场白的状态：%s", got)
+		}
+		send()
+		if status := box.waitPhase(t, id, "idle", "error"); status.Phase != "idle" {
+			t.Fatalf("发送失败：%+v", status)
+		}
+		if len(requests) != 1 {
+			t.Fatalf("上游收到 %d 次请求", len(requests))
+		}
+		sent := <-requests
+		var previewBody map[string]any
+		if err := json.Unmarshal(preview.Body, &previewBody); err != nil {
+			t.Fatal(err)
+		}
+		if preview.Method != sent.method || preview.URL != upstream.URL+sent.path || sent.session != id || sent.auth != "Bearer fixture-key" ||
+			preview.Headers[http.CanonicalHeaderKey("x-opencode-session")] != sent.session || !reflect.DeepEqual(previewBody, sent.body) {
+			t.Fatalf("预演与上游收到的请求不同\n预演：%+v\n实发：%+v", previewBody, sent)
 		}
 	}
+	t.Run("草稿与开场白", func(t *testing.T) {
+		previewThenSend(t, "/api/v1/outgoing", `{"content":`+mustQuote(t, content)+`,`+selection+`}`, 0, func() {
+			created := call(server, http.MethodPost, "/api/v1/sessions", `{`+selection+`}`)
+			if created.Code != http.StatusCreated {
+				t.Fatalf("建会话 HTTP %d：%s", created.Code, created.Body.String())
+			}
+			box.send(t, content)
+		})
+	})
+	t.Run("已有会话", func(t *testing.T) {
+		previewThenSend(t, box.path+"/outgoing", pending, 3, func() { box.send(t, content) })
+	})
+	t.Run("空输入续写", func(t *testing.T) {
+		previewThenSend(t, box.path+"/outgoing", `{"content":"  "}`, 5, func() {
+			resend := call(server, http.MethodPost, box.path+"/resend", "")
+			if resend.Code != http.StatusAccepted {
+				t.Fatalf("续写 HTTP %d：%s", resend.Code, resend.Body.String())
+			}
+		})
+	})
 }
-
-func containsText(haystack, needle string) bool { return strings.Contains(haystack, needle) }
 
 // content 空白 / 缺失 ⇒ 现有历史的那一发（与空发 resend 同段装配）；会话不存在 ⇒ 404。
 // 空会话（0 条消息）⇒ 400（与 resend 同错：没历史可重发）。
@@ -287,8 +367,7 @@ func TestDraftOutgoingIDReachesHeaderAndSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	enableService(t, st)
-	server := newTestServer(st, config.Paths{ConfigDir: dir, DataDir: dir})
+	server := newTestServer(t, st, config.Paths{ConfigDir: dir, DataDir: dir})
 
 	id := "0198ba3c-1234-7abc-8def-0123456789ab"
 	recorder := call(server, "POST", "/api/v1/outgoing", `{"id":"`+id+`","provider":"oc","model":"m","content":"你好"}`)

@@ -212,12 +212,14 @@ func busy() error {
 
 // Generated：一次"只生成、不落库"的压缩产出（摘要重摇用）。
 type Generated struct {
-	Text          string
-	Tokens        int
-	Provider      string
-	Model         string
-	PromptVersion int64
-	Usage         json.RawMessage
+	Text            string
+	Tokens          int
+	Provider        string
+	Model           string
+	PromptVersion   int64
+	Usage           json.RawMessage
+	MaterialVersion store.SummaryMaterialVersion
+	Dirty           bool
 }
 
 // RegenerateSummary：按一条既有【顶层】摘要的**原始材料**重跑一次压缩（**不落库**）—— 摘要重摇用。
@@ -232,22 +234,11 @@ type Generated struct {
 // **绝不写任何库**：`summaries` / `messages` 一个字节都不动；挂不挂号、动不动 turn 状态、
 // 要不要接受这一版，全由调用方决定（这里只管"重跑一次、把产出交回去"）。
 func (s *Service) RegenerateSummary(ctx context.Context, session model.Session, summaryID string) (Generated, error) {
-	_, agents, providersConfig, err := config.Load(s.Paths)
-	if err != nil {
-		return Generated{}, &Error{Code: "internal", Message: "读配置失败：" + err.Error()}
-	}
-	agent, _ := agents.Resolve(session.AgentID)
-	setting := abilities.Resolve(agent, abilities.Compact)
-	if !setting.Enabled {
-		// 与 `prepare` 同一条口径：关掉 compact 就该做不了压缩（重摇也是压缩那一趟）
-		return Generated{}, invalid("会话 %s 的 agent（%s）关掉了 compact 能力（abilities.compact.enabled = false）："+
-			"压缩不做就是不做，不会降级执行", shortID(session.ID), agentLabel(agent))
-	}
-	messages, err := s.Store.ListMessages(session.ID)
+	loaded, err := s.loadCompactConfig(session)
 	if err != nil {
 		return Generated{}, err
 	}
-	summaries, err := s.Store.ListSummaries(session.ID)
+	messages, summaries, err := s.Store.SummaryHistory(session.ID)
 	if err != nil {
 		return Generated{}, err
 	}
@@ -264,29 +255,29 @@ func (s *Service) RegenerateSummary(ctx context.Context, session model.Session, 
 	if err != nil {
 		return Generated{}, err
 	}
-	effective, err := resolveEffective(session, setting, providersConfig, agents)
+	settings, err := s.prepareGeneration(session, loaded)
 	if err != nil {
 		return Generated{}, err
 	}
-	p := &prepared{
-		session: session, channel: effective.channel, model: effective.model,
-		template: effective.template, local: effective.local,
-		span: resolved,
-		// 状态段：消息级 = 区间两端；合并级 = 第一个孩子的区间头与最后一个孩子的区间末。
-		stateSection: stateSectionAt(session, messages, resolved.End+1),
-		stateBefore:  stateSectionAt(session, messages, resolved.Begin),
+	p := prepareSpan(session, settings, messages, resolved, resolved.Blocks)
+	version := store.CaptureSummaryMaterial(target, messages, resolved.Sources)
+	dirty := false
+	for _, child := range resolved.Sources {
+		dirty = dirty || child.Dirty
 	}
 	generated, err := s.generateText(ctx, p)
 	if err != nil {
 		return Generated{}, err
 	}
 	return Generated{
-		Text:          generated.text,
-		Tokens:        s.estimateTokens(p, generated.text),
-		Provider:      p.channel.ID,
-		Model:         p.model,
-		PromptVersion: abilities.PromptVersion(p.template),
-		Usage:         generated.usage,
+		Text:            generated.text,
+		Tokens:          state.EstimateTokens(generated.text, p.tokenizerRatio),
+		Provider:        p.channel.ID,
+		Model:           p.model,
+		PromptVersion:   p.promptVersion,
+		Usage:           generated.usage,
+		MaterialVersion: version,
+		Dirty:           dirty,
 	}, nil
 }
 
@@ -335,7 +326,12 @@ func regenerateSpan(target model.Summary, messages []model.Message, summaries []
 	if len(children) < 2 {
 		return span{}, invalid("摘要 %s 是合并级的，但孩子不足两条（老数据）：重新取一次", shortID(target.ID))
 	}
-	sort.Slice(children, func(i, j int) bool { return children[i].begin < children[j].begin })
+	sort.Slice(children, func(i, j int) bool {
+		if children[i].begin == children[j].begin {
+			return children[i].summary.ID < children[j].summary.ID
+		}
+		return children[i].begin < children[j].begin
+	})
 	firstBegin, lastEnd := children[0].begin, children[len(children)-1].end
 	sources := make([]model.Summary, len(children))
 	blocks := 0
@@ -360,18 +356,13 @@ func summaryByID(summaries []model.Summary, id string) (model.Summary, bool) {
 
 // ── 取料：能力 + 区间（都在"调用之前"做完）────────────────────────────────────
 
-// prepared：受理时就把料取好、把闸过掉的那一份。
-//
-// **取料在锁里、调用在锁外、落库再进锁** ⇒ 这一段（消息快照 + 生效模板 + 后端）拿着走，
-// 调上游期间不再碰库；真落库时由 `store.RecordSummary` 在事务里再核一遍区间。
+// prepared holds the immutable material and model settings for one request.
+// Store validates the relevant history again in the write transaction.
 type prepared struct {
-	session  model.Session
-	channel  config.Provider // 生效渠道（能力的 provider 覆盖优先，否则会话的）
-	model    string          // 生效模型
-	template string          // 生效模板（进 prompt_version）
-	// local：本地假上游要吐的那句（非空 ⇒ 不联网，dummy 渠道走它）。
-	local string
-	span  span
+	session model.Session
+	*generationSettings
+	span     span
+	material string
 	// stateSection：材料里附的那份"算到区间末的状态"（渲染好的文本；空 = 一个变量都没有 ⇒ 不附）。
 	// 取料时就算好（那时手里有消息快照与生效提示词），调用期间不再碰库。
 	stateSection string
@@ -393,106 +384,125 @@ type span struct {
 	Sources  []model.Summary
 }
 
-// effective：生效渠道 / 模型 / 模板 / 本地话术 —— 能力上填了就用它，没填就骑会话的
-// （辅助调用本来就要同一个会话）。
-type effective struct {
-	channel  config.Provider
-	model    string
-	template string
-	local    string
+type compactConfig struct {
+	chat      config.ChatConfig
+	agents    config.AgentsConfig
+	providers config.ProvidersConfig
+	setting   abilities.Setting
 }
 
-// resolveEffective：把"这次压缩用哪条渠道、哪个模型、哪份模板、要不要本地假上游"算出来。
-//
-// 模板 = `abilities.AssemblePrompt`（`prompt` 覆盖 ?: 住段库的默认模板，**再拼上能力的段**）。
-// 那个函数是**唯一**的拼装处 —— 起标题走的是同一个（从前不是：title 那份根本没拼段）。
-// ⚠ 指纹（`PromptVersion`）从**拼完的**模板算 ⇒ 加一个段也会让版本变（要的就是这个）。
-//
-// `prepare`（落库那条路）与 `RegenerateSummary`（重摇那条路）共用 ⇒ 口径与错误文案只有一份。
-func resolveEffective(session model.Session, setting abilities.Setting, providersConfig config.ProvidersConfig, agents config.AgentsConfig) (effective, error) {
+func (s *Service) loadCompactConfig(session model.Session) (compactConfig, error) {
+	chat, agents, providersConfig, err := config.Load(s.Paths)
+	if err != nil {
+		return compactConfig{}, &Error{Code: "internal", Message: "读配置失败：" + err.Error()}
+	}
+	agent, _ := agents.Resolve(session.AgentID)
+	setting := abilities.Resolve(agent, abilities.Compact)
+	if !setting.Enabled {
+		return compactConfig{}, invalid("会话 %s 的 agent（%s）关掉了 compact 能力（abilities.compact.enabled = false）："+
+			"压缩不做就是不做，不会降级执行", shortID(session.ID), agentLabel(agent))
+	}
+	return compactConfig{chat: chat, agents: agents, providers: providersConfig, setting: setting}, nil
+}
+
+type generationSettings struct {
+	channel          providers.Provider
+	model            string
+	promptVersion    int64
+	renderedTemplate string
+	local            string
+	macros           map[string]string
+	tokenizerRatio   float64
+}
+
+func (s *Service) prepareGeneration(session model.Session, loaded compactConfig) (*generationSettings, error) {
 	providerID, modelID := session.Provider, session.Model
-	if setting.Provider != "" {
-		providerID = setting.Provider
+	if loaded.setting.Provider != "" {
+		providerID = loaded.setting.Provider
 	}
-	if setting.Model != "" {
-		modelID = setting.Model
+	if loaded.setting.Model != "" {
+		modelID = loaded.setting.Model
 	}
-	backend := providers.SelectBackend(providerID, modelID, providersConfig)
+	backend := providers.SelectBackend(providerID, modelID, loaded.providers)
 	if backend.Name == providers.BackendFallback {
-		return effective{}, invalid("这条会话没有可用的模型（渠道 %q 不在 providers.json 里，或模型名为空）："+
+		return nil, invalid("这条会话没有可用的模型（渠道 %q 不在 providers.json 里，或模型名为空）："+
 			"压缩要真调一次上游 —— 先配好渠道，或把这条会话切到 dummy", providerID)
 	}
 	local := ""
 	if backend.Name == providers.BackendDummy {
 		local = dummyReply
 	}
-	return effective{
-		channel: backend.Provider,
-		model:   modelID,
-		// 模板 + 追加段：拼装只有一份（`abilities.AssemblePrompt`，与起标题同一处）——
-		// 默认模板住段库（`压缩提示词`）；段 = `abilities.compact.segments`，顺序照抄。
-		template: abilities.AssemblePrompt(setting, abilities.Compact, agents),
-		local:    local,
+	prefs, err := config.LoadPrefs(s.Paths)
+	if err != nil {
+		return nil, &Error{Code: "internal", Message: "读界面偏好失败：" + err.Error()}
+	}
+	values := state.MacroValues(prefs, loaded.agents, session.AgentID, modelID)
+	// The assembled template includes ability segments. Hash its raw form,
+	// before substituting names and the model, to preserve PromptVersion semantics.
+	template := abilities.AssemblePrompt(loaded.setting, abilities.Compact, loaded.agents)
+	ratio := state.DefaultTokenizerRatio
+	if row, err := s.Store.GetModel(backend.Provider.ID, modelID); err == nil && row != nil {
+		ratio = state.TokenizerRatio(row.Tokenizer)
+	}
+	return &generationSettings{
+		channel:          providers.ForModel(backend.Provider, modelID, s.Store.ModelRoute),
+		model:            modelID,
+		promptVersion:    abilities.PromptVersion(template),
+		renderedTemplate: macro.Render(template, values),
+		local:            local,
+		macros:           values,
+		tokenizerRatio:   ratio,
 	}, nil
 }
 
 func (s *Service) prepare(session model.Session, req Request) (*prepared, error) {
-	chatConfig, agents, providersConfig, err := config.Load(s.Paths)
-	if err != nil {
-		// 读不出来就说读不出来：能力开关的默认是"全开"，静默按默认跑会让"配了要关"的人以为关上了
-		return nil, &Error{Code: "internal", Message: "读配置失败：" + err.Error()}
-	}
-	agent, _ := agents.Resolve(session.AgentID)
-	setting := abilities.Resolve(agent, abilities.Compact)
-	if !setting.Enabled {
-		// **明确拒绝**，不是偷偷降级（`AGENTS.md`：关掉"总结"就该做不了压缩）
-		return nil, invalid("会话 %s 的 agent（%s）关掉了 compact 能力（abilities.compact.enabled = false）："+
-			"压缩不做就是不做，不会降级执行", shortID(session.ID), agentLabel(agent))
-	}
-
-	messages, err := s.Store.ListMessages(session.ID)
+	loaded, err := s.loadCompactConfig(session)
 	if err != nil {
 		return nil, err
 	}
-	// 摘要**无条件加载**（合并级要拿它算顶层祖先与层级；消息级用不上也照拿 —— 让 `resolveSpan`
-	// 的签名只有一份，省得两条入口各带一半上下文）
-	summaries, err := s.Store.ListSummaries(session.ID)
+	messages, summaries, err := s.Store.SummaryHistory(session.ID)
 	if err != nil {
 		return nil, err
 	}
-	resolved, err := resolveSpan(messages, summaries, req, chatConfig.CompactBlocks)
+	resolved, err := resolveSpan(messages, summaries, req, loaded.chat.CompactBlocks)
 	if err != nil {
 		return nil, err
 	}
 
-	effective, err := resolveEffective(session, setting, providersConfig, agents)
+	settings, err := s.prepareGeneration(session, loaded)
 	if err != nil {
 		return nil, err
 	}
-	return &prepared{
-		session: session, channel: effective.channel, model: effective.model,
-		template: effective.template,
-		local:    effective.local,
-		span:     resolved,
-		// 材料里附的两份状态：**at_idx 那条链**（`state.StateAt`）—— 底子是**当前**的生效提示词、
-		// 正文 fold 到区间开头（`Begin` 是下标 ⇒ 序号 = Begin）与区间末（`End` 是下标 ⇒ 序号 = End+1）。
-		// 取料在锁里，所以在这儿算。
-		stateSection: stateSectionAt(session, messages, resolved.End+1),
-		stateBefore:  stateSectionAt(session, messages, resolved.Begin),
-		requested:    requestedBlocks(req, resolved, chatConfig.CompactBlocks),
-	}, nil
+	return prepareSpan(session, settings, messages, resolved, requestedBlocks(req, resolved, loaded.chat.CompactBlocks)), nil
 }
 
-// stateAtTables：`at` 条为止的状态表（`at_idx` 同一条链）。调用方决定渲染。
-func stateAtTables(session model.Session, messages []model.Message, at int) state.Tables {
-	return state.StateAt(session.ID, messages, at).Tables
+func prepareSpan(session model.Session, settings *generationSettings, messages []model.Message, resolved span, requested int) *prepared {
+	var cleaned []string
+	var visit func(int, string)
+	if len(resolved.Sources) == 0 {
+		cleaned = make([]string, len(resolved.Messages))
+		visit = func(index int, body string) {
+			if index >= resolved.Begin {
+				cleaned[index-resolved.Begin] = body
+			}
+		}
+	}
+	sections := state.RenderCurrentStatesAt(messages, []int{resolved.Begin, resolved.End + 1}, visit)
+	p := newPrepared(session, settings, resolved, requested, sections[0], sections[1], cleaned)
+	return &p
 }
 
-// stateSectionAt：材料里那份状态的 `<current_state>` 文本（**算到 `at` 条为止**）——
-// 没有变量可报就回空串。渲染走 `renderCurrentState`（与出站注入同形）。
-func stateSectionAt(session model.Session, messages []model.Message, at int) string {
-	text, _ := state.RenderCurrentState(stateAtTables(session, messages, at))
-	return text
+func newPrepared(session model.Session, settings *generationSettings, resolved span, requested int, before, after string, cleaned []string) prepared {
+	var material string
+	if len(resolved.Sources) > 0 {
+		material = mergeMaterial(resolved.Sources, messageIdxs(resolved.Messages))
+	} else {
+		material = materialOf(resolved.Messages, cleaned)
+	}
+	return prepared{
+		session: session, generationSettings: settings, span: resolved, requested: requested,
+		stateBefore: before, stateSection: after, material: macro.Render(material, settings.macros),
+	}
 }
 
 // requestedBlocks：面板上那个"压 N 个块"（区间入口就是区间里实际几块）。
@@ -592,11 +602,11 @@ func (s *Service) PreviewPayload(session model.Session, req Request) (PayloadPre
 	if err != nil {
 		return PayloadPreview{}, err
 	}
-	wire, request, material, err := s.wireFor(p)
+	request, err := wireFor(p)
 	if err != nil {
 		return PayloadPreview{}, err
 	}
-	built, err := providers.Build(wire, request)
+	built, err := providers.Build(p.channel, request)
 	if err != nil {
 		return PayloadPreview{}, err
 	}
@@ -611,7 +621,7 @@ func (s *Service) PreviewPayload(session model.Session, req Request) (PayloadPre
 		Merged:        len(p.span.Sources) > 0,
 		Blocks:        p.span.Blocks,
 		Messages:      len(p.span.Messages),
-		MaterialChars: utf8.RuneCountInString(material),
+		MaterialChars: utf8.RuneCountInString(p.material),
 		StateBefore:   strings.TrimSpace(p.stateBefore) != "",
 		StateAfter:    strings.TrimSpace(p.stateSection) != "",
 	}, nil
@@ -1027,11 +1037,15 @@ type generatedText struct {
 //   - 材料剔完是空的 ⇒ 不发（整段都是 `<state>` 块时就是这样；判的是正文，不含附的那份状态）；
 //   - 上游回来的剔完是空的 ⇒ 报 upstream（宁可这一趟什么都没有，也别塞一条空摘要）。
 func (s *Service) generateText(ctx context.Context, p *prepared) (generatedText, error) {
-	wire, request, _, err := s.wireFor(p)
+	request, err := wireFor(p)
 	if err != nil {
 		return generatedText{}, err
 	}
-	result, err := providers.NewClient(wire).WithCallLog(string(task.KindCompact), s.Store.RecordCallLog).Complete(ctx, wire, request, p.local)
+	return s.completeSummary(ctx, p, request)
+}
+
+func (s *Service) completeSummary(ctx context.Context, p *prepared, request providers.Request) (generatedText, error) {
+	result, err := providers.NewClient(p.channel).WithCallLog(string(task.KindCompact), s.Store.RecordCallLog).Complete(ctx, p.channel, request, p.local)
 	if err != nil {
 		return generatedText{}, &Error{Code: "upstream", Message: err.Error()}
 	}
@@ -1050,64 +1064,26 @@ func (s *Service) generateText(ctx context.Context, p *prepared) (generatedText,
 	return generatedText{text: text, usage: result.Usage}, nil
 }
 
-// wireFor：这一趟压缩**真会发出去的那一发** —— 材料怎么拼、模板放哪条、附哪两份状态，全在这里。
-//
-// 两个调用点：真发（`generateText`）与预演（`PreviewPayload`）。抽成一处是刻意的 ——
-// 预演与真发必须是**同一段拼装**，否则"我看到的载荷"会和"实际发的"悄悄分叉
-// （`POST /outgoing` 那条老经验：预演要能当证据）。
-//
-// 第三个返回值是**材料正文**（不含抬头、不含附上的两份状态）：预演要报"这次要嚼多少字"，
-// 而那是拼装的副产品 —— 让调用方自己再拼一遍就等于开了第二个口径。
-func (s *Service) macroValues(session model.Session, modelID string) map[string]string {
-	prefs, err := config.LoadPrefs(s.Paths)
-	if err != nil {
-		prefs = config.DefaultPrefs()
+// wireFor assembles the request from material and settings captured at preparation.
+func wireFor(p *prepared) (providers.Request, error) {
+	if strings.TrimSpace(p.material) == "" {
+		return providers.Request{}, invalid("这一段剔掉 <state> 之后没有正文可压（整段都是状态块）")
 	}
-	agents, err := config.LoadAgents(s.Paths)
-	if err != nil {
-		agents = config.AgentsConfig{}
-	}
-	agentName := ""
-	if agent, ok := agents.Get(session.AgentID); ok {
-		agentName = agent.Name
-		if strings.TrimSpace(agentName) == "" {
-			agentName = agent.ID
-		}
-	}
-	return macro.Values(prefs.UserName, agentName, modelID)
-}
-
-func (s *Service) wireFor(p *prepared) (providers.Provider, providers.Request, string, error) {
-	// 材料：消息级 = 这段对话正文；合并级 = 各段已有梗概（带轻抬头），外面套一句"这不是对话"。
-	material := ""
 	header := materialHeader
 	if len(p.span.Sources) > 0 {
-		material = mergeMaterial(p.span.Sources, messageIdxs(p.span.Messages))
 		header = mergeHeader
-	} else {
-		material = materialOf(p.span.Messages)
 	}
-	if strings.TrimSpace(material) == "" {
-		// **材料是空的就别发**（整段都是 `<state>` 块时就是这样）。
-		// 注意判的是**正文**（不含下面附的那份状态）—— 状态不是"可压的内容"。
-		return providers.Provider{}, providers.Request{}, "",
-			invalid("这一段剔掉 <state> 之后没有正文可压（整段都是状态块）")
-	}
-	values := s.macroValues(p.session, p.model)
-	template := macro.Render(p.template, values)
-	material = macro.Render(material, values)
-	wire := providers.ForModel(p.channel, p.model, s.Store.ModelRoute)
-	return wire, providers.Request{
+	return providers.Request{
 		Model: p.model,
 		Messages: []providers.ChatMessage{
-			{Role: "system", Content: template},
-			{Role: "user", Content: header + withStatePair(material, p.stateBefore, p.stateSection)},
+			{Role: "system", Content: p.renderedTemplate},
+			{Role: "user", Content: header + withStatePair(p.material, p.stateBefore, p.stateSection)},
 		},
 		// 骑**同一个会话 id**（网关按它路由、缓存按前缀算；缺了会被上游拒）
 		SessionID: p.session.ID,
 		// 一次性的子调用：不写提示词缓存（照 Pi：Avoid cache writes for one-off summaries）
 		CacheRetention: providers.CacheNone,
-	}, material, nil
+	}, nil
 }
 
 // call：真调一次 + 过五条验证 + 落库。
@@ -1169,10 +1145,10 @@ func (s *Service) buildSummary(p *prepared, generated generatedText) (model.Summ
 		BeginMessageID: &beginID, EndMessageID: &endID,
 		Text:      generated.text,
 		Blocks:    int64(p.span.Blocks),
-		Tokens:    int64(s.estimateTokens(p, generated.text)),
+		Tokens:    int64(state.EstimateTokens(generated.text, p.tokenizerRatio)),
 		SourceIDs: sourceIDs,
 		Provider:  p.channel.ID, Model: p.model,
-		PromptVersion: abilities.PromptVersion(p.template),
+		PromptVersion: p.promptVersion,
 		Usage:         generated.usage,
 		Dirty:         dirty,
 		CreatedAt:     time.Now().UnixMilli(),
@@ -1254,15 +1230,14 @@ func deref(value *string) string {
 	return *value
 }
 
-// materialOf：把这一段正文 + 工具轨迹拼成材料 —— **每条消息正文都过 `statelang.Scan(...).Cleaned`**
-// （混进去的 `<state>` 块要剔掉；剔完全空的那条直接不要，别给模型留一行空话）。
+// materialOf joins the cleaned dialogue and recorded tool calls.
 //
 // 思考（reasoning）不进材料：它只服务显示与回传上游，不是"说过的话"。
 // 工具记录必须进：中间 assistant 消息正文常常为空，只有 tool call；漏了就把这一整轮抹掉。
-func materialOf(messages []model.Message) string {
+func materialOf(messages []model.Message, cleaned []string) string {
 	var builder strings.Builder
-	for _, message := range messages {
-		text := strings.TrimSpace(statelang.Scan(message.Content).Cleaned)
+	for index, message := range messages {
+		text := strings.TrimSpace(cleaned[index])
 		parts := make([]string, 0, 1+len(message.Tools))
 		if text != "" {
 			parts = append(parts, text)
@@ -1331,17 +1306,6 @@ func withStatePair(material, before, after string) string {
 		out = out + "\n\n" + stateAfterHeader + after
 	}
 	return out
-}
-
-// estimateTokens：
-// estimateTokens：这条摘要正文的估算 token 数（口径只有一处：`state.EstimateTokens`）。
-func (s *Service) estimateTokens(p *prepared, text string) int {
-	ratio := state.DefaultTokenizerRatio
-	row, err := s.Store.GetModel(p.channel.ID, p.model)
-	if err == nil && row != nil {
-		ratio = state.TokenizerRatio(row.Tokenizer)
-	}
-	return state.EstimateTokens(text, ratio)
 }
 
 // mintSummaryID：摘要的 id（UUIDv7：与消息同一套铸法，顺序也有意义）。

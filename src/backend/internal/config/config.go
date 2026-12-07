@@ -103,11 +103,11 @@ func (c Config) WithIdentity(provider Provider) Provider {
 	return provider
 }
 
-// DefaultsConfig：新建会话时的缺省（provider / model / agent）。
+// DefaultsConfig 保存新会话的渠道与模型。Agent 只用于读取旧配置和接口视图。
 type DefaultsConfig struct {
 	Provider string `json:"provider"`
 	Model    string `json:"model"`
-	Agent    string `json:"agent"`
+	Agent    string `json:"agent,omitempty"`
 }
 
 // 2026-11-01：`telegram` 那一整段**删了**（用户：「砍掉CLI对话器，只保留服务web前端的功能」
@@ -123,7 +123,7 @@ func DefaultConfig() Config {
 		// 都能直接改数据（删会话、读 API key、花 token）。绑回环是**唯一真能挡住**的办法。
 		// 要放开就显式把 config.json 的 server.host 改成 0.0.0.0（那时就没有这道保护了）。
 		Server:   ServerConfig{Host: "127.0.0.1", Port: 8787},
-		Defaults: DefaultsConfig{Provider: "dummy", Model: DummyModelID, Agent: DefaultAgentID},
+		Defaults: DefaultsConfig{Provider: "dummy", Model: DummyModelID},
 		Chat:     DefaultChat(),
 	}
 }
@@ -175,9 +175,42 @@ func (c *Config) ApplyDefaults() {
 	if c.Defaults.Model == "" {
 		c.Defaults.Model = defaults.Defaults.Model
 	}
-	if c.Defaults.Agent == "" {
-		c.Defaults.Agent = defaults.Defaults.Agent
+}
+
+// EffectiveDefaultAgent 使用智能体目录的默认值，未迁移的旧文件保留兼容读取。
+func EffectiveDefaultAgent(agents AgentsConfig, cfg Config) string {
+	if id := strings.TrimSpace(agents.DefaultAgent); id != "" {
+		return id
 	}
+	if id := strings.TrimSpace(cfg.Defaults.Agent); id != "" {
+		return id
+	}
+	return DefaultAgentID
+}
+
+// MigrateDefaultAgent 在服务启动持有实例锁后迁移旧 defaults.agent。
+// 先保存目录、再删除旧字段；中途中断后重复执行仍以目录为准。
+func MigrateDefaultAgent(paths Paths) error {
+	AgentWrites.Lock()
+	defer AgentWrites.Unlock()
+	ConfigWrites.Lock()
+	defer ConfigWrites.Unlock()
+	cfg, err := LoadConfig(paths)
+	if err != nil || cfg.Defaults.Agent == "" {
+		return err
+	}
+	agents, err := LoadAgents(paths)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(agents.DefaultAgent) == "" && EffectiveDefaultAgent(agents, cfg) != DefaultAgentID {
+		agents.DefaultAgent = EffectiveDefaultAgent(agents, cfg)
+		if err := SaveJSON(paths.Config("agents.json"), agents); err != nil {
+			return err
+		}
+	}
+	cfg.Defaults.Agent = ""
+	return SaveJSON(paths.Config("config.json"), cfg)
 }
 
 // ChatConfig：`config.json` 的 chat 段（模型上下文 / 摘要触发阈值 / 标题字数 / 默认压几块）。

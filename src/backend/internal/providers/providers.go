@@ -227,17 +227,8 @@ var presets = map[Vendor]preset{
 	VendorDummy:      {},
 }
 
-// ResolveProtocol：发之前定这次说什么话 —— 查 `model_route`（store 已落地），没有 ⇒ chat。
-// store 句柄由调用方给（别在 providers 里开库）。
-//
-// 规则：api=="openai-responses" ⇒ openai-response；其余（含没有行）⇒ chat 缺省。
-// 查表键是**渠道 id**（`model_route` 按渠道刷新：同一个 vendor 配两条渠道时各有各的表，
-// 拿 vendor 查会串台）。Zen 写死表已删（路由唯一真相 = model_route 表，见 registry 的快照链路）。
-func ResolveProtocol(lookup func(providerID, upstreamID string) (string, bool), providerID, model string) Protocol {
-	return ResolveProtocolFor(lookup, providerID, model, "")
-}
-
 // ResolveProtocolFor：路由表**有行**时以它为准；**没有行**时用渠道配置的 protocol 兜底。
+// 路由表按渠道 ID 和模型 ID 查。
 //
 // 为什么要有兜底：`providers.json` 的 `protocol` 是用户明确选择（例如 xAI 必须走 Responses），
 // 而 `model_route` 是发现数据、可能没刷/没这一行；没有行就把用户的选择丢回 chat，
@@ -752,9 +743,7 @@ func BuildSystemOne(p Provider, model string, state any, questions map[string]an
 	return request, nil
 }
 
-// LastPayload：最近一发（**含请求头**）—— `/debug/last-payload` 用它。
-//
-// 没有它，"为什么 403"只能靠猜（网关拒的往往是头，不是体）。
+// LastPayload 是预演请求的快照，包含脱敏后的请求头。
 type LastPayload struct {
 	Method  string            `json:"method"`
 	URL     string            `json:"url"`
@@ -762,7 +751,6 @@ type LastPayload struct {
 	Body    json.RawMessage   `json:"body"`
 	At      int64             `json:"at"`
 	// Annotations 标记 messages 或 input 中的预设提示词与注入项。
-	// 只在 chat 的预演快照上填；record 的“真发”快照没有这层语义，省略。
 	Annotations []MessageAnnotation `json:"annotations,omitempty"`
 }
 

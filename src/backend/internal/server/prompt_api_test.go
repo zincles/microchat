@@ -33,24 +33,18 @@ func mustAgents(t *testing.T, text string) config.AgentsConfig {
 
 func newPromptSandbox(t *testing.T, agentsJSON string) *promptSandbox {
 	t.Helper()
-	dir := t.TempDir()
-	if err := config.SaveJSON(dir+"/providers.json", mustJSON(t, `{"providers":[{"id":"dummy","vendor":"dummy"}]}`)); err != nil {
+	st, paths := newTestStore(t)
+	if err := config.SaveJSON(paths.ConfigDir+"/providers.json", mustJSON(t, `{"providers":[{"id":"dummy","vendor":"dummy"}]}`)); err != nil {
 		t.Fatal(err)
 	}
 	if agentsJSON != "" {
-		if err := config.SaveJSON(dir+"/agents.json", mustAgents(t, agentsJSON)); err != nil {
+		if err := config.SaveJSON(paths.ConfigDir+"/agents.json", mustAgents(t, agentsJSON)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	st, err := store.Open(dir + "/microchat.db")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	enableService(t, st)
 	return &promptSandbox{
 		store:  st,
-		server: newTestServer(st, config.Paths{ConfigDir: dir, DataDir: dir}),
+		server: newTestServer(t, st, paths),
 	}
 }
 

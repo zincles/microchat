@@ -1154,7 +1154,7 @@ func TestMaterialOfIncludesToolCalls(t *testing.T) {
 			Sources: []model.MessageToolSource{{URL: "https://example.com/a"}},
 			Result:  "结果正文",
 		}},
-	}})
+	}}, []string{""})
 	for _, want := range []string{"[工具 web_search", "client", "xAI news", "结果正文", "https://example.com/a"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("材料没有 %q：%s", want, got)
@@ -1263,7 +1263,7 @@ func TestCompactRejectsMergeSourceEditedDuringGeneration(t *testing.T) {
 	childID = first.SummaryID
 	if _, err := h.service.Compact(context.Background(), h.session, Request{BeginIdx: 1, EndIdx: 4}); err == nil {
 		t.Fatal("生成期间区间消息变化后该拒绝提交")
-}
+	}
 	select {
 	case err := <-handlerErr:
 		t.Fatal(err)
@@ -1275,5 +1275,216 @@ func TestCompactRejectsMergeSourceEditedDuringGeneration(t *testing.T) {
 	child := findSummary(t, h.summaries(t), childID)
 	if child.Text != first.Text || !child.Dirty {
 		t.Fatalf("区间消息变化应只翻转子摘要 dirty、不改变正文：%+v", child)
+	}
+}
+
+func TestAdvancedRetryKeepsPreparedRequestAndRejectsChangedState(t *testing.T) {
+	agent := config.Agent{ID: "compact-agent", Name: "原人格", Abilities: map[string]config.AbilityToggle{
+		abilities.Compact: {Prompt: new("用 {{char}} 的压缩提示词")},
+	}}
+	h := newHarness(t, config.AgentsConfig{Agents: []config.Agent{agent}})
+	for _, text := range []string{"旧轮", "第一段", "第二段", "开放段"} {
+		h.turn(t, text)
+	}
+	firstID := h.messages(t)[0].ID
+	if _, err := h.store.UpdateMessage(h.sessionID, firstID, store.MessageEdit{
+		Content: new("旧轮\n<state>先前状态 = 初值</state>"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	bodies := make(chan []byte, 8)
+	mutation := make(chan error, 1)
+	useAdvancedStub(t, h, func(body []byte) string {
+		if len(bodies) == 0 {
+			_, mutationErr := h.store.UpdateMessage(h.sessionID, firstID, store.MessageEdit{
+				Content: new("旧轮\n<state>先前状态 = 已变化</state>"),
+			})
+			if mutationErr == nil {
+				agent.Name = "修改后的人格"
+				mutationErr = config.SaveJSON(h.paths.Config("agents.json"), config.AgentsConfig{Agents: []config.Agent{agent}})
+			}
+			mutation <- mutationErr
+			bodies <- body
+			return "" // The first call's empty summary forces a chunk retry.
+		}
+		bodies <- body
+		return "生成的摘要"
+	})
+	job, err := h.service.StartAdvanced(h.session, AdvancedRequest{
+		BeginIdx: 3, EndIdx: 6, StepBlocks: 1, Concurrency: 1, MaxAttempts: 2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := waitAdvanced(t, h, job.ID)
+	select {
+	case mutationErr := <-mutation:
+		if mutationErr != nil {
+			t.Fatal(mutationErr)
+		}
+	default:
+		t.Fatal("没有收到上游请求")
+	}
+	if done.State != "failed" || !strings.Contains(done.Error, "消息材料已变化") {
+		t.Fatalf("修改段首状态来源后应拒绝整批提交：%+v", done)
+	}
+	if len(bodies) != 3 || len(h.summaries(t)) != 0 {
+		t.Fatalf("应发三次请求并回滚整批：请求数 %d，作业 %+v", len(bodies), done)
+	}
+	firstSystem, firstMaterial := compactMessages(t, <-bodies)
+	retrySystem, retryMaterial := compactMessages(t, <-bodies)
+	lastSystem, lastMaterial := compactMessages(t, <-bodies)
+	if firstSystem != retrySystem || firstMaterial != retryMaterial || firstSystem != lastSystem {
+		t.Fatal("重试及后续分段应继续使用受理时的配置和材料")
+	}
+	if !strings.Contains(firstSystem, "原人格") || !strings.Contains(firstMaterial, "先前状态 = 初值") ||
+		!strings.Contains(lastMaterial, "先前状态 = 初值") || !strings.Contains(lastMaterial, "第二段") {
+		t.Fatalf("分段应保留受理时的模板和段首状态：%q / %q / %q", firstSystem, firstMaterial, lastMaterial)
+	}
+	_, firstAfter, _ := strings.Cut(firstMaterial, stateAfterHeader)
+	lastBefore, _, _ := strings.Cut(lastMaterial, "\n\n用户：")
+	if strings.TrimSpace(firstAfter) == "" || !strings.Contains(lastBefore, strings.TrimSpace(firstAfter)) {
+		t.Fatalf("相邻分段必须共享边界状态：%q / %q", firstAfter, lastBefore)
+	}
+}
+
+func TestAdvancedRepairTracksSummarySourcesAndIgnoresTailAppend(t *testing.T) {
+	for _, change := range []string{"tail", "summary"} {
+		t.Run(change, func(t *testing.T) {
+			h := newHarness(t, config.AgentsConfig{})
+			for _, text := range []string{"左界", "空洞", "右界", "开放段"} {
+				h.turn(t, text)
+			}
+			var rightID string
+			for _, from := range []int{1, 5} {
+				result, err := h.service.Compact(context.Background(), h.session, Request{BeginIdx: from, EndIdx: from + 1})
+				if err != nil {
+					t.Fatal(err)
+				}
+				rightID = result.SummaryID
+			}
+			messages := h.messages(t)
+			mutation := make(chan error, 1)
+			useAdvancedStub(t, h, func(_ []byte) string {
+				var mutationErr error
+				if change == "tail" {
+					_, mutationErr = h.store.InsertMessage(model.Message{
+						ID: messages[len(messages)-1].ID + "z", SessionID: h.sessionID, Role: model.RoleUser,
+						Content: "无关的新消息\n<state>末尾变量 = 有值</state>",
+					})
+				} else {
+					_, mutationErr = h.store.UpdateSummaryText(h.sessionID, rightID, store.SummaryEdit{Text: new("右界新正文")})
+				}
+				mutation <- mutationErr
+				return "空洞的摘要"
+			})
+			job, err := h.service.StartAdvanced(h.session, AdvancedRequest{Repair: true, MaxAttempts: 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := waitAdvanced(t, h, job.ID)
+			select {
+			case mutationErr := <-mutation:
+				if mutationErr != nil {
+					t.Fatal(mutationErr)
+				}
+			default:
+				t.Fatal("没有收到上游请求")
+			}
+			if change == "tail" {
+				if done.State != "done" || len(h.summaries(t)) != 3 {
+					t.Fatalf("追加无关消息不应阻止修洞：%+v", done)
+				}
+			} else if done.State != "failed" || !strings.Contains(done.Error, "修洞边界摘要已变化") || len(h.summaries(t)) != 2 {
+				t.Fatalf("修洞边界摘要修改后应拒绝提交：%+v", done)
+			}
+		})
+	}
+}
+
+func useAdvancedStub(t *testing.T, h *harness, respond func([]byte) string) {
+	t.Helper()
+	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":`+strconv.Quote(respond(body))+`}}]}`)
+	}))
+	t.Cleanup(stub.Close)
+	if err := config.SaveJSON(h.paths.Config("providers.json"), mustJSON(t,
+		`{"providers":[{"id":"stub","vendor":"custom","base_url":"`+stub.URL+`","identity":"bare"}]}`)); err != nil {
+		t.Fatal(err)
+	}
+	h.session.Provider, h.session.Model = "stub", "m"
+}
+
+func TestSummaryCandidateVersionTracksPriorStateAndChildText(t *testing.T) {
+	h := newHarness(t, config.AgentsConfig{})
+	for _, text := range []string{"更早的对话", "第一个孩子", "第二个孩子", "开放段"} {
+		h.turn(t, text)
+	}
+	var childID string
+	for _, from := range []int{3, 5} {
+		child, err := h.service.Compact(context.Background(), h.session, Request{BeginIdx: from, EndIdx: from + 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		childID = child.SummaryID
+	}
+	parent, err := h.service.Compact(context.Background(), h.session, Request{BeginIdx: 3, EndIdx: 6})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := func() (model.Summary, store.SummaryMaterialVersion) {
+		t.Helper()
+		summary, token, err := h.store.SummaryRerollBase(h.sessionID, parent.SummaryID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return summary, token
+	}
+	original, originalToken := base()
+	generated, err := h.service.RegenerateSummary(context.Background(), h.session, parent.SummaryID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if originalToken == (store.SummaryMaterialVersion{}) || generated.MaterialVersion != originalToken {
+		t.Fatal("原候选和新候选应标记同一份已读取材料")
+	}
+	version := original
+	version.Text, version.Dirty = "切换后的候选", generated.Dirty
+	if err := h.store.ReplaceSummaryCandidate(version, generated.MaterialVersion); err != nil {
+		t.Fatal(err)
+	}
+	switched, afterSwitch := base()
+	if switched.Dirty || afterSwitch != originalToken {
+		t.Fatal("切换目标自身的正文不能改变材料版本")
+	}
+	if _, err := h.store.UpdateMessage(h.sessionID, h.messages(t)[0].ID, store.MessageEdit{
+		Content: new("更早的对话\n<state>新键 = 新值</state>"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, afterPriorState := base()
+	if afterPriorState == originalToken {
+		t.Fatal("更早的消息可改变注入状态，材料版本必须变化")
+	}
+	if err := h.store.ReplaceSummaryCandidate(original, originalToken); err != nil {
+		t.Fatal(err)
+	}
+	applied, _ := base()
+	if !applied.Dirty || applied.Text != original.Text {
+		t.Fatalf("旧候选仍可切换，但必须标脏：%+v", applied)
+	}
+	if _, err := h.store.UpdateSummaryText(h.sessionID, childID, store.SummaryEdit{Text: new("改过的孩子")}); err != nil {
+		t.Fatal(err)
+	}
+	_, afterChildEdit := base()
+	if afterChildEdit == afterPriorState {
+		t.Fatal("孩子正文变化必须更新材料版本")
 	}
 }

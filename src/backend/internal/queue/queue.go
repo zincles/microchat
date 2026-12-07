@@ -40,7 +40,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"microchat/internal/model"
 	"microchat/internal/store"
 	"microchat/internal/task"
 )
@@ -72,7 +71,7 @@ type Step struct {
 
 // Runner：把一步**跑完**（阻塞到这一发有结局才返回）。失败就返回错误 ⇒ 整个队列到此为止。
 //
-// 由 `main.go` 把 `compact.Service` 接上来（那层要 load 会话 + 调 `compact.Compact`）。
+// 由 application 接入压缩服务；Runner 自身负责实际模型调用的 Task 登记。
 type Runner interface {
 	RunStep(ctx context.Context, step Step) error
 }
@@ -139,7 +138,6 @@ func groupOf(kind string) task.Group {
 // Service：队列的登记处 + 跑队列的那个人。
 type Service struct {
 	Store    *store.Store
-	Registry *task.Registry
 	Runner   Runner
 
 	mu     sync.Mutex
@@ -148,8 +146,8 @@ type Service struct {
 }
 
 // New：建一个空登记处（Runner 由调用方随后接上 —— 与 `reroll.Summaries` 同一个接法）。
-func New(st *store.Store, registry *task.Registry) *Service {
-	return &Service{Store: st, Registry: registry, queues: map[string]*entry{}}
+func New(st *store.Store) *Service {
+	return &Service{Store: st, queues: map[string]*entry{}}
 }
 
 // Enqueue：把一串步骤排成**一个**队列，立刻开跑。返回刚建好的那一份快照。
@@ -219,10 +217,9 @@ func (s *Service) run(q *entry) {
 			return
 		}
 		step := q.Steps[q.Index]
-		index := q.Index
 		s.mu.Unlock()
 
-		err := s.runStep(q, step, index)
+		err := s.Runner.RunStep(q.ctx, step)
 		if err != nil {
 			s.mu.Lock()
 			canceled := q.State != task.StateRunning
@@ -243,40 +240,6 @@ func (s *Service) run(q *entry) {
 	}
 }
 
-// runStep：跑一步 —— 先挂一枚**原子任务**的号（面板上那一条），跑完再定它的生死。
-//
-// 于是面板上永远看得到"队列在跑，当前这一步是哪个会话的压缩"，而不用去猜。
-func (s *Service) runStep(q *entry, step Step, index int) error {
-	session, err := s.Store.GetSession(step.SessionID)
-	if err != nil {
-		return err
-	}
-	if session == nil { // 排的时候还在，跑的时候被删了 —— 这一步就算失败
-		return InvalidError("会话已经不在了：" + step.SessionID)
-	}
-	title := fmt.Sprintf("队列压缩 · %s · 第 %d/%d 步", titleOf(session), index+1, len(q.Steps))
-	guard := s.Registry.Begin(task.KindCompact, &step.SessionID, title)
-	defer guard.Interrupted()
-	s.mu.Lock()
-	if q.State != task.StateRunning {
-		s.mu.Unlock()
-		guard.Cancel()
-		return context.Canceled
-	}
-	s.mu.Unlock()
-	if err := s.Runner.RunStep(q.ctx, step); err != nil {
-		s.mu.Lock()
-		if q.State != task.StateRunning {
-			guard.Cancel()
-		} else {
-			guard.Fail(err.Error())
-		}
-		s.mu.Unlock()
-		return err
-	}
-	guard.Succeed()
-	return nil
-}
 
 // finish：写结局（**只有第一次算数** —— 已经结束的队列不会被后来的失败改写）。
 func (s *Service) finish(q *entry, state task.State, reason string) {
@@ -367,13 +330,3 @@ func (s *Service) trim() {
 	s.order = kept
 }
 
-// titleOf：会话在面板上那一行的名字（空标题回"未命名"）—— 与别处同一个口径。
-func titleOf(session *model.Session) string {
-	if session == nil {
-		return "未命名"
-	}
-	if strings.TrimSpace(session.Title) != "" {
-		return session.Title
-	}
-	return "未命名"
-}

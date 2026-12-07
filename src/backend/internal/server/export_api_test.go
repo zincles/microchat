@@ -12,17 +12,17 @@ import (
 // system prompt / 用量一概不带；
 // 正文原样（`<state>` 块留着）；导入严格校验 role；空 messages ⇒ 400。
 func TestSessionExportImportRoundTrip(t *testing.T) {
-	box := newDummySandboxWith(t, true)
+	box := newDummySandbox(t)
 	// 造一条会话：两轮（含 `<state>` 块 + 思考 + 用量 —— 导出时这些都该丢）
 	sessionID := box.sessionID
 	box.seedTurn(t, "开场<state>HP = 10</state>")
 	box.seedTurn(t, "继续")
 	// 先起个名（标题该随导出走；不起名的话导入会按首条 user 自动起 —— 下面另验）
-	if got := authCall(box.server, "PATCH", "/api/v1/sessions/"+sessionID, `{"title":"导出测试会话"}`, testSysToken); got.Code != 200 {
+	if got := call(box.server, "PATCH", "/api/v1/sessions/"+sessionID, `{"title":"导出测试会话"}`); got.Code != 200 {
 		t.Fatalf("起名 = %d", got.Code)
 	}
 
-	exported := authCall(box.server, "GET", "/api/v1/sessions/"+sessionID+"/export", "", testSysToken)
+	exported := call(box.server, "GET", "/api/v1/sessions/"+sessionID+"/export", "")
 	if exported.Code != http.StatusOK {
 		t.Fatalf("导出 = %d（%s）", exported.Code, exported.Body.String())
 	}
@@ -62,7 +62,7 @@ func TestSessionExportImportRoundTrip(t *testing.T) {
 	}
 
 	// 导入：新会话，消息原样、标题带着
-	imported := authCall(box.server, "POST", "/api/v1/sessions/import-json", raw, testSysToken)
+	imported := call(box.server, "POST", "/api/v1/sessions/import-json", raw)
 	if imported.Code != http.StatusCreated {
 		t.Fatalf("导入 = %d（%s）", imported.Code, imported.Body.String())
 	}
@@ -90,7 +90,7 @@ func TestSessionExportImportRoundTrip(t *testing.T) {
 	after := decodeBody[[]struct {
 		Role    string `json:"role"`
 		Content string `json:"content"`
-	}](t, authCall(box.server, "GET", "/api/v1/sessions/"+newID.Session.ID+"/messages", "", testSysToken))
+	}](t, call(box.server, "GET", "/api/v1/sessions/"+newID.Session.ID+"/messages", ""))
 	if len(after) != len(doc.Messages) {
 		t.Fatalf("导入消息数 = %d，要 %d", len(after), len(doc.Messages))
 	}
@@ -103,19 +103,19 @@ func TestSessionExportImportRoundTrip(t *testing.T) {
 
 // 导入的校验与闸门：role 不合法 ⇒ 400（说清第几条）、空 messages ⇒ 400、非 admin ⇒ 403。
 func TestSessionImportJSONValidation(t *testing.T) {
-	box := newDummySandboxWith(t, true)
-	bad := authCall(box.server, "POST", "/api/v1/sessions/import-json",
-		`{"version":1,"title":"x","messages":[{"role":"user","content":"a"},{"role":"system","content":"b"}]}`, testSysToken)
+	box := newDummySandbox(t)
+	bad := call(box.server, "POST", "/api/v1/sessions/import-json",
+		`{"version":1,"title":"x","messages":[{"role":"user","content":"a"},{"role":"system","content":"b"}]}`)
 	if bad.Code != http.StatusBadRequest || !strings.Contains(bad.Body.String(), "第 2 条") {
 		t.Fatalf("坏 role 该 400 且点名第几条：%d（%s）", bad.Code, bad.Body.String())
 	}
-	empty := authCall(box.server, "POST", "/api/v1/sessions/import-json", `{"version":1,"messages":[]}`, testSysToken)
+	empty := call(box.server, "POST", "/api/v1/sessions/import-json", `{"version":1,"messages":[]}`)
 	if empty.Code != http.StatusBadRequest {
 		t.Fatalf("空 messages 该 400：%d", empty.Code)
 	}
 	// 没给标题 ⇒ 首条 user 自动起名（与 ST 导入同口径）
-	noTitle := authCall(box.server, "POST", "/api/v1/sessions/import-json",
-		`{"version":1,"messages":[{"role":"user","content":"帮我写一首关于冬天的短诗"},{"role":"assistant","content":"好。"}]}`, testSysToken)
+	noTitle := call(box.server, "POST", "/api/v1/sessions/import-json",
+		`{"version":1,"messages":[{"role":"user","content":"帮我写一首关于冬天的短诗"},{"role":"assistant","content":"好。"}]}`)
 	if noTitle.Code != http.StatusCreated {
 		t.Fatalf("没标题的导入 = %d（%s）", noTitle.Code, noTitle.Body.String())
 	}
@@ -132,11 +132,11 @@ func TestSessionImportJSONValidation(t *testing.T) {
 // 本机没有那个 agent ⇒ **照绑 id**（软引用、不静默换 default_agent），回执里 agent_missing=true；
 // 渠道/模型同理照抄（本机没有也照抄）—— 偷换成缺省比"绑了个本机没有的"更坏（会悄悄改模型）。
 func TestSessionImportKeepsUnknownBindings(t *testing.T) {
-	box := newDummySandboxWith(t, true)
+	box := newDummySandbox(t)
 	doc := `{"version":2,"title":"搬来的会话","provider":"没人有这个渠道","model":"没人有这个模型",
 		"agent_id":"跑团主持人","agent_name":"跑团主持人（原机器）",
 		"messages":[{"role":"user","content":"继续上次的"},{"role":"assistant","content":"好。"}]}`
-	rec := authCall(box.server, "POST", "/api/v1/sessions/import-json", doc, testSysToken)
+	rec := call(box.server, "POST", "/api/v1/sessions/import-json", doc)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("导入 = %d（%s）", rec.Code, rec.Body.String())
 	}
@@ -159,9 +159,9 @@ func TestSessionImportKeepsUnknownBindings(t *testing.T) {
 
 // 比本程序新的 version ⇒ 400（自己的格式，别瞎猜字段意思）。
 func TestSessionImportRejectsNewerVersion(t *testing.T) {
-	box := newDummySandboxWith(t, true)
-	rec := authCall(box.server, "POST", "/api/v1/sessions/import-json",
-		`{"version":6,"messages":[{"role":"user","content":"a"}]}`, testSysToken)
+	box := newDummySandbox(t)
+	rec := call(box.server, "POST", "/api/v1/sessions/import-json",
+		`{"version":6,"messages":[{"role":"user","content":"a"}]}`)
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "version = 6") {
 		t.Fatalf("更新的 version 该 400 并说清：%d（%s）", rec.Code, rec.Body.String())
 	}

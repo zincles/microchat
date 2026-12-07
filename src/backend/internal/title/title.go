@@ -34,6 +34,7 @@ import (
 	"microchat/internal/macro"
 	"microchat/internal/model"
 	"microchat/internal/providers"
+	"microchat/internal/state"
 	"microchat/internal/statelang"
 	"microchat/internal/store"
 	"microchat/internal/task"
@@ -219,8 +220,6 @@ func (s *Service) generate(ctx context.Context, session model.Session, stop cont
 	if material == "" {
 		return Result{}, invalid("这条会话还没有可以起名字的正文（前几条消息剔掉 <state> 之后是空的）")
 	}
-	values := macroValues(s.Paths, session, agents)
-	material = macro.Render(material, values)
 
 	// 生效渠道 / 模型（2026-11-04 用户定的三档）：
 	//   global = 跟随全局设置（全局标题模型空 ⇒ 当前会话模型）
@@ -251,6 +250,12 @@ func (s *Service) generate(ctx context.Context, session model.Session, stop cont
 	default: // global（含旧配置的默认）
 		useGlobal()
 	}
+	prefs, err := config.LoadPrefs(s.Paths)
+	if err != nil {
+		return Result{}, &Error{Code: "internal", Message: "读界面配置失败：" + err.Error()}
+	}
+	values := state.MacroValues(prefs, agents, session.AgentID, modelID)
+	material = macro.Render(material, values)
 	backend := providers.SelectBackend(providerID, modelID, providersConfig)
 	if backend.Name == providers.BackendFallback {
 		return Result{}, invalid("这条会话没有可用的模型（渠道 %q 不在 providers.json 里，或模型名为空）："+
@@ -358,21 +363,6 @@ func agentLabel(agent config.Agent) string {
 	return agent.Name
 }
 
-// shortID：日志与状态行里认得出是哪个就够。
-func macroValues(paths config.Paths, session model.Session, agents config.AgentsConfig) map[string]string {
-	prefs, err := config.LoadPrefs(paths)
-	if err != nil {
-		prefs = config.DefaultPrefs()
-	}
-	agentName := ""
-	if agent, ok := agents.Get(session.AgentID); ok {
-		agentName = agent.Name
-		if strings.TrimSpace(agentName) == "" {
-			agentName = agent.ID
-		}
-	}
-	return macro.Values(prefs.UserName, agentName, session.Model)
-}
 
 func shortID(id string) string {
 	if len(id) > 8 {

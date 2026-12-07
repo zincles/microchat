@@ -25,14 +25,14 @@ func TestSessionThinkingLevel(t *testing.T) {
 	models := decodeBody[[]struct {
 		UpstreamID     string   `json:"upstream_id"`
 		ThinkingLevels []string `json:"thinking_levels"`
-	}](t, authCall(box.server, "GET", "/api/v1/models", "", testSysToken))
+	}](t, call(box.server, "GET", "/api/v1/models", ""))
 	if len(models) != 1 || len(models[0].ThinkingLevels) != 7 {
 		t.Fatalf("/models 没带思考能力：%+v", models)
 	}
 
 	// 建会话：显式 max 要落库并随响应回来。
-	made := authCall(box.server, "POST", "/api/v1/sessions",
-		`{"provider":"deepseek","model":"deepseek-flash","thinking_level":"max"}`, testSysToken)
+	made := call(box.server, "POST", "/api/v1/sessions",
+		`{"provider":"deepseek","model":"deepseek-flash","thinking_level":"max"}`)
 	if made.Code != http.StatusCreated {
 		t.Fatalf("建会话 = %d（%s）", made.Code, made.Body.String())
 	}
@@ -45,7 +45,7 @@ func TestSessionThinkingLevel(t *testing.T) {
 	}
 
 	// Copy 要原样带走（它是会话的一部分，不是模型临时状态）。
-	copied := authCall(box.server, "POST", "/api/v1/sessions/"+session.ID+"/copy", "", testSysToken)
+	copied := call(box.server, "POST", "/api/v1/sessions/"+session.ID+"/copy", "")
 	copiedSession := decodeBody[struct {
 		ID            string `json:"id"`
 		ThinkingLevel string `json:"thinking_level"`
@@ -55,25 +55,25 @@ func TestSessionThinkingLevel(t *testing.T) {
 	}
 
 	// PATCH：改值、清回默认、非法值拒绝。
-	patched := authCall(box.server, "PATCH", "/api/v1/sessions/"+session.ID, `{"thinking_level":"low"}`, testSysToken)
+	patched := call(box.server, "PATCH", "/api/v1/sessions/"+session.ID, `{"thinking_level":"low"}`)
 	if patched.Code != http.StatusOK || decodeBody[struct {
 		ThinkingLevel string `json:"thinking_level"`
 	}](t, patched).ThinkingLevel != "low" {
 		t.Fatalf("PATCH low = %d（%s）", patched.Code, patched.Body.String())
 	}
-	cleared := authCall(box.server, "PATCH", "/api/v1/sessions/"+session.ID, `{"thinking_level":""}`, testSysToken)
+	cleared := call(box.server, "PATCH", "/api/v1/sessions/"+session.ID, `{"thinking_level":""}`)
 	if cleared.Code != http.StatusOK || decodeBody[struct {
 		ThinkingLevel string `json:"thinking_level"`
 	}](t, cleared).ThinkingLevel != "" {
 		t.Fatalf("PATCH 清空 = %d（%s）", cleared.Code, cleared.Body.String())
 	}
-	if bad := authCall(box.server, "PATCH", "/api/v1/sessions/"+session.ID, `{"thinking_level":"ultra"}`, testSysToken); bad.Code != http.StatusUnprocessableEntity {
+	if bad := call(box.server, "PATCH", "/api/v1/sessions/"+session.ID, `{"thinking_level":"ultra"}`); bad.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("非法档位该 422，得到 %d（%s）", bad.Code, bad.Body.String())
 	}
 
 	// 草稿预演：选中的档位必须进请求体（预演 = 真发）。
-	preview := authCall(box.server, "POST", "/api/v1/outgoing",
-		`{"provider":"deepseek","model":"deepseek-flash","thinking_level":"medium","content":"你好"}`, testSysToken)
+	preview := call(box.server, "POST", "/api/v1/outgoing",
+		`{"provider":"deepseek","model":"deepseek-flash","thinking_level":"medium","content":"你好"}`)
 	if preview.Code != http.StatusOK {
 		t.Fatalf("草稿预演 = %d（%s）", preview.Code, preview.Body.String())
 	}
@@ -91,7 +91,7 @@ func TestSessionThinkingLevel(t *testing.T) {
 	if err := box.store.SetSessionThinking(session.ID, "low"); err != nil {
 		t.Fatal(err)
 	}
-	preview = authCall(box.server, "POST", "/api/v1/sessions/"+session.ID+"/outgoing", `{"content":"再说一句"}`, testSysToken)
+	preview = call(box.server, "POST", "/api/v1/sessions/"+session.ID+"/outgoing", `{"content":"再说一句"}`)
 	if preview.Code != http.StatusOK {
 		t.Fatalf("会话预演 = %d（%s）", preview.Code, preview.Body.String())
 	}

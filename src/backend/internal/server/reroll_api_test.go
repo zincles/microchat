@@ -5,14 +5,12 @@ package server
 // 以及四条错误口径（尾条不是 assistant ⇒ 400 / 闸门占着 ⇒ 409 / 位次越界或没盖住 ⇒ 400 / 没进模式 ⇒ 404）。
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
-	"microchat/internal/compact"
 	"microchat/internal/model"
 	"microchat/internal/reroll"
 	"microchat/internal/store"
@@ -265,28 +263,6 @@ func TestRerollRefusals(t *testing.T) {
 
 // ── 摘要重摇（`/reroll-summary`）────────────────────────────────────────────
 
-// summaryRoller：`reroll.SummaryGenerator` 的适配器 —— 形状照 `main.go` 那个同名件
-// （本任务只许碰这三个文件 ⇒ 适配器就地放测试里，把 server 手里那个 compact 接给 reroll）。
-type summaryRoller struct{ compact *compact.Service }
-
-func (r summaryRoller) RegenerateSummary(
-	ctx context.Context, session model.Session, summaryID string) (reroll.GeneratedSummary, error) {
-	generated, err := r.compact.RegenerateSummary(ctx, session, summaryID)
-	if err != nil {
-		return reroll.GeneratedSummary{}, err
-	}
-	return reroll.GeneratedSummary{
-		Text: generated.Text, Tokens: generated.Tokens, Provider: generated.Provider,
-		Model: generated.Model, PromptVersion: generated.PromptVersion, Usage: generated.Usage,
-	}, nil
-}
-
-// withSummaryReroll：把摘要那一趟真接上（`newDummySandbox` 只接了消息那一趟）。
-func (b *dummySandbox) withSummaryReroll() *dummySandbox {
-	b.server.rerolls.Summaries = summaryRoller{compact: b.server.compact}
-	return b
-}
-
 // seedRootSummary：造一条盖住 [beginIdx, endIdx]（1-based）的**消息级根摘要** —— 摘要重摇的目标。
 func (b *dummySandbox) seedRootSummary(t *testing.T, beginIdx, endIdx int, text string) model.Summary {
 	t.Helper()
@@ -359,7 +335,7 @@ func (b *dummySandbox) summaryText(t *testing.T, summaryID string) string {
 // TestRerollSummaryContract：摘要家族走一遍 —— 202 受理（目标 / 区间说清）、状态、切换（换正文）、
 // 按位次删（只剩一版 ⇒ 退出模式且不 apply）、显式退出 204。
 func TestRerollSummaryContract(t *testing.T) {
-	box := newDummySandbox(t).withSummaryReroll()
+	box := newDummySandbox(t)
 	box.send(t, "第一句话")
 	box.waitPhase(t, box.sessionID, "idle")
 	if len(box.messages(t)) != 2 {
@@ -449,7 +425,7 @@ func TestRerollSummaryContract(t *testing.T) {
 // TestRerollSummaryRefusals：摘要家族的拒绝口径 —— 缺 idx ⇒ 400、越界 / 没盖住 ⇒ 400、
 // 没进模式 ⇒ 404、位次不是正整数 ⇒ 400、switch 缺 idx ⇒ 422（与消息家族同形）、未知会话 ⇒ 404。
 func TestRerollSummaryRefusals(t *testing.T) {
-	box := newDummySandbox(t).withSummaryReroll()
+	box := newDummySandbox(t)
 	box.send(t, "第一句话")
 	box.waitPhase(t, box.sessionID, "idle")
 

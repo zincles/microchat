@@ -1,19 +1,28 @@
 package server
 
-// 测试公用的小工具（2026-11-01 从 `auth_api_test.go` 挪过来 —— 那个文件随鉴权一起删了，
-// 但 `decodeBody` 与 `authCall` 是**别的测试都在用**的，得留在这儿）。
-
 import (
 	"encoding/json"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"microchat/internal/config"
+	"microchat/internal/store"
 )
 
-// authCall：发一个请求（带 JSON 内容类型）。`token` 现在**没有用了** —— 鉴权已砍
-// （2026-11-01），留着这个参数只为不惊动那 90 多处调用点；新写的测试直接用 `call` 就行。
-func authCall(server *Server, method, path, body, token string) *httptest.ResponseRecorder {
-	_ = token
+func newTestStore(t *testing.T) (*store.Store, config.Paths) {
+	t.Helper()
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "microchat.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	return st, config.Paths{ConfigDir: dir, DataDir: dir}
+}
+
+func call(server *Server, method, path, body string) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(method, path, strings.NewReader(body))
 	request.Header.Set("content-type", "application/json")
 	recorder := httptest.NewRecorder()

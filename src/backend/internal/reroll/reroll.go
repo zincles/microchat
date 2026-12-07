@@ -23,13 +23,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"sync"
 	"time"
 
-	"microchat/internal/config"
 	"microchat/internal/model"
-	"microchat/internal/providers"
 	"microchat/internal/statelang"
 	"microchat/internal/store"
 	"microchat/internal/task"
@@ -38,12 +35,6 @@ import (
 
 // previewChars：界面预览留几个**字符**（中文按字节截会切出残字 ⇒ 用 `model.TitleFrom`）。
 const previewChars = 40
-
-// dummyReply：本地假上游（`kind: dummy`）吐的那句候选 —— 确定性、不联网，一眼认得出是假的。
-//
-// 与一轮对话那句**刻意不同**（`（测试用空模型·重摇）`）：dummy 下两版得能分得出来，
-// 否则"切了没切"在验收里看不出来。
-const dummyReply = "（测试用空模型·重摇）"
 
 // TargetKind：重摇模式**摇的是什么** —— 一类是那条 assistant 回复（消息级），一类是一条摘要在（摘要级）。
 //
@@ -146,13 +137,9 @@ func conflict(format string, args ...any) error {
 	return &Error{Code: "conflict", Message: fmt.Sprintf(format, args...)}
 }
 
-// Assembler：把"历史减去被重摇的那条回复"装配成这次要发的消息。
-//
-// **唯一实现是 `chat.Service`**（`RerollMessages`）—— 重摇不许自己拼一份装配：
-// 与一轮对话共用那条路（`assembleMessages`），否则"重摇发出去的东西"与"真发出去的东西"迟早漂移。
-// 接口在这儿定义 ⇒ `reroll` 与 `chat` 互不依赖（谁也不用 import 谁）。
-type Assembler interface {
-	RerollMessages(session model.Session) ([]providers.ChatMessage, error)
+// MessageGenerator 受理时装配普通聊天请求，返回只在内存中生成候选的后台工作。
+type MessageGenerator interface {
+	PrepareReroll(session model.Session, messages []model.Message) (func(context.Context, uint64, *task.Guard) (model.Message, *task.Guard, error), error)
 }
 
 // GeneratedSummary：一次"只生成、不落库"的摘要重摇产出（**消费方定义的形状**）。
@@ -166,6 +153,8 @@ type GeneratedSummary struct {
 	Model         string
 	PromptVersion int64
 	Usage         json.RawMessage
+	MaterialVersion store.SummaryMaterialVersion
+	Dirty           bool
 }
 
 // SummaryGenerator：摘要重摇那一趟要的生成器（接口在这儿定义 ⇒ `reroll` 不 import `compact`）。
@@ -176,10 +165,9 @@ type SummaryGenerator interface {
 // Service：重摇模式的唯一实现处。
 type Service struct {
 	Store  *store.Store
-	Paths  config.Paths
 	Turns  *turn.Registry
 	Tasks  *task.Registry
-	Roller Assembler
+	Roller MessageGenerator
 	// Summaries：摘要模式的生成器（消息模式不用它）。没接 ⇒ 摘要重摇那一趟报 internal。
 	Summaries SummaryGenerator
 
@@ -214,8 +202,8 @@ type list struct {
 	pendingIdx int
 }
 
-func New(st *store.Store, paths config.Paths, turns *turn.Registry, tasks *task.Registry, roller Assembler) *Service {
-	return &Service{Store: st, Paths: paths, Turns: turns, Tasks: tasks, Roller: roller,
+func New(st *store.Store, turns *turn.Registry, tasks *task.Registry, roller MessageGenerator) *Service {
+	return &Service{Store: st, Turns: turns, Tasks: tasks, Roller: roller,
 		lists: map[string]*list{}}
 }
 
@@ -230,11 +218,7 @@ type roll struct {
 	summaryID string
 	token     uint64
 	guard     *task.Guard
-	channel   config.Provider // 真发的渠道（dummy 除外；摘要模式不用 —— compact 自己选）
-	model     string
-	local     string // 非空 ⇒ 本地假上游，不联网
-	// storesReasoning：这个渠道要不要把"思考"留档（与一轮生成同一个判据：`store_reasoning`）。
-	storesReasoning bool
+	generate  func(context.Context, uint64, *task.Guard) (model.Message, *task.Guard, error)
 }
 
 // Enter：**进入重摇模式并立刻发起一次重摇**（202 那一套：受理即回，候选在后台摇）。
@@ -308,14 +292,19 @@ func (s *Service) prepare(session model.Session) (*roll, error) {
 	if err := s.busyConflict(session.ID); err != nil {
 		return nil, err
 	}
-	_, agents, providersConfig, err := config.Load(s.Paths)
+	// 先占闸，再读历史并定稿，候选目标与装配使用同一份消息。
+	token, err := s.Turns.BeginReroll(session.ID)
 	if err != nil {
-		// 读不出来就说读不出来：静默按默认跑会让"配了别的渠道"的人对着结果猜
-		return nil, &Error{Code: "internal", Message: "读配置失败：" + err.Error()}
+		return nil, conflict("这个会话还在生成中（或上一次重摇还没摇完）：等它跑完，或先按停止")
 	}
-	if agent, ok := agents.Get(session.AgentID); ok && agent.Kind == "flow" {
-		return nil, invalid("FlowAgent 不使用重摇；请用「重新生成」（它会用当前历史重跑整张图）")
+	prepared, err := s.prepareMessage(session, token)
+	if err != nil {
+		s.Turns.FinishReroll(session.ID, token, "")
 	}
+	return prepared, err
+}
+
+func (s *Service) prepareMessage(session model.Session, token uint64) (*roll, error) {
 	messages, err := s.Store.ListMessages(session.ID)
 	if err != nil {
 		return nil, err
@@ -330,21 +319,9 @@ func (s *Service) prepare(session model.Session) (*roll, error) {
 			"（那是重发，不是重摇）—— 先让它答完再摇，或者换个说法重发")
 	}
 
-	// 重摇只服务普通 Prompt Agent；FlowAgent 走 chat.Regenerate（见上面的明确拒绝）。
-	backend := providers.SelectBackend(session.Provider, session.Model, providersConfig)
-	local := ""
-	switch backend.Name {
-	case providers.BackendFallback:
-		return nil, invalid("这条会话没有可用的模型（渠道 %q 不在 providers.json 里，或模型名为空）："+
-			"重摇要真调一次上游 —— 先配好渠道，或把这条会话切到 dummy", session.Provider)
-	case providers.BackendDummy:
-		local = dummyReply
-	}
-
-	// **与生成共用同一把闸**：生成在跑、或上一次重摇还没摇完 ⇒ 409（不排队）
-	token, err := s.Turns.BeginReroll(session.ID)
+	generate, err := s.Roller.PrepareReroll(session, messages)
 	if err != nil {
-		return nil, conflict("这个会话还在生成中（或上一次重摇还没摇完）：等它跑完，或先按停止")
+		return nil, err
 	}
 	sessionID := session.ID
 	guard := s.Tasks.Begin(task.KindReroll, &sessionID, "重摇 · 会话 "+shortID(sessionID))
@@ -356,8 +333,7 @@ func (s *Service) prepare(session model.Session) (*roll, error) {
 	}
 	return &roll{
 		kind: TargetMessage, session: session, targetID: tail.ID, token: token, guard: guard,
-		channel: backend.Provider, model: session.Model, local: local,
-		storesReasoning: backend.StoresReasoning(),
+		generate: generate,
 	}, nil
 }
 
@@ -373,13 +349,7 @@ func (s *Service) seed(tail model.Message, token uint64) error {
 		// 新的一次重摇（上一次的候选说的不是这条尾巴了、或上一次摇的是另一类目标 ⇒ 直接换掉）
 		entry = &list{
 			sessionID: tail.SessionID, kind: TargetMessage, targetID: tail.ID, current: 1,
-			items: []RerolledMessage{{
-				SessionID: tail.SessionID, TargetMessageID: tail.ID,
-				RawText: tail.Content, Idx: 1, Exchanges: tail.Exchanges, Tools: tail.Tools, ToolsSnapshot: tail.ToolsSnapshot, Kind: tail.Kind, Status: tail.Status,
-				Usage: tail.Usage, DurationMS: tail.DurationMS,
-				Reasoning: tail.Reasoning, ReasoningMS: tail.ReasoningMS,
-				At: time.Now().UnixMilli(),
-			}},
+			items: []RerolledMessage{messageCandidate(tail, 1)},
 		}
 		s.lists[tail.SessionID] = entry
 	}
@@ -432,7 +402,19 @@ func (s *Service) prepareSummary(session model.Session, idx int) (*roll, error) 
 	sessionID := session.ID
 	guard := s.Tasks.Begin(task.KindReroll, &sessionID, "重摇摘要 · 会话 "+shortID(sessionID))
 	guard.Cancellable(func() { s.Turns.StopReroll(sessionID) })
-	if err := s.seedSummary(session, target, fromIdx, toIdx, token); err != nil {
+	base, version, err := s.Store.SummaryRerollBase(session.ID, target.ID)
+	if err != nil {
+		guard.Fail(err.Error())
+		s.Turns.FinishReroll(session.ID, token, err.Error())
+		return nil, err
+	}
+	if base.BeginIdx != nil {
+		fromIdx = *base.BeginIdx
+	}
+	if base.EndIdx != nil {
+		toIdx = *base.EndIdx
+	}
+	if err := s.seedSummary(session, base, version, fromIdx, toIdx, token); err != nil {
 		guard.Fail(err.Error())
 		s.Turns.FinishReroll(session.ID, token, err.Error())
 		return nil, err
@@ -490,7 +472,7 @@ func (s *Service) resolveRoot(sessionID string, messages []model.Message, messag
 // seedSummary：摘要模式那一半 —— 把这次的位次占下来；第一次进模式时**目标摘要当前那一版先占第一位**。
 //
 // 原文那一版记的是目标摘要**此刻**的 text / usage / tokens ⇒ "切回原文"就是把它换回去。
-func (s *Service) seedSummary(session model.Session, target model.Summary, fromIdx, toIdx int, token uint64) error {
+func (s *Service) seedSummary(session model.Session, target model.Summary, version store.SummaryMaterialVersion, fromIdx, toIdx int, token uint64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	entry := s.lists[session.ID]
@@ -499,6 +481,7 @@ func (s *Service) seedSummary(session model.Session, target model.Summary, fromI
 		seed := GeneratedSummary{
 			Text: target.Text, Tokens: int(target.Tokens), Provider: target.Provider,
 			Model: target.Model, PromptVersion: target.PromptVersion, Usage: target.Usage,
+			MaterialVersion: version, Dirty: target.Dirty,
 		}
 		entry = &list{
 			sessionID: session.ID, kind: TargetSummary, summaryID: target.ID,
@@ -538,74 +521,43 @@ func (s *Service) roll(ctx context.Context, prepared *roll) {
 		return
 	}
 
-	messages, err := s.Roller.RerollMessages(prepared.session)
-	if err != nil {
-		s.abort(prepared, err)
-		return
-	}
-	started := time.Now()
-	var firstTextAt time.Time
-	wire := providers.ForModel(prepared.channel, prepared.model, s.Store.ModelRoute)
-	result, err := providers.NewClient(wire).WithCallLog(string(task.KindReroll), s.Store.RecordCallLog).Chat(ctx, wire, providers.Request{
-		Model:     prepared.model,
-		Messages:  messages,
-		SessionID: sessionID, // 骑同一个会话 id（网关按它路由、前缀缓存也认它）
-	}, prepared.local, func(delta providers.Delta) {
-		// 候选也走流：进 turn 缓冲（token 对不上自然丢 —— 被顶掉的旧摇不准污染新的一摇）。
-		if delta.Text != "" {
-			if firstTextAt.IsZero() {
-				firstTextAt = time.Now()
-			}
-			s.Turns.AppendContent(sessionID, prepared.token, delta.Text)
-		}
-		if delta.Reasoning != "" {
-			s.Turns.AppendReasoning(sessionID, prepared.token, delta.Reasoning)
-		}
-	})
-	truncated := result.OutputTruncated()
-	if err != nil && !truncated {
-		s.abort(prepared, err)
-		return
-	}
-
-	durationMS := time.Since(started).Milliseconds()
-	candidate := RerolledMessage{
-		SessionID: sessionID, TargetMessageID: prepared.targetID,
-		RawText: result.Text, Usage: result.Usage, DurationMS: &durationMS, Exchanges: result.Archive(prepared.storesReasoning),
-		At: time.Now().UnixMilli(),
-	}
-	if truncated {
-		candidate.Status = model.MessageStatusTruncated
-	}
-	// 思考：与一轮生成同一条规矩 —— 渠道要留档才留（`store_reasoning`）；
-	// 流式起，思考读**缓冲**（`ThinkingOf`，与 chat 落档同一处），用时 = 受理 → 第一段正文。
-	if prepared.storesReasoning {
-		if reasoning := s.Turns.ThinkingOf(sessionID); strings.TrimSpace(reasoning) != "" {
-			candidate.Reasoning = reasoning
-			if !firstTextAt.IsZero() {
-				ms := firstTextAt.Sub(started).Milliseconds()
-				candidate.ReasoningMS = &ms
-			}
-		}
-	}
-	if !s.Turns.IsMine(sessionID, prepared.token) {
-		// 被按停 / 被顶掉：结果**丢掉**（候选也不留），别把它写到别人的账上
-		prepared.guard.Cancel()
+	message, guard, err := prepared.generate(ctx, prepared.token, prepared.guard)
+	defer guard.Interrupted()
+	if ctx.Err() != nil || !s.Turns.IsMine(sessionID, prepared.token) {
 		s.dropPending(prepared)
+		s.Turns.FinishReroll(sessionID, prepared.token, "")
+		guard.Cancel()
 		return
 	}
+	if err != nil && message.Status != model.MessageStatusTruncated {
+		s.dropPending(prepared)
+		s.Turns.FinishReroll(sessionID, prepared.token, err.Error())
+		guard.Fail(err.Error())
+		return
+	}
+	candidate := messageCandidate(message, 0)
 	if !s.land(prepared, candidate, nil) {
 		// 列表已经清了（退出模式 / 新消息）⇒ 这一版没人要
-		prepared.guard.Cancel()
+		s.dropPending(prepared)
+		guard.Cancel()
 		s.Turns.FinishReroll(sessionID, prepared.token, "")
 		return
 	}
 	if err != nil {
-		prepared.guard.Fail(err.Error())
+		guard.Fail(err.Error())
 	} else {
-		prepared.guard.Succeed()
+		guard.Succeed()
 	}
 	s.Turns.FinishReroll(sessionID, prepared.token, "")
+}
+
+func messageCandidate(message model.Message, idx int) RerolledMessage {
+	return RerolledMessage{
+		SessionID: message.SessionID, TargetMessageID: message.ID, Idx: idx, At: time.Now().UnixMilli(),
+		RawText: message.Content, Reasoning: message.Reasoning, ReasoningMS: message.ReasoningMS,
+		Usage: message.Usage, DurationMS: message.DurationMS, Kind: message.Kind, Status: message.Status,
+		Tools: message.Tools, ToolsSnapshot: message.ToolsSnapshot, Exchanges: message.Exchanges,
+	}
 }
 
 // rollSummary：摘要模式那半程 —— 借 `SummaryGenerator`（= compact 的"只生成、不落库"半程）重跑一次，
@@ -665,6 +617,9 @@ func (s *Service) land(prepared *roll, candidate RerolledMessage, version *Gener
 	defer s.mu.Unlock()
 	entry := s.lists[prepared.session.ID]
 	if entry == nil || entry.pendingToken != prepared.token {
+		return false
+	}
+	if prepared.kind == TargetMessage && !s.Turns.IsMine(prepared.session.ID, prepared.token) {
 		return false
 	}
 	candidate.Idx = entry.pendingIdx
@@ -926,41 +881,16 @@ func (s *Service) apply(item RerolledMessage) error {
 	return err
 }
 
-// applySummary：把摘要模式的第 `idx` 版**换回库里那条摘要** —— `store.ReplaceSummaryText`（就地换正文），
-// id / 覆盖区间 / parent / children 一概不动。
-//
-// `Dirty`：目标 `type=message`（DB 列名是历史：`source_kind`）⇒ `false`（刚重摇出来就是干净的）；
-// `type=summary` ⇒ **任一孩子脏**（用 `ListSummaries` 现算 —— 父盖着被改过的内容）。
-//
-// store 报 `ErrNotFound`（那条摘要没了 / 已经被并走了 ⇒ 守卫不符）⇒ 转成 reroll 的 not_found。
+// applySummary 切换时在写事务中比对生成材料。旧候选仍可阅读，但不能清掉过期标记。
 func (s *Service) applySummary(entry *list, idx int) error {
 	version := entry.versions[idx-1]
-	dirty := false
-	summaries, err := s.Store.ListSummaries(entry.sessionID)
-	if err != nil {
-		return err
-	}
-	for _, summary := range summaries {
-		if summary.ID != entry.summaryID {
-			continue
-		}
-		if summary.Type == model.TypeSummaries {
-			for _, child := range summaries {
-				if child.ParentSummaryID != nil && *child.ParentSummaryID == summary.ID && child.Dirty {
-					dirty = true
-					break
-				}
-			}
-		}
-		break
-	}
-	err = s.Store.ReplaceSummaryText(model.Summary{
+	err := s.Store.ReplaceSummaryCandidate(model.Summary{
 		ID: entry.summaryID, SessionID: entry.sessionID,
 		Text: version.Text, Tokens: int64(version.Tokens),
 		Provider: version.Provider, Model: version.Model,
 		PromptVersion: version.PromptVersion, Usage: version.Usage,
-		Dirty: dirty,
-	})
+		Dirty: version.Dirty,
+	}, version.MaterialVersion)
 	if err == nil {
 		return nil
 	}

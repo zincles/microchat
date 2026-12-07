@@ -114,14 +114,14 @@ func (s *Store) allMessagesFrom(q archiveQueryer, sessionID string) ([]model.Mes
 		return nil, err
 	}
 	IndexMessages(messages)
-	if err := s.attachToolsFrom(q, sessionID, messages); err != nil {
+	if err := attachToolsFrom(q, sessionID, messages); err != nil {
 		return nil, err
 	}
 	return messages, nil
 }
 
 // attachToolsFrom：同一查询事务读取消息工具记录，避免与正文快照错开。
-func (s *Store) attachToolsFrom(q archiveQueryer, sessionID string, messages []model.Message) error {
+func attachToolsFrom(q archiveQueryer, sessionID string, messages []model.Message) error {
 	if len(messages) == 0 {
 		return nil
 	}
@@ -130,8 +130,8 @@ func (s *Store) attachToolsFrom(q archiveQueryer, sessionID string, messages []m
 		        t.queries, t.sources, t.arguments, t.result, t.status, t.text_offset, t.created_at
 		   FROM message_tools t
 		   JOIN messages m ON m.id = t.message_id
-		  WHERE m.session_id = ?1
-		  ORDER BY t.message_id, t.seq`, sessionID)
+		  WHERE m.session_id = ?1 AND m.id BETWEEN ?2 AND ?3
+		  ORDER BY t.message_id, t.seq`, sessionID, messages[0].ID, messages[len(messages)-1].ID)
 	if err != nil {
 		return err
 	}
@@ -579,9 +579,10 @@ func (s *Store) ReplaceMessage(sessionID, messageID, content string, meta Messag
 	return finishMessageEditLocked(tx, sessionID, messageID, now)
 }
 
-// DeletionPlan：算出"删这条及之后"会动到什么（**只算不动**）。
-//
-// **一份计算**：预览（GET）与执行（DELETE）走的是它 —— 分成两条路，预览必然与真删漂移。
+// ErrDeletionConflict 表示会话末条消息已经与确认删除时不同。
+var ErrDeletionConflict = errors.New("deletion_conflict")
+
+// DeletionPlan 在同一个 SQLite 快照中预览删除目标及之后的消息。
 //
 // 语义：删【目标及其之后的全部消息】+【覆盖区间与这些消息**相交**的全部摘要】+【这些摘要的**全部祖先**】，
 // 再把幸存者里指向死摘要的指针收进 `Unlinked*`（执行时置空）。
@@ -589,12 +590,17 @@ func (s *Store) ReplaceMessage(sessionID, messageID, content string, meta Messag
 func (s *Store) DeletionPlan(sessionID, messageID string) (model.DeletionPlan, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.deletionPlan(sessionID, messageID)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return model.DeletionPlan{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	return s.deletionPlan(tx, sessionID, messageID)
 }
 
-// deletionPlan：**调用方持锁**（`ApplyDeletion` 的同门；也是"一份计算"的本体）。
-func (s *Store) deletionPlan(sessionID, messageID string) (model.DeletionPlan, error) {
-	messages, err := s.allMessages(sessionID)
+// deletionPlan 由预览和执行共用，消息和摘要均从调用方的事务读取。
+func (s *Store) deletionPlan(tx *sql.Tx, sessionID, messageID string) (model.DeletionPlan, error) {
+	messages, err := s.allMessagesFrom(tx, sessionID)
 	if err != nil {
 		return model.DeletionPlan{}, err
 	}
@@ -614,7 +620,7 @@ func (s *Store) deletionPlan(sessionID, messageID string) (model.DeletionPlan, e
 		doomedMessage[suffix[index].ID] = true
 	}
 
-	summaries, err := s.listSummaries(sessionID)
+	summaries, err := s.listSummariesFrom(tx, sessionID)
 	if err != nil {
 		return model.DeletionPlan{}, err
 	}
@@ -684,45 +690,54 @@ func (s *Store) deletionPlan(sessionID, messageID string) (model.DeletionPlan, e
 	}, nil
 }
 
-// ApplyDeletion：照计划动手 —— 一个事务里 ① 清指针 ② 删摘要 ③ 删消息。
-//
-// 顺序是刻意的：先清指针（它们指的行下一句就没了）→ 再删摘要 → 最后删消息；
-// 摘要先没了，就没有"指针指到已经不存在的东西上"的机会。
-func (s *Store) ApplyDeletion(plan model.DeletionPlan) error {
+// DeleteSuffix 在同一写事务中计算并执行删除计划，返回实际删除的内容。
+// expectedLastID 为空时按当前会话末条直接执行。
+func (s *Store) DeleteSuffix(sessionID, messageID, expectedLastID string) (model.DeletionPlan, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	tx, err := s.db.Begin()
+	tx, err := s.beginSessionWrite()
 	if err != nil {
-		return err
+		return model.DeletionPlan{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	plan, err := s.deletionPlan(tx, sessionID, messageID)
+	if err != nil {
+		return model.DeletionPlan{}, err
+	}
+	if expectedLastID != "" && plan.LastDeletedMessageID != expectedLastID {
+		return model.DeletionPlan{}, ErrDeletionConflict
+	}
+
 	// ① 清指针（幸存者 → 死摘要）
 	for _, id := range plan.UnlinkedMessageIDs {
 		if _, err := tx.Exec("UPDATE messages SET summary_id = NULL WHERE id = ?1 AND session_id = ?2",
-			id, plan.SessionID); err != nil {
-			return err
+			id, sessionID); err != nil {
+			return model.DeletionPlan{}, err
 		}
 	}
 	for _, id := range plan.UnlinkedSummaryIDs {
 		if _, err := tx.Exec("UPDATE summaries SET parent_summary_id = NULL WHERE id = ?1 AND session_id = ?2",
-			id, plan.SessionID); err != nil {
-			return err
+			id, sessionID); err != nil {
+			return model.DeletionPlan{}, err
 		}
 	}
 	// ② 删摘要：**一条语句删一整批**（父与子必须同批 —— 自引用外键在**语句末尾**才核；
 	//    逐条删就会出现"父先没了、孩子还指着它" ⇒ FOREIGN KEY constraint failed —— 实测踩过）。
-	if err := deleteBatch(tx, "summaries", plan.SessionID, plan.DeletedSummaryIDs); err != nil {
-		return err
+	if err := deleteBatch(tx, "summaries", sessionID, plan.DeletedSummaryIDs); err != nil {
+		return model.DeletionPlan{}, err
 	}
 	// ③ 删消息（后缀 ⇒ 不留洞 ⇒"最新一条"推得出来，不用额外维护什么）
-	if err := deleteBatch(tx, "messages", plan.SessionID, plan.DeletedMessageIDs); err != nil {
-		return err
+	if err := deleteBatch(tx, "messages", sessionID, plan.DeletedMessageIDs); err != nil {
+		return model.DeletionPlan{}, err
 	}
 	if _, err := tx.Exec("UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
-		nowMS(), plan.SessionID); err != nil {
-		return err
+		nowMS(), sessionID); err != nil {
+		return model.DeletionPlan{}, err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return model.DeletionPlan{}, err
+	}
+	return plan, nil
 }
 
 // deleteBatch：一条语句删掉一批 id（**一条语句**很关键：同批里的父与子要靠"语句末尾才核外键"

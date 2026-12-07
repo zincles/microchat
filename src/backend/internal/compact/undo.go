@@ -127,7 +127,7 @@ func UndoBlocker(summaries []model.Summary, summaryID string) string {
 
 // UndoSteps：撤销时要做的三步，**顺序就是语义**（别重排）。
 //
-// 为什么"顺序"值得写成具名常量：自引用外键在**语句末尾**才核（`ApplyDeletion` 上记着同一条），
+// 为什么"顺序"值得写成具名常量：自引用外键在**语句末尾**才核（`DeleteSuffix` 使用同一条顺序），
 // 所以"先把孩子的 parent 置空、再删这一条"不是风格问题 —— 反了就是
 // FOREIGN KEY constraint failed。store 照着这个顺序做，测试也钉住它。
 var UndoSteps = []string{

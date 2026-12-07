@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -149,9 +150,12 @@ func TestDeletionPlanFollowsTheCascade(t *testing.T) {
 		t.Fatalf("最后一条 = %q，想要 G", plan.LastDeletedMessageID)
 	}
 
-	// 执行 = 照同一份计划动手
-	if err := st.ApplyDeletion(plan); err != nil {
+	applied, err := st.DeleteSuffix(sessionID, f, plan.LastDeletedMessageID)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(applied, plan) {
+		t.Fatalf("实际删除计划 = %+v，预览 = %+v", applied, plan)
 	}
 	messages, err := st.ListMessages(sessionID)
 	if err != nil {
@@ -209,7 +213,7 @@ func TestDeletionPlanFromTheFirstMessage(t *testing.T) {
 	if plan.LastDeletedMessageID != c {
 		t.Fatalf("最后一条 = %q，想要 C", plan.LastDeletedMessageID)
 	}
-	if err := st.ApplyDeletion(plan); err != nil {
+	if _, err := st.DeleteSuffix(sessionID, a, plan.LastDeletedMessageID); err != nil {
 		t.Fatal(err)
 	}
 	if messages, _ := st.ListMessages(sessionID); len(messages) != 0 {
@@ -246,7 +250,7 @@ func TestDeletionPlanIgnoresIntervalLessSummaries(t *testing.T) {
 	if len(plan.DeletedSummaryIDs) != 0 {
 		t.Fatalf("没有区间的摘要不参与判定：%v", plan.DeletedSummaryIDs)
 	}
-	if err := st.ApplyDeletion(plan); err != nil {
+	if _, err := st.DeleteSuffix(sessionID, b, plan.LastDeletedMessageID); err != nil {
 		t.Fatal(err)
 	}
 	if summaries, _ := st.ListSummaries(sessionID); len(summaries) != 1 {
@@ -257,7 +261,7 @@ func TestDeletionPlanIgnoresIntervalLessSummaries(t *testing.T) {
 // **父摘要的 id 排在自己的孩子前面**（父先铸、孩子后铸 —— 人工造的常见形状）：
 // 逐条删摘要会"父先没了、孩子还指着它"⇒ 外键报错（真机上实测踩过，500）。
 // 一批删必须过（自引用外键在**语句末尾**才核）。
-func TestApplyDeletionSurvivesParentBeforeChildren(t *testing.T) {
+func TestDeleteSuffixSurvivesParentBeforeChildren(t *testing.T) {
 	st := openTemp(t)
 	sessionID := "01a00000-0000-7000-8000-000000000000"
 	a, b := "01a00000-0000-7000-8000-000000000001", "01a00000-0000-7000-8000-000000000002"
@@ -267,15 +271,12 @@ func TestApplyDeletionSurvivesParentBeforeChildren(t *testing.T) {
 	seedSummary(t, st, parent, sessionID, nil, a, b)
 	seedSummary(t, st, child, sessionID, &parent, a, b)
 
-	plan, err := st.DeletionPlan(sessionID, a)
+	plan, err := st.DeleteSuffix(sessionID, a, "")
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("父子同批删不该被外键拦住：%v", err)
 	}
 	if !sameIDs(plan.DeletedSummaryIDs, []string{parent, child}) {
 		t.Fatalf("父与子都该在名单里（按 id 排 ⇒ 父在前）：%v", plan.DeletedSummaryIDs)
-	}
-	if err := st.ApplyDeletion(plan); err != nil {
-		t.Fatalf("父子同批删不该被外键拦住：%v", err)
 	}
 	if summaries, _ := st.ListSummaries(sessionID); len(summaries) != 0 {
 		t.Fatalf("该清空：%+v", summaries)
@@ -295,6 +296,86 @@ func TestDeletionPlanRejectsForeignMessage(t *testing.T) {
 	if _, err := st.DeletionPlan(sessionID, "查无此消息"); err != ErrNotFound {
 		t.Fatalf("不存在的消息该 404：%v", err)
 	}
+}
+
+func TestDeleteSuffixAfterAnotherStoreWrites(t *testing.T) {
+	path := t.TempDir() + "/microchat.db"
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	writer, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = writer.Close() })
+
+	t.Run("末条变更拒绝旧确认", func(t *testing.T) {
+		const sessionID = "append"
+		seedSession(t, st, sessionID, "a1", "a2")
+		preview, err := st.DeletionPlan(sessionID, "a2")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := writer.InsertMessage(model.Message{
+			ID: "a3", SessionID: sessionID, Role: model.RoleUser, Content: "新消息",
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := st.DeleteSuffix(sessionID, "a2", preview.LastDeletedMessageID); !errors.Is(err, ErrDeletionConflict) {
+			t.Fatalf("末条变更应返回删除冲突：%v", err)
+		}
+		messages, err := writer.ListMessages(sessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := messageIDsOf(messages); !sameIDs(got, []string{"a1", "a2", "a3"}) {
+			t.Fatalf("冲突后应保留全部消息：%v", got)
+		}
+	})
+
+	t.Run("末条未变按新摘要计算级联", func(t *testing.T) {
+		const sessionID = "summarize"
+		seedSession(t, st, sessionID, "s1", "s2", "s3")
+		preview, err := st.DeletionPlan(sessionID, "s2")
+		if err != nil {
+			t.Fatal(err)
+		}
+		summary := model.Summary{
+			ID: "summary", SessionID: sessionID, Type: model.TypeMessages,
+			BeginMessageID: new("s1"), EndMessageID: new("s2"),
+			Text: "新摘要", Blocks: 1, Tokens: 5, SourceIDs: []string{"s1", "s2"},
+			Provider: "dummy", Model: "dummy", PromptVersion: 1, CreatedAt: 1,
+		}
+		if err := writer.RecordSummary(summary, summary.SourceIDs); err != nil {
+			t.Fatal(err)
+		}
+
+		applied, err := st.DeleteSuffix(sessionID, "s2", preview.LastDeletedMessageID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !sameIDs(applied.DeletedMessageIDs, []string{"s2", "s3"}) || applied.LastDeletedMessageID != "s3" ||
+			!sameIDs(applied.DeletedSummaryIDs, []string{summary.ID}) || !sameIDs(applied.UnlinkedMessageIDs, []string{"s1"}) {
+			t.Fatalf("实际执行的计划应包含新摘要和幸存消息的解链：%+v", applied)
+		}
+		messages, err := writer.ListMessages(sessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(messages) != 1 || messages[0].ID != "s1" || messages[0].SummaryID != nil {
+			t.Fatalf("应只保留已解链的 s1：%+v", messages)
+		}
+		summaries, err := writer.ListSummaries(sessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(summaries) != 0 {
+			t.Fatalf("新摘要应已删除：%+v", summaries)
+		}
+	})
 }
 
 // Copy：新 session + 消息与摘要一并复制；摘要**铸新 id**，消息上的 `summary_id`、摘要的

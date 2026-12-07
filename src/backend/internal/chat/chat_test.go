@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -23,10 +24,6 @@ import (
 	"microchat/internal/title"
 	"microchat/internal/turn"
 )
-
-// providersLastPayload / payloadURL：透一下 providers.LastSent（chat 测只断言 URL 后缀）。
-func providersLastPayload() (providers.LastPayload, bool) { return providers.LastSent() }
-func payloadURL(payload providers.LastPayload) string     { return payload.URL }
 
 // harness：一条会话 + 一份 providers.json + 三个登记表（真的走 Accept / run 这条路）。
 type harness struct {
@@ -152,7 +149,7 @@ func TestInvalidAgentsConfigRejectsChatOperations(t *testing.T) {
 			wantConfigError(err)
 			_, err = h.service.ContextUsage(h.session)
 			wantConfigError(err)
-			_, err = h.service.RerollMessages(h.session)
+			_, err = h.service.PrepareReroll(h.session, nil)
 			wantConfigError(err)
 			_, err = h.service.Regenerate(h.session)
 			wantConfigError(err)
@@ -181,7 +178,17 @@ type candidateOwnerFunc func(string)
 func (f candidateOwnerFunc) ClearMessages(sessionID string) { f(sessionID) }
 
 func TestAcceptUsesValidatedConfigSnapshot(t *testing.T) {
-	stub := newLocalSSEStub(t, 200, `data: {"choices":[{"delta":{"content":"好"}}]}`+"\n\n"+"data: [DONE]\n\n")
+	var sent atomic.Value
+	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("读取请求：%v", err)
+		}
+		sent.Store(string(body))
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(`data: {"choices":[{"delta":{"content":"好"}}]}`+"\n\n"+"data: [DONE]\n\n"))
+	}))
+	t.Cleanup(stub.Close)
 	h := newHarness(t, config.ProvidersConfig{Providers: []config.Provider{{
 		ID: "stub", Vendor: "custom", BaseURL: stub.URL,
 	}}}, "stub", "model")
@@ -211,9 +218,9 @@ func TestAcceptUsesValidatedConfigSnapshot(t *testing.T) {
 	if messages := h.settle(t); len(messages) != 2 || messages[1].Content != "好" {
 		t.Fatalf("expected reply using validated snapshot, got %+v", messages)
 	}
-	payload, ok := providersLastPayload()
-	if !ok || !strings.Contains(string(payload.Body), "快照 原角色 原用户") {
-		t.Fatalf("expected original agent and macro values, got %s", payload.Body)
+	body, _ := sent.Load().(string)
+	if !strings.Contains(body, "快照 原角色 原用户") {
+		t.Fatalf("expected original agent and macro values, got %s", body)
 	}
 	if _, err := h.service.PreviewWire(h.session, "下一句"); err == nil {
 		t.Fatal("the next operation must read and reject newly corrupted files")
@@ -573,7 +580,7 @@ func newLocalSSEStub(t *testing.T, status int, body string) *httptest.Server {
 }
 
 // Accept 里那一行查表：往 store 先塞一行 model_route 再 Accept ⇒ 假上游看到的 URL 以 /responses 结尾
-// （fake provider + last-payload 断言 protocol 进了 wire）。
+// 本地上游捕获实际请求路径。
 func TestAcceptRoutesByModelRouteTable(t *testing.T) {
 	var lastPath atomic.Value
 	lastPath.Store("")
@@ -604,13 +611,6 @@ func TestAcceptRoutesByModelRouteTable(t *testing.T) {
 	}
 	if path, _ := lastPath.Load().(string); path != "/v1/responses" {
 		t.Fatalf("protocol 该进 wire（URL 以 /responses 结尾）：path = %q", path)
-	}
-	payload, ok := providersLastPayload()
-	if !ok {
-		t.Fatal("发过就该留档")
-	}
-	if !strings.HasSuffix(payloadURL(payload), "/responses") {
-		t.Fatalf("last-payload 该是 /responses：%q", payloadURL(payload))
 	}
 }
 
@@ -811,7 +811,7 @@ func TestWireMessagesReplaysClientToolHistory(t *testing.T) {
 	outgoing := []state.Outgoing{{Role: state.RoleAssistant, Content: "", MessageID: &id, Tools: []model.MessageTool{{
 		Source: "client", ToolName: "web_search", ItemID: "call_1", Arguments: `{"query":"x"}`, Result: "result",
 	}}}, {Role: state.RoleUser, Content: "next"}}
-	got := wireMessages(outgoing, nil, nil)
+	got := wireMessages(outgoing, wireHistory{}, nil)
 	if len(got) != 3 {
 		t.Fatalf("messages = %+v", got)
 	}

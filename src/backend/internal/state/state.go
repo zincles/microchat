@@ -199,21 +199,25 @@ func foldRows(rows []OpRow) Tables {
 func foldStatements(statements []statelang.Statement) Tables {
 	tables := Tables{}
 	for _, statement := range statements {
-		if tables[statement.Table] == nil {
-			tables[statement.Table] = map[string]string{}
-		}
-		if clears(statement) {
-			delete(tables[statement.Table], statement.Key)
-			continue
-		}
-		tables[statement.Table][statement.Key] = *statement.Value
-	}
-	for name, table := range tables {
-		if len(table) == 0 {
-			delete(tables, name)
-		}
+		applyStatement(tables, statement)
 	}
 	return tables
+}
+
+func applyStatement(tables Tables, statement statelang.Statement) {
+	table := tables[statement.Table]
+	if clears(statement) {
+		delete(table, statement.Key)
+		if len(table) == 0 {
+			delete(tables, statement.Table)
+		}
+		return
+	}
+	if table == nil {
+		table = make(map[string]string)
+		tables[statement.Table] = table
+	}
+	table[statement.Key] = *statement.Value
 }
 
 // clears：这条语句是不是"把这个键清掉" —— `delete(键)`，或**赋成空值** `键 =`（§37）。
@@ -524,6 +528,35 @@ func RenderCurrentState(tables Tables) (string, bool) {
 		return "", false
 	}
 	return rendered, true
+}
+
+// RenderCurrentStatesAt renders the states at ascending message counts, using
+// the same indexing as StateAt. visit may reuse each scanned message's cleaned
+// body without parsing its state blocks again.
+func RenderCurrentStatesAt(messages []model.Message, positions []int, visit func(index int, cleaned string)) []string {
+	sections := make([]string, len(positions))
+	tables := Tables{}
+	var rendered string
+	next := 0
+	for i, count := range positions {
+		changed := false
+		for next < min(count, len(messages)) {
+			document := statelang.Scan(messages[next].Content)
+			for _, statement := range document.Statements {
+				applyStatement(tables, statement)
+			}
+			changed = changed || len(document.Statements) > 0
+			if visit != nil {
+				visit(next, document.Cleaned)
+			}
+			next++
+		}
+		if changed {
+			rendered, _ = RenderCurrentState(tables)
+		}
+		sections[i] = rendered
+	}
+	return sections
 }
 
 // ExpandChildren：

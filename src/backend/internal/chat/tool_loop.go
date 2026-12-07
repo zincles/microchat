@@ -10,16 +10,104 @@ import (
 	"unicode/utf8"
 
 	"microchat/internal/config"
+	"microchat/internal/macro"
 	"microchat/internal/model"
 	"microchat/internal/providers"
+	"microchat/internal/state"
 	"microchat/internal/statelang"
+	"microchat/internal/task"
 	"microchat/internal/turn"
 )
 
+type chatRound struct {
+	message     model.Message
+	guard       *task.Guard
+	firstTextAt time.Time
+}
+
+// 工具轮成功后交给调用方处理，再续传同一个请求。一轮生成立即归档，重摇只收集候选。
+func (s *Service) runChatRounds(ctx context.Context, sessionID string, token uint64, call preparedChat,
+	kind task.Kind, guard *task.Guard, completeTools func(int, model.Message) error) (chatRound, error) {
+	client := providers.NewClient(call.wire).WithCallLog(string(kind), s.Store.RecordCallLog)
+	request := call.request
+	snapshot := toolNames(request.Tools)
+	keepReasoning := call.backend.StoresReasoning()
+	reply, label := localReply(call.backend), "生成"
+	if kind == task.KindReroll {
+		label = "重摇"
+		if call.backend.Name == providers.BackendDummy {
+			reply = "（测试用空模型·重摇）"
+		}
+	}
+	inputKey := "messages"
+	if call.wire.EffectiveProtocol() == providers.ProtocolOpenAIResponse {
+		inputKey = "input"
+	}
+	_, overriddenInput := request.Override[inputKey]
+	for round := 0; ; round++ {
+		if round > 0 && kind == task.KindTurn {
+			s.Turns.NextStep(sessionID, token)
+		}
+		if guard == nil {
+			guard = s.Tasks.Begin(kind, &sessionID, label+" · 会话 "+shortID(sessionID))
+			guard.Cancellable(func() { s.Turns.StopToken(sessionID, token) })
+		}
+		started := time.Now()
+		progress := &roundProgress{turns: s.Turns, session: sessionID, token: token}
+		var result providers.Result
+		err := ctx.Err()
+		if err == nil {
+			result, err = client.Chat(ctx, call.wire, request, reply, progress.delta)
+		}
+		truncated := result.OutputTruncated()
+		if err == nil || truncated {
+			progress.finish(result)
+		}
+		if err == nil && !truncated && len(result.ToolCalls) != 0 {
+			switch {
+			case round == maxToolRounds:
+				err = fmt.Errorf("工具调用超过 %d 轮", maxToolRounds)
+			case overriddenInput:
+				err = fmt.Errorf("请求覆盖了 %s，无法回填本地工具结果", inputKey)
+			default:
+				err = call.tools.execute(ctx, result.ToolCalls, progress)
+			}
+		}
+		if ctx.Err() != nil && result.Exchange == nil {
+			result.Text, result.Reasoning = progress.text.String(), progress.reasoning.String()
+		}
+		message := generatedMessage(sessionID, result, progress.tools, snapshot, keepReasoning)
+		message.DurationMS = new(time.Since(started).Milliseconds())
+		if message.Reasoning != "" && !progress.firstTextAt.IsZero() {
+			message.ReasoningMS = new(progress.firstTextAt.Sub(started).Milliseconds())
+		}
+		if truncated {
+			message.Status = model.MessageStatusTruncated
+		}
+		last := chatRound{message: message, guard: guard, firstTextAt: progress.firstTextAt}
+		if err != nil || truncated || len(result.ToolCalls) == 0 {
+			return last, err
+		}
+		if err := ctx.Err(); err != nil {
+			return last, err
+		}
+		if err := completeTools(round, message); err != nil {
+			return last, err
+		}
+		// 本轮续传使用真实正文投影和内存中的原生输出，思考留档开关仅影响已归档历史。
+		continuation, _ := state.OutgoingMessage(message)
+		continuation.Content = macro.Render(continuation.Content, call.values)
+		continuation.Exchange = result.Exchange
+		request.Messages = appendWireMessage(request.Messages, continuation, result.Reasoning)
+		guard.Succeed()
+		guard = nil
+	}
+}
+
 // 同一份工具清单用于预演、声明、执行授权和留档。模型渠道与搜索执行渠道可分别选择。
 type turnTools struct {
-	declared []providers.Tool
-	executor providers.Provider
+	declared        []providers.Tool
+	executor        providers.Provider
 	replayReasoning bool
 }
 

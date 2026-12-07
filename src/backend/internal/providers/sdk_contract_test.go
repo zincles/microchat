@@ -216,6 +216,123 @@ func TestResponseRejectsPartialCalls(t *testing.T) {
 	}
 }
 
+func TestResponseTruncationKeepsSafeOutput(t *testing.T) {
+	const first = "先查。"
+	const last = "已经写出半句"
+	const final = `{"id":"resp_cut","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"usage":{"input_tokens":12,"output_tokens":20},"output":[` +
+		`{"type":"reasoning","id":"rs_done","status":"completed","encrypted_content":"opaque","summary":[{"type":"summary_text","text":"核对资料"}]},` +
+		`{"type":"message","id":"msg_1","phase":"commentary","content":[{"type":"output_text","text":"` + first + `"}]},` +
+		`{"type":"web_search_call","id":"ws_done","status":"completed","action":{"type":"search","query":"公开资料","sources":[{"type":"url","url":"https://example.com/source","title":"出处"}]}},` +
+		`{"type":"message","id":"msg_2","status":"incomplete","content":[{"type":"output_text","text":"` + last + `"}]},` +
+		`{"type":"web_search_call","id":"ws_open","status":"in_progress","action":{"type":"search","query":"仍在查"}},` +
+		`{"type":"reasoning","id":"rs_open","status":"incomplete","encrypted_content":"partial","summary":[{"type":"summary_text","text":"再查"}]},` +
+		`{"type":"function_call","id":"fc_open","call_id":"c_open","name":"lookup","status":"incomplete","arguments":"{"},` +
+		`{"type":"function_call","id":"fc_done","call_id":"c_done","name":"lookup","status":"completed","arguments":"{}"}]}`
+	const delta = `data: {"type":"response.output_text.delta","output_index":1,"item_id":"msg_1","delta":"` + first + `"}` + "\n\n"
+	const tail = `data: {"type":"response.output_text.delta","output_index":3,"item_id":"msg_2","delta":"` + last + `"}` + "\n\n"
+	for _, tc := range []struct {
+		name   string
+		deltas string
+		stream bool
+	}{
+		{name: "终帧补齐正文", deltas: delta, stream: true},
+		{name: "终帧正文已播出", deltas: delta + tail, stream: true},
+		{name: "终帧给出全部内容", stream: true},
+		{name: "非流式保留错误"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mediaType, body := "application/json", final
+			if tc.stream {
+				mediaType = "text/event-stream"
+				body = tc.deltas + `data: {"type":"response.incomplete","response":` + final + "}\n\n"
+			}
+			stub := newStubUpstream(t, http.StatusOK, mediaType, body)
+			p := Provider{ID: "test", Vendor: VendorOpenAI, Protocol: ProtocolOpenAIResponse, BaseURL: stub.baseURL()}
+			r := Request{Model: "test", SessionID: "s", Tools: []Tool{FunctionTool("lookup", "", json.RawMessage(`{"type":"object"}`))}}
+			client := NewClient(p)
+			var result Result
+			var err error
+			if tc.stream {
+				var live strings.Builder
+				result, err = client.Chat(t.Context(), p, r, "", func(d Delta) { live.WriteString(d.Text) })
+				if live.String() != first+last {
+					t.Fatalf("流式正文 = %q", live.String())
+				}
+			} else {
+				result, err = client.Complete(t.Context(), p, r, "")
+			}
+			var upstreamErr *UpstreamError
+			if !errors.As(err, &upstreamErr) || !strings.Contains(upstreamErr.Body, "max_output_tokens") || !result.OutputTruncated() {
+				t.Fatalf("截断结果 = %+v, %v", result, err)
+			}
+			if result.Text != first+last || result.Reasoning != "核对资料\n\n再查" || len(result.ToolCalls) != 0 {
+				t.Fatalf("截断输出 = %+v", result)
+			}
+			if len(result.ServerTools) != 1 {
+				t.Fatalf("终帧托管工具 = %+v", result.ServerTools)
+			}
+			tool := result.ServerTools[0]
+			if tool.ItemID != "ws_done" || tool.State != "completed" || tool.Query != "公开资料" || len(tool.Sources) != 1 ||
+				tool.Sources[0].URL != "https://example.com/source" || tool.Sources[0].Title != "出处" {
+				t.Fatalf("托管工具来源 = %+v", tool)
+			}
+			exchange := result.Exchange
+			var usage Usage
+			if err := json.Unmarshal(result.Usage, &usage); err != nil || usage.PromptTokens != 12 || usage.CompletionTokens != 20 ||
+				!bytes.Equal(exchange.Usage, result.Usage) || exchange.ResponseID != "resp_cut" {
+				t.Fatalf("截断用量 = %s, exchange = %+v, %v", result.Usage, exchange, err)
+			}
+			tools := []model.MessageTool{{Source: "server", ItemID: "ws_done"}}
+			exchange.LocateToolBodies(result.Text, tools)
+			if tools[0].BodyOffset == nil || *tools[0].BodyOffset != len(first) {
+				t.Fatalf("终帧托管工具位置 = %+v", tools[0])
+			}
+			r.Messages = []ChatMessage{{Role: "assistant", Content: result.Text, Exchange: result.Archive(true)[0]}}
+			replay, err := Build(p, r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer replay.Body.Close()
+			var request struct {
+				Input []struct {
+					Type    string
+					ID      string
+					Content string
+				}
+			}
+			if err := json.NewDecoder(replay.Body).Decode(&request); err != nil {
+				t.Fatal(err)
+			}
+			items := request.Input
+			if len(items) != 4 || items[0].Type != "reasoning" || items[0].ID != "rs_done" || items[1].Content != first ||
+				items[2].Type != "web_search_call" || items[2].ID != "ws_done" || items[3].Content != last {
+				t.Fatalf("截断回放项 = %+v", items)
+			}
+		})
+	}
+}
+
+func TestResponseTruncationKeepsStreamedOutput(t *testing.T) {
+	frames := []string{
+		`data: {"type":"response.reasoning_summary_text.delta","output_index":0,"delta":"思考片段"}`,
+		`data: {"type":"response.output_text.delta","output_index":1,"item_id":"msg1","delta":"半截正文"}`,
+		`data: {"type":"response.output_item.done","output_index":2,"item":{"type":"web_search_call","id":"ws1","status":"completed"}}`,
+		`data: {"type":"response.output_item.added","output_index":3,"item":{"type":"function_call","id":"fc1","call_id":"c1","name":"lookup","status":"in_progress"}}`,
+		`data: {"type":"response.function_call_arguments.delta","output_index":3,"item_id":"fc1","delta":"{"}`,
+		`data: {"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}`,
+	}
+	var live strings.Builder
+	result, err := readResponseStream(http.StatusOK, strings.NewReader(strings.Join(frames, "\n\n")+"\n\n"), func(d Delta) { live.WriteString(d.Text) })
+	if err == nil || !result.OutputTruncated() || result.Text != "半截正文" || live.String() != result.Text || result.Reasoning != "思考片段" ||
+		len(result.ToolCalls) != 0 || len(result.ServerTools) != 1 || result.ServerTools[0].ItemID != "ws1" {
+		t.Fatalf("纯增量截断输出 = %+v, 实时 = %q, 错误 = %v", result, live.String(), err)
+	}
+	items := result.Exchange.Items
+	if len(items) != 2 || items[0].ID != "msg1" || items[0].Text != result.Text || items[1].ID != "ws1" || len(items[1].Payload) == 0 {
+		t.Fatalf("纯增量截断回放项 = %+v", items)
+	}
+}
+
 func TestXAIResponsesHostedCustomSearch(t *testing.T) {
 	const search = `{"type":"custom_tool_call","id":"ct_x","call_id":"xs_search1","name":"x_keyword_search","input":"{\"query\":\"公开消息\"}"}`
 	const attachment = `{"type":"custom_tool_call","id":"ct_a","call_id":"as_search1","name":"pdf_search","input":"{}"}`

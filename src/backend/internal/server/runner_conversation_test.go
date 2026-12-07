@@ -116,7 +116,7 @@ func runnerConversationTestJob(t *testing.T, w *httptest.ResponseRecorder) strin
 }
 
 func TestRunnerConversationScope(t *testing.T) {
-	api := newDummySandboxWith(t, true).server.Handler()
+	api := newDummySandbox(t).server.Handler()
 	d := newConversationTestDevice(api)
 	other := newConversationTestDevice(api)
 	wantRunnerConversationCode(t, d.catalog(conversationCatalog), http.StatusNotFound)
@@ -159,7 +159,7 @@ func TestRunnerConversationScope(t *testing.T) {
 }
 
 func TestRunnerConversationRefreshCatalog(t *testing.T) {
-	d := newConversationTestDevice(newDummySandboxWith(t, true).server.Handler())
+	d := newConversationTestDevice(newDummySandbox(t).server.Handler())
 	d.heartbeat(t)
 	defer d.release(t)
 	const refresh = `{"action":"refresh_catalog"}`
@@ -184,7 +184,7 @@ func TestRunnerConversationRefreshCatalog(t *testing.T) {
 }
 
 func TestRunnerConversationDeleteCatalogBeforeResult(t *testing.T) {
-	d := newConversationTestDevice(newDummySandboxWith(t, true).server.Handler())
+	d := newConversationTestDevice(newDummySandbox(t).server.Handler())
 	d.heartbeat(t)
 	defer d.release(t)
 	const shared = `{"agents":[{"id":"omp","name":"OMP","status":"ready","workspaces":[{"id":"p1","name":"项目一","sessions":[{"id":"s1"}]}]},{"id":"codex","name":"Codex","status":"not_shared"}]}`
@@ -239,7 +239,7 @@ func TestRunnerConversationDeleteCatalogBeforeResult(t *testing.T) {
 }
 
 func TestRunnerOperationsRejectCrossOrigin(t *testing.T) {
-	d := newConversationTestDevice(newDummySandboxWith(t, true).server.Handler())
+	d := newConversationTestDevice(newDummySandbox(t).server.Handler())
 	d.register(t)
 	defer d.release(t)
 	job := runnerConversationTestJob(t, d.conversation(http.MethodPost, "", conversationPrompt))
@@ -280,7 +280,7 @@ func TestRunnerOperationsRejectCrossOrigin(t *testing.T) {
 }
 
 func TestRunnerConversationOneShotAndApprovals(t *testing.T) {
-	d := newConversationTestDevice(newDummySandboxWith(t, true).server.Handler())
+	d := newConversationTestDevice(newDummySandbox(t).server.Handler())
 	d.register(t)
 	defer d.release(t)
 	next := d.jobPath() + "/next"
@@ -373,7 +373,7 @@ func TestRunnerConversationOneShotAndApprovals(t *testing.T) {
 }
 
 func TestRunnerConversationRegistrationReplacement(t *testing.T) {
-	api := newDummySandboxWith(t, true).server.Handler()
+	api := newDummySandbox(t).server.Handler()
 	d := newConversationTestDevice(api)
 	d.register(t)
 	job := runnerConversationTestJob(t, d.conversation(http.MethodPost, "", conversationTuple))
@@ -409,7 +409,7 @@ func TestRunnerConversationRegistrationReplacement(t *testing.T) {
 }
 
 func TestRunnerRegistrationReplacementRejectsInFlightBodies(t *testing.T) {
-	d := newConversationTestDevice(newDummySandboxWith(t, true).server.Handler())
+	d := newConversationTestDevice(newDummySandbox(t).server.Handler())
 	d.register(t)
 	t.Cleanup(func() { d.release(t) })
 
@@ -476,7 +476,7 @@ func (body *blockedRunnerBody) Read(p []byte) (int, error) {
 
 
 func TestRunnerConversationLeaseAndExpiry(t *testing.T) {
-	d := newConversationTestDevice(newDummySandboxWith(t, true).server.Handler())
+	d := newConversationTestDevice(newDummySandbox(t).server.Handler())
 	synctest.Test(t, func(t *testing.T) {
 		d.register(t)
 		advance := func(duration time.Duration) {
@@ -520,7 +520,7 @@ func TestRunnerConversationLeaseAndExpiry(t *testing.T) {
 }
 
 func TestRunnerConversationStream(t *testing.T) {
-	api := newDummySandboxWith(t, true).server.Handler()
+	api := newDummySandbox(t).server.Handler()
 	d, other := newConversationTestDevice(api), newConversationTestDevice(api)
 	d.register(t)
 	defer d.release(t)

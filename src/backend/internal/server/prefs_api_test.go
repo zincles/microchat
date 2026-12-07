@@ -25,7 +25,7 @@ func prefsSandbox(t *testing.T) (*Server, config.Paths) {
 	t.Helper()
 	dir := t.TempDir()
 	paths := config.Paths{ConfigDir: dir, DataDir: dir}
-	return newTestServer(nil, paths), paths
+	return newTestServer(t, nil, paths), paths
 }
 
 func getPrefsView(t *testing.T, server *Server) PrefsView {
@@ -193,8 +193,8 @@ func TestPrefsThemeStyleAndColorMode(t *testing.T) {
 		t.Fatal(err)
 	}
 	legacy := getPrefsView(t, server)
-	if legacy.Prefs.Theme != "dark" || legacy.Prefs.ThemeStyle != "md3" || legacy.Defaults.ThemeStyle != "md3" {
-		t.Fatalf("旧偏好应保留暗色并采用 MD3：%+v", legacy.Prefs)
+	if legacy.Prefs.Theme != "dark" || legacy.Prefs.ThemeStyle != "miuix" || legacy.Defaults.ThemeStyle != "miuix" {
+		t.Fatalf("旧偏好应保留暗色并采用默认 Miuix 风格：%+v", legacy.Prefs)
 	}
 	for _, pair := range [...]struct{ style, mode string }{{"miuix", "dark"}, {"miuix", "auto"}, {"md3", "auto"}} {
 		body := `{"theme_style":"` + pair.style + `","theme":"` + pair.mode + `"}`

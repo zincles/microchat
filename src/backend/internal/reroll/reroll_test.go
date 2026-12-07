@@ -77,7 +77,7 @@ func newHarness(t *testing.T) *harness {
 	}
 	turns, tasks := turn.NewRegistry(), task.NewRegistry()
 	chatService := chat.New(st, paths, turns, tasks)
-	service := New(st, paths, turns, tasks, chatService)
+	service := New(st, turns, tasks, chatService)
 	chatService.Candidates = service // 与 main.go 同一条接线
 	return &harness{
 		service: service, chat: chatService, store: st, turns: turns, tasks: tasks,
@@ -372,7 +372,7 @@ func TestCandidatesDieOnNewMessageAndRestart(t *testing.T) {
 	}
 
 	// 重启：新的 Service（进程内的事实 ⇒ 列表本来就是空的）
-	fresh := New(h.store, h.paths, turn.NewRegistry(), task.NewRegistry(), h.chat)
+	fresh := New(h.store, turn.NewRegistry(), task.NewRegistry(), h.chat)
 	if state := fresh.State(h.sessionID, TargetMessage); state.Active || state.Count != 0 {
 		t.Fatalf("重启之后该是空的（只剩你选中的那版）：%+v", state)
 	}
@@ -386,11 +386,7 @@ func TestCandidatesDieWhenTailIsDeleted(t *testing.T) {
 		t.Fatalf("先摇出来两条：%+v", state)
 	}
 	tail := h.tail(t)
-	plan, err := h.store.DeletionPlan(h.sessionID, tail.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := h.store.ApplyDeletion(plan); err != nil {
+	if _, err := h.store.DeleteSuffix(h.sessionID, tail.ID, tail.ID); err != nil {
 		t.Fatal(err)
 	}
 	if state := h.service.State(h.sessionID, TargetMessage); state.Active || state.Count != 0 {
@@ -476,11 +472,16 @@ func TestBusyGateIsSharedWithTurn(t *testing.T) {
 type fakeGenerator struct {
 	calls int
 	err   error
+	store *store.Store
 }
 
-func (f *fakeGenerator) RegenerateSummary(_ context.Context, _ model.Session, _ string) (GeneratedSummary, error) {
+func (f *fakeGenerator) RegenerateSummary(_ context.Context, session model.Session, summaryID string) (GeneratedSummary, error) {
 	if f.err != nil {
 		return GeneratedSummary{}, f.err
+	}
+	_, version, err := f.store.SummaryRerollBase(session.ID, summaryID)
+	if err != nil {
+		return GeneratedSummary{}, err
 	}
 	f.calls++
 	return GeneratedSummary{
@@ -489,6 +490,7 @@ func (f *fakeGenerator) RegenerateSummary(_ context.Context, _ model.Session, _ 
 		// Provider/Model/PromptVersion 与"那一版"一起换 ⇒ `ReplaceSummaryText` 要它们
 		Provider: "fake", Model: "fake-model", PromptVersion: 7,
 		Usage: json.RawMessage(fmt.Sprintf(`{"prompt_tokens":%d}`, f.calls)),
+		MaterialVersion: version,
 	}, nil
 }
 
@@ -568,7 +570,7 @@ func (h *harness) enterSummary(t *testing.T, idx int) Accepted {
 func TestSummaryTargetResolvesToRootAndApply(t *testing.T) {
 	h := newHarness(t)
 	messages := h.pyramid(t)
-	h.service.Summaries = &fakeGenerator{}
+	h.service.Summaries = &fakeGenerator{store: h.store}
 
 	// 同树四个 idx 都指向 s3（同一目标）
 	for _, idx := range []int{1, 2, 3, 4} {
@@ -587,7 +589,7 @@ func TestSummaryTargetResolvesToRootAndApply(t *testing.T) {
 	}
 
 	// 进模式 = 两条：原文（目标摘要当前那一版）+ 摇出一版
-	h.service.Summaries = &fakeGenerator{} // 计数重置：下面的断言要从"候选 1"数起
+	h.service.Summaries = &fakeGenerator{store: h.store} // 计数重置：下面的断言要从候选 1 数起
 	accepted := h.enterSummary(t, 2)
 	state := accepted.State
 	if state.Count != 2 || state.CurrentIdx != 1 {
@@ -635,12 +637,21 @@ func TestSummaryTargetResolvesToRootAndApply(t *testing.T) {
 	if back := h.summary(t, "s3"); back.Text != "摘要根" || back.Tokens != 50 {
 		t.Fatalf("切回原文那版该连正文与 token 一起回来：%+v", back)
 	}
+	if _, err := h.store.UpdateMessage(h.sessionID, messages[0].ID, store.MessageEdit{Content: new("编辑后的正文")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.service.Switch(h.sessionID, TargetSummary, 2); err != nil {
+		t.Fatal(err)
+	}
+	if stale := h.summary(t, "s3"); !stale.Dirty {
+		t.Fatalf("切换旧候选清掉了过期标记：%+v", stale)
+	}
 }
 
 // ⑧ 未被摘要盖住的 idx / 越界 / 非正 ⇒ invalid（说清是哪一种）。
 func TestSummaryEnterRefusals(t *testing.T) {
 	h := newHarness(t)
-	h.service.Summaries = &fakeGenerator{}
+	h.service.Summaries = &fakeGenerator{store: h.store}
 	h.turn(t, "第一轮")
 	messages, err := h.store.ListMessages(h.sessionID)
 	if err != nil {
@@ -680,7 +691,7 @@ func TestSummaryEnterRefusals(t *testing.T) {
 func TestSummaryTargetMergedAwayGoesInactive(t *testing.T) {
 	h := newHarness(t)
 	h.pyramid(t)
-	h.service.Summaries = &fakeGenerator{}
+	h.service.Summaries = &fakeGenerator{store: h.store}
 	if accepted := h.enterSummary(t, 1); accepted.TargetSummaryID != "s3" {
 		t.Fatalf("该指向 s3：%q", accepted.TargetSummaryID)
 	}
@@ -707,7 +718,7 @@ func TestSummarySwitchTargetAndBusy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.service.Summaries = &fakeGenerator{}
+	h.service.Summaries = &fakeGenerator{store: h.store}
 	record := func(id string, begin, end string) {
 		t.Helper()
 		if err := h.store.RecordSummary(model.Summary{

@@ -15,7 +15,7 @@ func workspaceSessionRequest(action, params string) string {
 }
 
 func TestRunnerWorkspaceReadScope(t *testing.T) {
-	d := newConversationTestDevice(newDummySandboxWith(t, true).server.Handler())
+	d := newConversationTestDevice(newDummySandbox(t).server.Handler())
 	d.heartbeat(t)
 	defer d.release(t)
 	wantRunnerConversationCode(t, d.catalog(conversationCatalog), http.StatusNoContent)

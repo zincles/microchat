@@ -18,10 +18,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"microchat/internal/abilities"
 	"microchat/internal/blocks"
-	"microchat/internal/config"
 	"microchat/internal/model"
+	"microchat/internal/state"
 	"microchat/internal/store"
 	"microchat/internal/task"
 
@@ -107,15 +106,17 @@ type advancedChunkPlan struct {
 	messages   int
 }
 
-
 type advancedPlan struct {
-	mode        string
-	begin, end  int
-	chunks      []advancedChunkPlan
-	holes       []CoverageHole
-	stepBlocks  int
-	concurrency int
-	maxAttempts int
+	mode          string
+	begin, end    int
+	chunks        []advancedChunkPlan
+	holes         []CoverageHole
+	stepBlocks    int
+	concurrency   int
+	maxAttempts   int
+	messages      []model.Message
+	repairSources []model.Summary
+	config        compactConfig
 }
 
 // PreviewAdvanced：只算计划，不挂号、不调上游、不写库。
@@ -152,21 +153,11 @@ func previewOfPlan(plan *advancedPlan) AdvancedPreview {
 
 // planAdvanced：加载一次消息/摘要，校验能力开关，按块切 chunk；不调用上游。
 func (s *Service) planAdvanced(session model.Session, req AdvancedRequest) (*advancedPlan, error) {
-	_, agents, _, err := config.Load(s.Paths)
-	if err != nil {
-		return nil, &Error{Code: "internal", Message: "读配置失败：" + err.Error()}
-	}
-	agent, _ := agents.Resolve(session.AgentID)
-	setting := abilities.Resolve(agent, abilities.Compact)
-	if !setting.Enabled {
-		return nil, invalid("会话 %s 的 agent（%s）关掉了 compact 能力（abilities.compact.enabled = false）："+
-			"压缩不做就是不做，不会降级执行", shortID(session.ID), agentLabel(agent))
-	}
-	messages, err := s.Store.ListMessages(session.ID)
+	loaded, err := s.loadCompactConfig(session)
 	if err != nil {
 		return nil, err
 	}
-	summaries, err := s.Store.ListSummaries(session.ID)
+	messages, summaries, err := s.Store.SummaryHistory(session.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -192,7 +183,10 @@ func (s *Service) planAdvanced(session model.Session, req AdvancedRequest) (*adv
 	if attempts > 10 {
 		attempts = 10
 	}
-	plan := &advancedPlan{stepBlocks: step, concurrency: concurrency, maxAttempts: attempts}
+	plan := &advancedPlan{
+		stepBlocks: step, concurrency: concurrency, maxAttempts: attempts,
+		messages: messages, config: loaded,
+	}
 	if req.Repair {
 		plan.mode = "repair"
 		begin, end := req.BeginIdx-1, req.EndIdx-1
@@ -204,7 +198,7 @@ func (s *Service) planAdvanced(session model.Session, req AdvancedRequest) (*adv
 				len(messages), req.BeginIdx, req.EndIdx)
 		}
 		plan.begin, plan.end = begin, end
-		plan.holes = coverageHoles(messages, summaries, begin, end)
+		plan.holes, plan.repairSources = coverageHoles(messages, summaries, begin, end)
 		for _, hole := range plan.holes {
 			if err := appendChunks(plan, messages, all, hole.FromIdx-1, hole.ToIdx-1); err != nil {
 				return nil, err
@@ -229,30 +223,17 @@ func (s *Service) planAdvanced(session model.Session, req AdvancedRequest) (*adv
 	if err := appendChunks(plan, messages, all, begin, end); err != nil {
 		return nil, err
 	}
-	// 已经压过的区间不允许再走消息级（要合并得走普通合并；第一版高级压缩只吃原文）。
-	for index := begin; index <= end; index++ {
-		if messages[index].SummaryID != nil {
-			return nil, invalid("所选范围包含已压缩内容（第 %d 条）。请换一段未压缩的消息，或先处理已有的摘要。", index+1)
-		}
-	}
 	return plan, nil
 }
 
 // appendChunks：把一个消息区间按“完整块”切成若干 chunk。边界必须落在块边界上。
 func appendChunks(plan *advancedPlan, messages []model.Message, all []blocks.Block, begin, end int) error {
-	first, last := -1, -1
-	for index, block := range all {
-		if block.Begin == begin {
-			first = index
-		}
-		if block.End == end {
-			last = index
-		}
-	}
-	if first < 0 {
+	first := sort.Search(len(all), func(i int) bool { return all[i].Begin >= begin })
+	last := sort.Search(len(all), func(i int) bool { return all[i].End >= end })
+	if first == len(all) || all[first].Begin != begin {
 		return invalid("所选范围的起点不在对话段边界上。请调整起止位置（对话段不能被拆开）。")
 	}
-	if last < 0 {
+	if last == len(all) || all[last].End != end {
 		return invalid("所选范围的结尾不在对话段边界上。请调整起止位置（对话段不能被拆开）。")
 	}
 	if first > last {
@@ -261,17 +242,17 @@ func appendChunks(plan *advancedPlan, messages []model.Message, all []blocks.Blo
 	if last == len(all)-1 {
 		return invalid("最后一段对话还在继续，暂时不能压缩。请等它完成后再试。")
 	}
+	if err := ensureUncovered(messages, begin, end); err != nil {
+		return err
+	}
 	for start := first; start <= last; start += plan.stepBlocks {
 		stop := start + plan.stepBlocks - 1
 		if stop > last {
 			stop = last
 		}
-		span, err := messageRangeSpan(messages, all, all[start].Begin, all[stop].End)
-		if err != nil {
-			return err
-		}
 		plan.chunks = append(plan.chunks, advancedChunkPlan{
-			begin: span.Begin, end: span.End, blocks: span.Blocks, messages: len(span.Messages),
+			begin: all[start].Begin, end: all[stop].End,
+			blocks: stop - start + 1, messages: all[stop].End - all[start].Begin + 1,
 		})
 	}
 	return nil
@@ -279,13 +260,14 @@ func appendChunks(plan *advancedPlan, messages []model.Message, all []blocks.Blo
 
 // coverageHoles：同层已封段之间的空洞（不把头部 / 尾部未压区算进来）。
 // 用顶层摘要的区间合并；顶级摘要之间的 raw 区间才是“必须补”的洞。
-func coverageHoles(messages []model.Message, summaries []model.Summary, begin, end int) []CoverageHole {
+func coverageHoles(messages []model.Message, summaries []model.Summary, begin, end int) ([]CoverageHole, []model.Summary) {
 	positions := make(map[string]int, len(messages))
 	for index, message := range messages {
 		positions[message.ID] = index
 	}
 	type interval struct{ begin, end int }
 	intervals := make([]interval, 0, len(summaries))
+	var sources []model.Summary
 	for _, summary := range summaries {
 		if summary.ParentSummaryID != nil {
 			continue
@@ -304,9 +286,10 @@ func coverageHoles(messages []model.Message, summaries []model.Summary, begin, e
 			childEnd = end
 		}
 		intervals = append(intervals, interval{childBegin, childEnd})
+		sources = append(sources, summary)
 	}
 	if len(intervals) == 0 {
-		return nil
+		return nil, nil
 	}
 	sort.Slice(intervals, func(i, j int) bool { return intervals[i].begin < intervals[j].begin })
 	merged := make([]interval, 0, len(intervals))
@@ -329,7 +312,7 @@ func coverageHoles(messages []model.Message, summaries []model.Summary, begin, e
 			cursor = current.end + 1
 		}
 	}
-	return holes
+	return holes, sources
 }
 
 // StartAdvanced：受理一次高级作业。计划/校验在 202 前完成；生成在后台并发跑。
@@ -340,6 +323,10 @@ func (s *Service) StartAdvanced(session model.Session, req AdvancedRequest) (Adv
 	}
 	if len(plan.chunks) == 0 {
 		return AdvancedJob{}, invalid("没有可压缩的内容。")
+	}
+	settings, err := s.prepareGeneration(session, plan.config)
+	if err != nil {
+		return AdvancedJob{}, err
 	}
 	if _, err := s.Turns.BeginCompact(session.ID, len(plan.chunks), time.Now().UnixMilli()); err != nil {
 		return AdvancedJob{}, busy()
@@ -364,7 +351,7 @@ func (s *Service) StartAdvanced(session model.Session, req AdvancedRequest) (Adv
 	s.advBySession[session.ID] = job.ID
 	initial := snapshotAdvanced(job)
 	s.advMu.Unlock()
-	go s.runAdvanced(ctx, session, plan, job, cancelCause)
+	go s.runAdvanced(ctx, session, settings, plan, job, cancelCause)
 	return initial, nil
 }
 
@@ -425,7 +412,8 @@ func friendlyAdvancedError(err error) string {
 }
 
 // runAdvanced：一个父 Task 下并发跑 chunk；全部成功才进入 RecordSummaryBatch。
-func (s *Service) runAdvanced(ctx context.Context, session model.Session, plan *advancedPlan, job *AdvancedJob, cancel context.CancelCauseFunc) {
+func (s *Service) runAdvanced(ctx context.Context, session model.Session, settings *generationSettings, plan *advancedPlan, job *AdvancedJob, cancel context.CancelCauseFunc) {
+	defer cancel(nil)
 	title := "分段压缩 · 会话 " + shortID(session.ID)
 	if plan.mode == "repair" {
 		title = "补齐空档 · 会话 " + shortID(session.ID)
@@ -434,8 +422,10 @@ func (s *Service) runAdvanced(ctx context.Context, session model.Session, plan *
 	defer guard.Interrupted()
 	guard.Cancellable(func() { cancel(errAdvancedCanceled) })
 
-	summaries, snapshots, err := s.generateAdvanced(ctx, session, plan, job, cancel, guard.ID())
+	summaries, snapshots, err := s.generateAdvanced(ctx, prepareAdvanced(session, settings, plan), plan, job, cancel, guard.ID())
 	if err == nil {
+		end := plan.chunks[len(plan.chunks)-1].end
+		snapshots[0].History = store.CaptureSummaryHistory(plan.messages, plan.chunks[0].begin, end, plan.repairSources)
 		err = s.Store.RecordSummaryBatchContext(ctx, summaries, snapshots)
 		if err == nil && s.Notifier != nil {
 			s.Notifier.PublishSessionChanged(session.ID)
@@ -445,13 +435,13 @@ func (s *Service) runAdvanced(ctx context.Context, session model.Session, plan *
 		canceled := errors.Is(context.Cause(ctx), errAdvancedCanceled)
 		if canceled {
 			guard.Cancel()
-			s.finishAdvanced(job, "canceled", "", nil)
+			s.finishAdvanced(job, "canceled", "")
 			s.Turns.FinishCompact(session.ID, "canceled", "", "", 0, 0, 0, false)
 			return
 		}
 		message := friendlyAdvancedError(err)
 		guard.Fail(message)
-		s.finishAdvanced(job, "failed", message, nil)
+		s.finishAdvanced(job, "failed", message)
 		s.Turns.FinishCompact(session.ID, "error", "", message, 0, 0, 0, false)
 		return
 	}
@@ -463,16 +453,14 @@ func (s *Service) runAdvanced(ctx context.Context, session model.Session, plan *
 	for _, chunk := range plan.chunks {
 		blocksTotal += chunk.blocks
 	}
-	s.finishAdvanced(job, "done", "", summaries)
+	s.finishAdvanced(job, "done", "")
 	s.Turns.FinishCompact(session.ID, "done", summaryID, "", blocksTotal, from, to, false)
 }
 
-func (s *Service) finishAdvanced(job *AdvancedJob, state, message string, summaries []model.Summary) {
+func (s *Service) finishAdvanced(job *AdvancedJob, state, message string) {
 	s.advMu.Lock()
 	defer s.advMu.Unlock()
-	if job.State != "running" {
-		// cancel 端点只发 ctx 取消，不提前改状态；这里仍是 running。
-	}
+	job.cancel = nil
 	job.State = state
 	job.Error = message
 	now := time.Now().UnixMilli()
@@ -489,10 +477,41 @@ func (s *Service) finishAdvanced(job *AdvancedJob, state, message string, summar
 			job.Chunks[index].State = "canceled"
 		}
 	}
-	_ = summaries
 }
 
-func (s *Service) generateAdvanced(ctx context.Context, session model.Session, plan *advancedPlan, job *AdvancedJob, cancel context.CancelCauseFunc, parentID string) ([]model.Summary, []store.SummaryCommitSnapshot, error) {
+// prepareAdvanced renders all boundary states in one walk through the shared
+// history. Chunks reuse the same configuration and cleaned bodies on retries.
+func prepareAdvanced(session model.Session, settings *generationSettings, plan *advancedPlan) []prepared {
+	positions := make([]int, 0, len(plan.chunks)*2)
+	totalMessages := 0
+	for _, chunk := range plan.chunks {
+		positions = append(positions, chunk.begin, chunk.end+1)
+		totalMessages += chunk.messages
+	}
+	cleaned := make([]string, totalMessages)
+	offset := 0
+	chunkIndex := 0
+	sections := state.RenderCurrentStatesAt(plan.messages, positions, func(index int, body string) {
+		if index > plan.chunks[chunkIndex].end {
+			offset += plan.chunks[chunkIndex].messages
+			chunkIndex++
+		}
+		if begin := plan.chunks[chunkIndex].begin; index >= begin {
+			cleaned[offset+index-begin] = body
+		}
+	})
+	preparedChunks := make([]prepared, len(plan.chunks))
+	offset = 0
+	for index, chunk := range plan.chunks {
+		resolved := span{Begin: chunk.begin, End: chunk.end, Blocks: chunk.blocks, Messages: plan.messages[chunk.begin : chunk.end+1]}
+		preparedChunks[index] = newPrepared(session, settings, resolved, chunk.blocks,
+			sections[index*2], sections[index*2+1], cleaned[offset:offset+chunk.messages])
+		offset += chunk.messages
+	}
+	return preparedChunks
+}
+
+func (s *Service) generateAdvanced(ctx context.Context, preparedChunks []prepared, plan *advancedPlan, job *AdvancedJob, cancel context.CancelCauseFunc, parentID string) ([]model.Summary, []store.SummaryCommitSnapshot, error) {
 	results := make([]model.Summary, len(plan.chunks))
 	snapshots := make([]store.SummaryCommitSnapshot, len(plan.chunks))
 	var next int64
@@ -513,7 +532,8 @@ func (s *Service) generateAdvanced(ctx context.Context, session model.Session, p
 					return
 				}
 				s.setChunkState(job, index, "running", 0, "")
-				summary, snapshot, err := s.runAdvancedChunk(ctx, session, plan.chunks[index], job, index, plan.maxAttempts, parentID)
+				prepared := &preparedChunks[index]
+				summary, err := s.runAdvancedChunk(ctx, prepared, job, index, plan.maxAttempts, parentID)
 				if err != nil {
 					s.setChunkState(job, index, "failed", 0, err.Error())
 					errMu.Lock()
@@ -525,7 +545,7 @@ func (s *Service) generateAdvanced(ctx context.Context, session model.Session, p
 					return
 				}
 				results[index] = summary
-				snapshots[index] = snapshot
+				snapshots[index] = commitSnapshotOf(prepared)
 				s.setChunkState(job, index, "done", 0, "")
 			}
 		}()
@@ -542,58 +562,54 @@ func (s *Service) generateAdvanced(ctx context.Context, session model.Session, p
 
 // runAdvancedChunk：一个 chunk 在父 Job 下挂一个**子 Task**（面板里 Job + 3 Task 的来源）。
 // 子 Task 只管这一发上游请求；取消仍由父 Job 的 ctx 统一裁决。
-func (s *Service) runAdvancedChunk(ctx context.Context, session model.Session, chunk advancedChunkPlan, job *AdvancedJob, index, maxAttempts int, parentID string) (model.Summary, store.SummaryCommitSnapshot, error) {
-	child := s.Tasks.BeginChild(task.KindCompact, &session.ID,
-		fmt.Sprintf("压缩第 %d 段 · 第 %d–%d 条", index+1, chunk.begin+1, chunk.end+1), parentID)
+func (s *Service) runAdvancedChunk(ctx context.Context, p *prepared, job *AdvancedJob, index, maxAttempts int, parentID string) (model.Summary, error) {
+	child := s.Tasks.BeginChild(task.KindCompact, &p.session.ID,
+		fmt.Sprintf("压缩第 %d 段 · 第 %d–%d 条", index+1, p.span.Begin+1, p.span.End+1), parentID)
 	defer child.Interrupted()
-	summary, snapshot, err := s.generateChunkWithRetry(ctx, session, chunk, job, index, maxAttempts)
+	generated, err := s.generateChunkWithRetry(ctx, p, job, index, maxAttempts)
 	if err == nil {
-		child.Succeed()
-		return summary, snapshot, nil
+		var summary model.Summary
+		summary, _, err = s.buildSummary(p, generated)
+		if err == nil {
+			child.Succeed()
+			return summary, nil
+		}
 	}
 	if errors.Is(context.Cause(ctx), errAdvancedCanceled) {
 		child.Cancel()
 	} else {
 		child.Fail(friendlyAdvancedError(err))
 	}
-	return model.Summary{}, store.SummaryCommitSnapshot{}, err
+	return model.Summary{}, err
 }
 
-func (s *Service) generateChunkWithRetry(ctx context.Context, session model.Session, chunk advancedChunkPlan, job *AdvancedJob, index, maxAttempts int) (model.Summary, store.SummaryCommitSnapshot, error) {
-	var lastErr error
-	for attempt := 1; attempt <= maxAttempts; attempt++ {
-		if ctx.Err() != nil {
-			return model.Summary{}, store.SummaryCommitSnapshot{}, ctx.Err()
+func (s *Service) generateChunkWithRetry(ctx context.Context, p *prepared, job *AdvancedJob, index, maxAttempts int) (generatedText, error) {
+	request, err := wireFor(p)
+	if err != nil {
+		return generatedText{}, err
+	}
+	for attempt := 1; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return generatedText{}, err
 		}
-		// prepare 每次重试都重新读库：上游期间如果有人改了消息，后面的 prepare/提交会拒绝。
-		prepared, err := s.prepare(session, Request{BeginIdx: chunk.begin + 1, EndIdx: chunk.end + 1})
-		if err != nil {
-			return model.Summary{}, store.SummaryCommitSnapshot{}, err
-		}
-		generated, err := s.generateText(ctx, prepared)
+		generated, err := s.completeSummary(ctx, p, request)
 		if err == nil {
-			summary, _, err := s.buildSummary(prepared, generated)
-			if err != nil {
-				return model.Summary{}, store.SummaryCommitSnapshot{}, err
-			}
-			return summary, commitSnapshotOf(prepared), nil
+			return generated, nil
 		}
-		lastErr = err
 		if ctx.Err() != nil {
-			return model.Summary{}, store.SummaryCommitSnapshot{}, ctx.Err()
+			return generatedText{}, ctx.Err()
 		}
-		if !retryableCompactError(err) || attempt == maxAttempts {
-			return model.Summary{}, store.SummaryCommitSnapshot{}, err
+		if !retryableCompactError(err) || attempt >= maxAttempts {
+			return generatedText{}, err
 		}
 		s.setChunkAttempts(job, index, attempt+1)
 		delay := time.Duration(attempt) * 250 * time.Millisecond
 		select {
 		case <-ctx.Done():
-			return model.Summary{}, store.SummaryCommitSnapshot{}, ctx.Err()
+			return generatedText{}, ctx.Err()
 		case <-time.After(delay):
 		}
 	}
-	return model.Summary{}, store.SummaryCommitSnapshot{}, lastErr
 }
 
 func retryableCompactError(err error) bool {

@@ -1,8 +1,12 @@
 package providers
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -39,9 +43,6 @@ func TestLocalDummyStreamsDeterministically(t *testing.T) {
 	if elapsed := time.Since(started); elapsed < localFirstDelay {
 		t.Fatalf("本地假上游该先「想」一下再吐（耗时 %s）", elapsed)
 	}
-	if last, ok := LastSent(); !ok || !strings.HasSuffix(last.URL, "/chat/completions") {
-		t.Fatalf("本地路径也要留档（调试页看得到本来会发什么）：%+v（%v）", last, ok)
-	}
 }
 
 // 本地假上游同样**可以被按停**：ctx 一取消就退出，不留半句。
@@ -60,34 +61,59 @@ func TestLocalDummyStopsOnCancel(t *testing.T) {
 	}
 }
 
-// **发之前**先留档（含请求头，密钥打码）—— `/debug/last-payload` 靠它，之前它一直是空的。
-func TestLastPayloadIsRecordedBeforeSending(t *testing.T) {
-	stub := newStubUpstream(t, 200, "text/event-stream", "data: {\"choices\":[{\"delta\":{\"content\":\"好\"}}]}\n\ndata: [DONE]\n\n")
-	provider := Provider{
-		ID: "stub", Vendor: VendorOpenCodeGo, BaseURL: stub.baseURL(), APIKey: "sk-super-secret",
+func TestPreviewMatchesUpstreamRequestAndRedactsKey(t *testing.T) {
+	type capturedRequest struct {
+		method, uri, auth, session string
+		body                       []byte
 	}
-	session := "01a0e965-4156-741d-a8bd-5e16f28eb90d"
-	if _, err := NewClient(provider).Chat(context.Background(), provider, Request{
-		Model: "deepseek-v4.1-flash", SessionID: session,
+	requests := make(chan capturedRequest, 2)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("读取上游请求体：%v", err)
+			http.Error(w, "bad request body", http.StatusBadRequest)
+			return
+		}
+		requests <- capturedRequest{
+			method: r.Method, uri: r.RequestURI, auth: r.Header.Get("Authorization"),
+			session: r.Header.Get("X-Opencode-Session"), body: body,
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"好\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	t.Cleanup(upstream.Close)
+	provider := Provider{ID: "stub", Vendor: VendorOpenCodeGo, BaseURL: upstream.URL + "/v1", APIKey: "fixture-key"}
+	request := Request{
+		Model: "deepseek-v4.1-flash", SessionID: "01a0e965-4156-741d-a8bd-5e16f28eb90d", Stream: true,
 		Messages: []ChatMessage{{Role: "user", Content: "在吗"}},
-	}, "", nil); err != nil {
+	}
+	preview, err := Preview(provider, request, nil)
+	if err != nil {
 		t.Fatal(err)
 	}
-	payload, ok := LastSent()
-	if !ok {
-		t.Fatal("发过就该留档")
+	if len(requests) != 0 {
+		t.Fatal("预演不应请求上游")
 	}
-	if payload.Method != "POST" || !strings.HasSuffix(payload.URL, "/chat/completions") {
-		t.Fatalf("载荷 = %+v", payload)
+	if preview.Headers["Authorization"] != "Bearer ***" {
+		t.Fatalf("预演应脱敏密钥：%q", preview.Headers["Authorization"])
 	}
-	// 头也要回显（网关拒的往往是头不是体）—— 但密钥必须打码
-	if payload.Headers["Authorization"] != "Bearer ***" {
-		t.Fatalf("密钥该打码：%q", payload.Headers["Authorization"])
+	if !strings.Contains(string(preview.Body), `"stream":true`) {
+		t.Fatalf("预演体应为流式：%s", preview.Body)
 	}
-	if payload.Headers["X-Opencode-Session"] != session {
-		t.Fatalf("会话头该原样（就是调用的 SessionID）：%q", payload.Headers["X-Opencode-Session"])
+	if _, err := NewClient(provider).Chat(context.Background(), provider, request, "", nil); err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(string(payload.Body), `"stream":true`) {
-		t.Fatalf("体里该是流式：%s", payload.Body)
+	if len(requests) != 1 {
+		t.Fatalf("上游收到 %d 次请求，期望 1 次", len(requests))
+	}
+	sent := <-requests
+	if sent.auth != "Bearer fixture-key" || sent.session != request.SessionID {
+		t.Fatalf("上游鉴权或会话头不符：%+v", sent)
+	}
+	if sent.method != http.MethodPost || sent.uri != "/v1/chat/completions" ||
+		preview.Method != sent.method || preview.URL != upstream.URL+sent.uri ||
+		preview.Headers["X-Opencode-Session"] != sent.session || !bytes.Equal(preview.Body, sent.body) {
+		t.Fatalf("预演与实发请求不一致\n预演：%s %s %s\n实发：%s %s %s",
+			preview.Method, preview.URL, preview.Body, sent.method, sent.uri, sent.body)
 	}
 }

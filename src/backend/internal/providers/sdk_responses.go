@@ -193,26 +193,14 @@ func responseResult(vendor Vendor, reply *responses.Response) (Result, error) {
 	if reason == "" {
 		reason = "completed"
 	}
+	truncated := reason == "incomplete" && reply.Error.Message == "" && reply.IncompleteDetails.Reason == "max_output_tokens"
+	var terminalErr error
 	if reply.Error.Message != "" || reason != "completed" {
-		var partial Result
-		if reason == "incomplete" && reply.Error.Message == "" && reply.IncompleteDetails.Reason == "max_output_tokens" {
-			partial = newResult(reply.ID, "max_output_tokens")
-			partial.Usage = NormalizeUsage([]byte(reply.Usage.RawJSON()))
-			var text, reasoning strings.Builder
-			for _, item := range reply.Output {
-				appendResponseText(&text, item)
-				if item.Type == "reasoning" {
-					for _, summary := range item.Summary {
-						if reasoning.Len() != 0 {
-							reasoning.WriteString("\n\n")
-						}
-						reasoning.WriteString(summary.Text)
-					}
-				}
-			}
-			partial.Text, partial.Reasoning = text.String(), reasoning.String()
+		terminalErr = &UpstreamError{Status: http.StatusOK, Body: snippet(fmt.Sprintf("response.%s %s %s %s", reason, reply.Error.Code, reply.Error.Message, reply.IncompleteDetails.Reason))}
+		if !truncated {
+			return Result{}, terminalErr
 		}
-		return partial, &UpstreamError{Status: http.StatusOK, Body: snippet(fmt.Sprintf("response.%s %s %s %s", reason, reply.Error.Code, reply.Error.Message, reply.IncompleteDetails.Reason))}
+		reason = "max_output_tokens"
 	}
 	result := newResult(reply.ID, reason)
 	result.Usage = NormalizeUsage([]byte(reply.Usage.RawJSON()))
@@ -223,7 +211,9 @@ func responseResult(vendor Vendor, reply *responses.Response) (Result, error) {
 			for _, c := range item.Content {
 				switch c.Type {
 				case "refusal":
-					return Result{}, &UpstreamError{Status: http.StatusOK, Body: snippet("response.refusal: " + c.Refusal)}
+					if !truncated {
+						return Result{}, &UpstreamError{Status: http.StatusOK, Body: snippet("response.refusal: " + c.Refusal)}
+					}
 				case "output_text":
 					part.Text += c.Text
 				}
@@ -231,12 +221,19 @@ func responseResult(vendor Vendor, reply *responses.Response) (Result, error) {
 			part.Phase = string(item.Phase)
 			result.Text += part.Text
 		case "function_call":
+			// 截断时不执行本地调用，即使终帧带有完整参数。
+			if truncated {
+				continue
+			}
 			if item.Status != "" && item.Status != "completed" {
 				return Result{}, fmt.Errorf("providers: 调用 %q 仍处于 %s", item.CallID, item.Status)
 			}
 			part.CallID = item.CallID
 			result.ToolCalls = append(result.ToolCalls, ToolCall{ID: item.CallID, Name: item.Name, Arguments: item.Arguments.OfString})
 		case "computer_call", "local_shell_call", "apply_patch_call", "mcp_approval_request":
+			if truncated {
+				continue
+			}
 			return Result{}, fmt.Errorf("providers: 上游请求的 %q 需要专用执行器", item.Type)
 		case "reasoning":
 			for _, summary := range item.Summary {
@@ -245,9 +242,16 @@ func responseResult(vendor Vendor, reply *responses.Response) (Result, error) {
 				}
 				result.Reasoning += summary.Text
 			}
+			// 思考摘要可以展示，未完成的原生思考项不能续传。
+			if truncated && item.Status != "" && item.Status != "completed" {
+				continue
+			}
 			part.Payload = json.RawMessage(item.RawJSON())
 		default:
-			event := hostedItem(vendor, item, true)
+			event := hostedItem(vendor, item, !truncated)
+			if truncated && (event == nil || event.State != "completed") {
+				continue
+			}
 			if item.Type == "custom_tool_call" {
 				if event == nil {
 					return Result{}, fmt.Errorf("providers: 上游请求的 %q 需要专用执行器", item.Type)
@@ -260,6 +264,9 @@ func responseResult(vendor Vendor, reply *responses.Response) (Result, error) {
 			}
 		}
 		result.Exchange.Items = append(result.Exchange.Items, part)
+	}
+	if truncated {
+		return result, terminalErr
 	}
 	return result.checked()
 }
@@ -483,45 +490,25 @@ func collectResponse(vendor Vendor, stream *ssestream.Stream[responses.ResponseS
 			} else {
 				slot.arguments.WriteString(e.Delta)
 			}
-		case "response.incomplete":
-			reply := e.Response
-			if reply.IncompleteDetails.Reason == "max_output_tokens" && reply.Error.Message == "" {
-				reply.Status, reply.ID = "incomplete", responseID
-				result, err := responseResult(vendor, &reply)
-				streamed := strings.Join(text, "")
-				if result.Text == "" && !unorderedText {
-					var body strings.Builder
-					for _, index := range slices.Sorted(maps.Keys(slots)) {
-						slot := slots[index]
-						slot.completeText()
-						appendResponseText(&body, slot.item)
-					}
-					result.Text = body.String()
-				}
-				if result.Text == "" || strings.HasPrefix(streamed, result.Text) {
-					result.Text = streamed
-				}
-				if result.Reasoning == "" {
-					result.Reasoning = reasoning.String()
-				}
-				if suffix, ok := strings.CutPrefix(result.Text, streamed); emit != nil && ok && suffix != "" {
-					emit(Delta{Text: suffix})
-				}
-				return result, err
-			}
-			fallthrough
 		case "response.failed", "response.error", "error", "response.refusal", "response.refusal.delta", "response.refusal.done":
-			return Result{}, &UpstreamError{Status: http.StatusOK, Body: snippet(e.Type + " " + e.Response.Error.Message + " " + e.Response.IncompleteDetails.Reason + " " + e.Message + " " + e.Delta + " " + e.Refusal)}
-		case "response.completed":
-			if !e.JSON.Response.Valid() {
+			return Result{}, responseStreamError(&e)
+		case "response.completed", "response.incomplete":
+			reply := e.Response
+			truncated := e.Type == "response.incomplete"
+			if truncated {
+				if reply.IncompleteDetails.Reason != "max_output_tokens" || reply.Error.Message != "" {
+					return Result{}, responseStreamError(&e)
+				}
+				reply.Status = "incomplete"
+			} else if !e.JSON.Response.Valid() {
 				return Result{}, errors.New("providers: response.completed 缺少 response 对象")
 			}
-			reply := e.Response
 			if reply.ID == "" {
 				reply.ID = responseID
 			}
 			var unorderedItem, unorderedBody bool
-			if !reply.JSON.Output.Valid() {
+			useSlots := !reply.JSON.Output.Valid() || truncated && len(reply.Output) == 0
+			if useSlots {
 				hasText := false
 				// 复用同一 output_index 作为文本和工具的网关没有可证明的输出顺序。
 				for _, slot := range slots {
@@ -532,15 +519,18 @@ func collectResponse(vendor Vendor, stream *ssestream.Stream[responses.ResponseS
 				}
 				for _, i := range slices.Sorted(maps.Keys(slots)) {
 					slot := slots[i]
-					if slot.item.Type == "function_call" && !slot.done {
+					if !truncated && slot.item.Type == "function_call" && !slot.done {
 						return Result{}, fmt.Errorf("providers: 工具参数尚未完成 %q", slot.item.CallID)
 					}
 					if !unorderedText {
 						slot.completeText()
 					}
-					item := &slot.item
+					item := slot.item
+					if truncated && slot.done && item.Status == "" && (isHostedType(item.Type) || item.Type == "custom_tool_call") {
+						item.Status = "completed"
+					}
 					if slot.done || item.Type == "message" && len(item.Content) != 0 || isHostedType(item.Type) {
-						reply.Output = append(reply.Output, *item)
+						reply.Output = append(reply.Output, item)
 						unorderedItem = unorderedItem || i < 0 && strings.HasSuffix(item.Type, "_call")
 						hasText = hasText || item.Type == "message" && slices.ContainsFunc(item.Content, func(c responses.ResponseOutputMessageContentUnion) bool {
 							return c.Type == "output_text" && c.Text != ""
@@ -555,23 +545,44 @@ func collectResponse(vendor Vendor, stream *ssestream.Stream[responses.ResponseS
 				}
 			}
 			result, err := responseResult(vendor, &reply)
-			if err != nil {
+			if err != nil && !truncated {
 				return Result{}, err
 			}
-			if unorderedItem {
+			if unorderedItem && len(result.Exchange.Items) != 0 {
 				// 保存调用事实，但缺失 output_index 的工具不能作为有序记录续传或定位。
-				result.Exchange.Items = result.Exchange.Items[1:]
+				first, unindexed := result.Exchange.Items[0], slots[-1].item
+				if first.Type == unindexed.Type && first.ID == unindexed.ID {
+					result.Exchange.Items = result.Exchange.Items[1:]
+				}
 			}
 			if unorderedBody {
 				result.Exchange.Items = result.Exchange.Items[:len(result.Exchange.Items)-1]
 			}
+			if truncated {
+				streamed := strings.Join(text, "")
+				if result.Text == "" && !unorderedText && !useSlots {
+					var body strings.Builder
+					for _, index := range slices.Sorted(maps.Keys(slots)) {
+						slot := slots[index]
+						slot.completeText()
+						appendResponseText(&body, slot.item)
+					}
+					result.Text = body.String()
+				}
+				if result.Text == "" || strings.HasPrefix(streamed, result.Text) {
+					result.Text = streamed
+				}
+				if suffix, ok := strings.CutPrefix(result.Text, streamed); emit != nil && ok && suffix != "" {
+					emit(Delta{Text: suffix})
+				}
+			}
 			if result.Reasoning == "" {
 				result.Reasoning = reasoning.String()
 			}
-			if emit != nil && len(text) == 0 && result.Text != "" {
+			if !truncated && emit != nil && len(text) == 0 && result.Text != "" {
 				emit(Delta{Text: result.Text})
 			}
-			return result, nil
+			return result, err
 		default:
 			if !strings.HasPrefix(e.Type, "response.") {
 				continue
@@ -600,4 +611,8 @@ func collectResponse(vendor Vendor, stream *ssestream.Stream[responses.ResponseS
 		return Result{}, ErrEmpty
 	}
 	return Result{}, fmt.Errorf("providers: Responses 流在事件 %q 后结束，%w（response_id=%q）", lastEventType, errResponseTerminal, responseID)
+}
+
+func responseStreamError(e *responses.ResponseStreamEventUnion) error {
+	return &UpstreamError{Status: http.StatusOK, Body: snippet(e.Type + " " + e.Response.Error.Message + " " + e.Response.IncompleteDetails.Reason + " " + e.Message + " " + e.Delta + " " + e.Refusal)}
 }

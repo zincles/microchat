@@ -18,7 +18,7 @@ import (
 )
 
 func TestRunnerConnectionLifecycle(t *testing.T) {
-	box := newDummySandboxWith(t, true)
+	box := newDummySandbox(t)
 	server := httptest.NewServer(box.server.Handler())
 	defer server.Close()
 	events, unsubscribe := box.server.live.Subscribe()
@@ -52,7 +52,7 @@ func TestRunnerConnectionLifecycle(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatal("未收到设备变更事件")
 		}
-		response := authCall(box.server, http.MethodGet, "/api/v1/runners", "", "")
+		response := call(box.server, http.MethodGet, "/api/v1/runners", "")
 		var got []runner.Device
 		if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil || response.Code != http.StatusOK || got == nil || !slices.Equal(got, want) {
 			t.Fatalf("在线设备 = %s，状态 %d，预期 %v，解析错误 %v", response.Body.String(), response.Code, want, err)
@@ -71,11 +71,11 @@ func TestRunnerConnectionLifecycle(t *testing.T) {
 	assertSnapshot(device)
 
 	// HTTP 下线只能释放心跳登记，不能移除正在运行的 WebSocket。
-	response := authCall(box.server, http.MethodDelete, "/api/v1/runners/"+device.ID, "", "")
+	response := call(box.server, http.MethodDelete, "/api/v1/runners/"+device.ID, "")
 	if response.Code != http.StatusNoContent {
 		t.Fatalf("释放请求 = %d", response.Code)
 	}
-	response = authCall(box.server, http.MethodGet, "/api/v1/runners", "", "")
+	response = call(box.server, http.MethodGet, "/api/v1/runners", "")
 	if got := decodeBody[[]runner.Device](t, response); !slices.Equal(got, []runner.Device{device}) {
 		t.Fatalf("释放 HTTP 登记误删了 WebSocket 设备：%v", got)
 	}
@@ -87,7 +87,7 @@ func TestRunnerConnectionLifecycle(t *testing.T) {
 }
 
 func TestRunnerHeartbeatLease(t *testing.T) {
-	box := newDummySandboxWith(t, true)
+	box := newDummySandbox(t)
 	synctest.Test(t, func(t *testing.T) {
 		events, unsubscribe := box.server.live.Subscribe()
 		defer unsubscribe()
@@ -98,7 +98,7 @@ func TestRunnerHeartbeatLease(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			res := authCall(box.server, http.MethodPost, "/api/v1/runners/heartbeat", string(body), "")
+			res := call(box.server, http.MethodPost, "/api/v1/runners/heartbeat", string(body))
 			if res.Code != http.StatusNoContent {
 				t.Fatalf("心跳 = %d %s", res.Code, res.Body.String())
 			}
@@ -114,7 +114,7 @@ func TestRunnerHeartbeatLease(t *testing.T) {
 			default:
 				t.Fatal("未收到设备变更事件")
 			}
-			res := authCall(box.server, http.MethodGet, "/api/v1/runners", "", "")
+			res := call(box.server, http.MethodGet, "/api/v1/runners", "")
 			if got := decodeBody[[]runner.Device](t, res); !slices.Equal(got, want) {
 				t.Fatalf("在线设备 = %v，预期 %v", got, want)
 			}
@@ -129,7 +129,7 @@ func TestRunnerHeartbeatLease(t *testing.T) {
 		if len(events) != 0 {
 			t.Fatal("同一设备续期产生了变更事件")
 		}
-		res := authCall(box.server, http.MethodGet, "/api/v1/runners", "", "")
+		res := call(box.server, http.MethodGet, "/api/v1/runners", "")
 		if got := decodeBody[[]runner.Device](t, res); !slices.Equal(got, []runner.Device{device}) {
 			t.Fatalf("过了最初的到期时间后，续期设备消失：%v", got)
 		}
@@ -138,7 +138,7 @@ func TestRunnerHeartbeatLease(t *testing.T) {
 
 		heartbeat()
 		assertChange(device)
-		res = authCall(box.server, http.MethodDelete, "/api/v1/runners/"+device.ID, "", "")
+		res = call(box.server, http.MethodDelete, "/api/v1/runners/"+device.ID, "")
 		if res.Code != http.StatusNoContent {
 			t.Fatalf("释放请求 = %d", res.Code)
 		}

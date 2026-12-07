@@ -19,18 +19,11 @@ import (
 // 建一个只带 providers.json 的沙盒服务端。
 func newProvidersServer(t *testing.T, providersJSON string) (*Server, *store.Store) {
 	t.Helper()
-	dir := t.TempDir()
-	if err := config.SaveJSON(dir+"/providers.json", mustJSON(t, providersJSON)); err != nil {
+	st, paths := newTestStore(t)
+	if err := config.SaveJSON(paths.ConfigDir+"/providers.json", mustJSON(t, providersJSON)); err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.Open(dir + "/microchat.db")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	enableService(t, st)
-	server := newTestServer(st, config.Paths{ConfigDir: dir, DataDir: dir})
-	return server, st
+	return newTestServer(t, st, paths), st
 }
 
 func mustJSON(t *testing.T, text string) config.ProvidersConfig {
@@ -40,15 +33,6 @@ func mustJSON(t *testing.T, text string) config.ProvidersConfig {
 		t.Fatal(err)
 	}
 	return configs
-}
-
-func call(server *Server, method, path, body string) *httptest.ResponseRecorder {
-	request := httptest.NewRequest(method, path, strings.NewReader(body))
-	request.Header.Set("content-type", "application/json")
-	request.Header.Set("Authorization", "Bearer "+testSysToken) // 鉴权（DEFINE）：测试按系统身份跑
-	recorder := httptest.NewRecorder()
-	server.Handler().ServeHTTP(recorder, request)
-	return recorder
 }
 
 // GET /providers：**绝不含密钥内容**，只回 has_key。
@@ -78,7 +62,7 @@ func TestProvidersNeverEchoSecrets(t *testing.T) {
 func TestProviderViewShape(t *testing.T) {
 	server, _ := newProvidersServer(t, `{"providers":[{"id":"ocgo","vendor":"opencode-go","base_url":"https://opencode.ai/zen/go/v1","headers":{"X-Extra":"1"}}]}`)
 	recorder := call(server, "GET", "/api/v1/providers", "")
-	want := `[{"id":"ocgo","alias":"","name":null,"vendor":"opencode-go","protocol":"openai-chat-completion",` +
+	want := `[{"id":"ocgo","disabled":false,"alias":"","name":null,"vendor":"opencode-go","protocol":"openai-chat-completion",` +
 		`"vendor_name":"OpenCode Go","protocol_name":"对话补全",` +
 		`"protocol_options":[{"protocol":"openai-chat-completion","label":"对话补全","hint":"最常用，绝大多数服务商都支持"},` +
 		`{"protocol":"openai-response","label":"应答接口","hint":"另一种接口格式；部分服务商支持"}],` +

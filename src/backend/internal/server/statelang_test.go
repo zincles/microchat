@@ -7,29 +7,17 @@ import (
 	"strings"
 	"testing"
 
-	"microchat/internal/config"
 	"microchat/internal/statelang"
-	"microchat/internal/store"
 )
 
 // `POST /api/v1/statelang`：解析 + 计算，给外部工具用。三条路都测：
 // 正常（形状与 Rust 版逐字节一致）、缺字段（422）、请求体语法错（400）。
 func TestStatelangEndpoint(t *testing.T) {
-	st, err := store.Open(t.TempDir() + "/microchat.db")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = st.Close() }()
-	enableService(t, st)
-	server := newTestServer(st, config.Paths{ConfigDir: t.TempDir(), DataDir: t.TempDir()})
+	st, paths := newTestStore(t)
+	server := newTestServer(t, st, paths)
 
 	post := func(body string) *httptest.ResponseRecorder {
-		request := httptest.NewRequest(http.MethodPost, "/api/v1/statelang", strings.NewReader(body))
-		request.Header.Set("content-type", "application/json")
-		request.Header.Set("Authorization", "Bearer "+testSysToken) // 鉴权恒开（DEFINE）
-		recorder := httptest.NewRecorder()
-		server.Handler().ServeHTTP(recorder, request)
-		return recorder
+		return call(server, http.MethodPost, "/api/v1/statelang", body)
 	}
 
 	t.Run("正常：解析与计算分开给", func(t *testing.T) {
@@ -117,10 +105,7 @@ func TestStatelangEndpoint(t *testing.T) {
 	})
 
 	t.Run("错误方法 ⇒ 405（路由在，方法不对）", func(t *testing.T) {
-		request := httptest.NewRequest(http.MethodGet, "/api/v1/statelang", nil)
-		request.Header.Set("Authorization", "Bearer "+testSysToken)
-		recorder := httptest.NewRecorder()
-		server.Handler().ServeHTTP(recorder, request)
+		recorder := call(server, http.MethodGet, "/api/v1/statelang", "")
 		if recorder.Code != http.StatusMethodNotAllowed {
 			t.Fatalf("状态码 = %d", recorder.Code)
 		}

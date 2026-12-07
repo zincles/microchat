@@ -3,11 +3,11 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"microchat/internal/providers"
 )
 
 // ── 压缩那发的载荷预演：`POST /sessions/{session_id}/compact/payload` ─────────
@@ -71,18 +71,42 @@ func (p payloadPreviewShape) wireMaterial(t *testing.T) string {
 //
 // 这是"预演能当证据"的全部意义：两个口径一旦分叉，用户照着预演排错就会排到不存在的方向上。
 func TestCompactPayloadMatchesWhatARealCompactionSends(t *testing.T) {
+	type capturedRequest struct {
+		method, uri, auth, session string
+		body                       []byte
+	}
+	requests := make(chan capturedRequest, 2)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("读取上游请求体：%v", err)
+			http.Error(w, "bad request body", http.StatusBadRequest)
+			return
+		}
+		requests <- capturedRequest{
+			method: r.Method, uri: r.RequestURI, auth: r.Header.Get("Authorization"),
+			session: r.Header.Get("X-Opencode-Session"), body: body,
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"测试摘要"}}]}`)
+	}))
+	t.Cleanup(upstream.Close)
+
 	box := newDummySandbox(t)
+	if recorder := call(box.server, "POST", "/api/v1/providers",
+		`{"id":"fixture","vendor":"opencode-go","base_url":"`+upstream.URL+`","api_key":"fixture-key"}`); recorder.Code != http.StatusCreated {
+		t.Fatalf("建渠道该 201：%d %s", recorder.Code, recorder.Body.String())
+	}
+	if recorder := call(box.server, "PATCH", box.path, `{"provider":"fixture","model":"fixture-model"}`); recorder.Code != http.StatusOK {
+		t.Fatalf("切渠道该 200：%d %s", recorder.Code, recorder.Body.String())
+	}
 	box.seedTurn(t, "第一句")
 	box.seedTurn(t, "第二句")
 	box.seedTurn(t, "第三句")
 
-	// 预演**不往证据簿里写**：`/debug/last-payload` 记的是"真发过什么"，预演不该污染它。
-	// 它是**进程级**的一份（同包里别的测试可能已经留过一发）⇒ 比的是"有没有变"，不是"空不空"。
-	before, hadBefore := providers.LastSent()
 	preview := box.previewPayload(t, `{"blocks":2}`)
-	after, hadAfter := providers.LastSent()
-	if hadAfter != hadBefore || after.At != before.At {
-		t.Fatalf("预演不该改写 last-payload，却改成了 %s %s", after.Method, after.URL)
+	if len(requests) != 0 {
+		t.Fatal("预演不应请求上游")
 	}
 
 	if preview.FromIdx != 1 || preview.ToIdx != 4 || preview.Blocks != 2 || preview.Merged {
@@ -91,8 +115,11 @@ func TestCompactPayloadMatchesWhatARealCompactionSends(t *testing.T) {
 	if preview.Messages != 4 {
 		t.Fatalf("这段该 4 条消息，得到 %d", preview.Messages)
 	}
-	if preview.Payload.Method != http.MethodPost || preview.Payload.URL == "" {
-		t.Fatalf("载荷该是一发 POST + 有 url：%+v", preview.Payload)
+	if preview.Payload.Method != http.MethodPost || preview.Payload.URL != upstream.URL+"/chat/completions" {
+		t.Fatalf("预演的请求方法或地址不符：%+v", preview.Payload)
+	}
+	if preview.Payload.Headers["Authorization"] != "Bearer ***" {
+		t.Fatalf("预演应脱敏密钥：%q", preview.Payload.Headers["Authorization"])
 	}
 	if preview.MaterialChars <= 0 {
 		t.Fatalf("材料字数该 > 0，得到 %d", preview.MaterialChars)
@@ -114,13 +141,17 @@ func TestCompactPayloadMatchesWhatARealCompactionSends(t *testing.T) {
 	}
 	box.waitCompact(t)
 
-	last, ok := providers.LastSent()
-	if !ok {
-		t.Fatal("真压一趟之后该留下 last-payload")
+	if len(requests) != 1 {
+		t.Fatalf("上游收到 %d 次请求，期望 1 次", len(requests))
 	}
-	if !bytes.Equal(bytes.TrimSpace(last.Body), bytes.TrimSpace(preview.Payload.Body)) {
-		t.Fatalf("预演的体与真发的体不一致（预演就失去意义了）\n预演：%s\n真发：%s",
-			preview.Payload.Body, last.Body)
+	sent := <-requests
+	if sent.auth != "Bearer fixture-key" || sent.session != box.sessionID {
+		t.Fatalf("上游鉴权或会话头不符：%+v", sent)
+	}
+	if preview.Payload.Method != sent.method || preview.Payload.URL != upstream.URL+sent.uri ||
+		preview.Payload.Headers["X-Opencode-Session"] != sent.session || !bytes.Equal(preview.Payload.Body, sent.body) {
+		t.Fatalf("预演与实发请求不一致\n预演：%s %s %s\n实发：%s %s %s",
+			preview.Payload.Method, preview.Payload.URL, preview.Payload.Body, sent.method, sent.uri, sent.body)
 	}
 }
 

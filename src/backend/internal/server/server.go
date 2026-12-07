@@ -475,7 +475,7 @@ func (s *Server) newSessionSeed(id string, provider, modelID, agentID *string, a
 		a = strings.TrimSpace(*agentID)
 	}
 	if a == "" {
-		a = defaultAgentID(agents)
+		a = config.EffectiveDefaultAgent(agents, cfg)
 	}
 	return model.Session{ID: id, Provider: p, Model: m, AgentID: a}, nil
 }
@@ -504,7 +504,7 @@ func thinkingError(model, level string) string {
 // createSession：省略字段时取 config.json 的 defaults；
 // agent 缺省 → `agents.json` 的 default_agent（**不然新会话永远带着内置 default**，
 // agent 的提示词与世界状态底子对任何新会话都不生效 —— 这条踩过）。
-// `id` 给了就用给的（草稿铸的 —— 预演头上已经是它）：先校形状、再看撞没撞（409）。
+// `id` 给了就用给的（草稿预演的请求头已经用了它），主键冲突回 409。
 func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 	var req CreateSessionReq
 	if !decodeJSON(w, r, &req) {
@@ -535,15 +535,6 @@ func (s *Server) createSessionRecord(w http.ResponseWriter, req CreateSessionReq
 			return nil, false
 		}
 		id = normalized
-		existing, err := s.store.GetSession(id)
-		if err != nil {
-			writeStoreError(w, err)
-			return nil, false
-		}
-		if existing != nil {
-			writeError(w, http.StatusConflict, "conflict", "这个 id 已经有会话了")
-			return nil, false
-		}
 	}
 	// 缺省每次现读配置；与草稿预演使用同一套默认值。
 	seed, err := s.newSessionSeed(id, req.Provider, req.Model, req.AgentID, agents)
@@ -559,52 +550,17 @@ func (s *Server) createSessionRecord(w http.ResponseWriter, req CreateSessionReq
 		}
 		seed.ThinkingLevel = level
 	}
-	title := ""
 	if req.Title != nil {
-		title = *req.Title
+		seed.Title = *req.Title
 	}
-	session, err := s.store.CreateSessionWithID(id, seed.Provider, seed.Model, req.SystemPrompt, title)
+	seed.SystemPrompt = req.SystemPrompt
+	if req.NativeToolsDisabled != nil {
+		seed.NativeToolsDisabled = *req.NativeToolsDisabled
+	}
+	session, err := s.store.CreateSessionWithGreeting(seed, agents.FirstMessageOf(seed.AgentID))
 	if err != nil {
 		writeStoreError(w, err)
 		return nil, false
-	}
-	if seed.AgentID != session.AgentID {
-		if err := s.store.SetSessionAgent(session.ID, seed.AgentID); err != nil {
-			writeStoreError(w, err)
-			return nil, false
-		}
-		session.AgentID = seed.AgentID
-	}
-	if seed.ThinkingLevel != "" {
-		if err := s.store.SetSessionThinking(session.ID, seed.ThinkingLevel); err != nil {
-			_ = s.store.DeleteSession(session.ID)
-			writeStoreError(w, err)
-			return nil, false
-		}
-		session.ThinkingLevel = seed.ThinkingLevel
-	}
-	if req.NativeToolsDisabled != nil {
-		disabled := append([]string{}, (*req.NativeToolsDisabled)...)
-		if err := s.store.SetSessionNativeToolsDisabled(session.ID, disabled); err != nil {
-			_ = s.store.DeleteSession(session.ID)
-			writeStoreError(w, err)
-			return nil, false
-		}
-		session.NativeToolsDisabled = disabled
-	}
-	// 若 Agent 配有开场白，先保存为 idx 1；首句失败时删除整条临时会话。
-	if first := agents.FirstMessageOf(session.AgentID); first != "" {
-		greeting := model.Message{
-			ID:        uuid.Must(uuid.NewV7()).String(),
-			SessionID: session.ID,
-			Role:      model.RoleAssistant,
-			Content:   first,
-		}
-		if _, err := s.store.InsertMessage(greeting); err != nil {
-			_ = s.store.DeleteSession(session.ID)
-			writeStoreError(w, err)
-			return nil, false
-		}
 	}
 	return &session, true
 }
@@ -622,18 +578,8 @@ func (s *Server) requireAgents(w http.ResponseWriter) (config.AgentsConfig, bool
 	return agents, true
 }
 
-func defaultAgentID(agents config.AgentsConfig) string {
-	if id := strings.TrimSpace(agents.DefaultAgent); id != "" {
-		return id
-	}
-	return model.DefaultAgentID()
-}
-
 func (s *Server) updateSession(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("session_id")
-	if !s.ownsSession(w, r, id) {
-		return
-	}
 	var req UpdateSessionReq
 	if !decodeJSON(w, r, &req) {
 		return
@@ -645,101 +591,26 @@ func (s *Server) updateSession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// 先把要校验的字段一次读完、验完，再落任何写 —— 否则"标题改了、档位非法"会留下半截更新。
-	var session *model.Session
-	if req.ThinkingLevel != nil || req.Provider != nil || req.Model != nil {
-		current, err := s.store.GetSession(id)
-		if err != nil {
-			writeStoreError(w, err)
-			return
-		}
-		if current == nil {
-			writeError(w, http.StatusNotFound, "not_found", "会话不存在")
-			return
-		}
-		session = current
+	patch := store.SessionPatch{
+		Title: req.Title, Provider: req.Provider, Model: req.Model, AgentID: req.AgentID,
+		SystemPrompt: req.SystemPrompt, ThinkingLevel: req.ThinkingLevel,
+		NativeToolsDisabled: req.NativeToolsDisabled, RequestOverrides: req.RequestOverrides,
+		Favorite: req.Favorite,
 	}
-	var thinking *string
-	if req.ThinkingLevel != nil {
-		targetModel := session.Model
-		if req.Model != nil {
-			targetModel = *req.Model
-		}
-		level, ok := normalizeThinkingLevel(targetModel, *req.ThinkingLevel)
+	updated, err := s.store.PatchSession(id, patch, func(modelID, raw string) (string, error) {
+		level, ok := normalizeThinkingLevel(modelID, raw)
 		if !ok {
-			writeError(w, http.StatusUnprocessableEntity, "invalid", thinkingError(targetModel, *req.ThinkingLevel))
-			return
+			return "", store.InvalidError(thinkingError(modelID, raw))
 		}
-		thinking = &level
-	}
-	if req.Title != nil {
-		if err := s.store.UpdateTitle(id, *req.Title); err != nil {
-			writeStoreError(w, err)
-			return
-		}
-	}
-	if req.Provider != nil || req.Model != nil {
-		provider, modelID := session.Provider, session.Model
-		if req.Provider != nil {
-			provider = *req.Provider
-		}
-		if req.Model != nil {
-			modelID = *req.Model
-		}
-		if err := s.store.SetSessionModel(id, provider, modelID); err != nil {
-			writeStoreError(w, err)
-			return
-		}
-	}
-	if req.AgentID != nil {
-		if err := s.store.SetSessionAgent(id, *req.AgentID); err != nil {
-			writeStoreError(w, err)
-			return
-		}
-	}
-	if req.SystemPrompt != nil {
-		// 空串 = 清掉覆盖（落库就是空串 ⇒ 解析时回落到 agent 的 ⇒ 底子算全局）
-		if err := s.store.SetSessionSystemPrompt(id, *req.SystemPrompt); err != nil {
-			writeStoreError(w, err)
-			return
-		}
-	}
-	if thinking != nil {
-		if err := s.store.SetSessionThinking(id, *thinking); err != nil {
-			writeStoreError(w, err)
-			return
-		}
-	}
- if req.Favorite != nil {
-  if err := s.store.SetSessionFavorite(id, *req.Favorite); err != nil {
-   writeStoreError(w, err)
-   return
-  }
- }
- if req.NativeToolsDisabled != nil {
-  disabled := append([]string{}, (*req.NativeToolsDisabled)...)
-  if err := s.store.SetSessionNativeToolsDisabled(id, disabled); err != nil {
-   writeStoreError(w, err)
-   return
-  }
- }
-	if req.RequestOverrides != nil {
-		overrides := map[string]json.RawMessage{}
-		for key, value := range *req.RequestOverrides {
-			overrides[key] = value
-		}
-		if err := s.store.SetSessionRequestOverrides(id, overrides); err != nil {
-			writeStoreError(w, err)
-			return
-		}
-	}
-	updated, err := s.store.GetSession(id)
-	if err != nil {
-		writeStoreError(w, err)
+		return level, nil
+	})
+	var invalid store.InvalidError
+	if errors.As(err, &invalid) {
+		writeError(w, http.StatusUnprocessableEntity, "invalid", invalid.Error())
 		return
 	}
-	if updated == nil {
-		writeError(w, http.StatusNotFound, "not_found", "会话不存在")
+	if err != nil {
+		writeStoreError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, updated)
@@ -775,12 +646,14 @@ func missingField(w http.ResponseWriter, field string) {
 	writeError(w, http.StatusUnprocessableEntity, "invalid", "缺 "+field)
 }
 
-// writeStoreError：把 store 的两类错误映射成固定的错误体（客户端按 code 分支）。
+// writeStoreError 将存储错误映射为客户端依赖的响应码和错误体。
 func writeStoreError(w http.ResponseWriter, err error) {
 	var invalid store.InvalidError
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not_found", "会话不存在")
+	case errors.Is(err, store.ErrSessionConflict):
+		writeError(w, http.StatusConflict, "conflict", "这个 id 已经有会话了")
 	case errors.As(err, &invalid):
 		writeError(w, http.StatusBadRequest, "invalid", invalid.Error())
 	default:
@@ -793,9 +666,6 @@ func writeStoreError(w http.ResponseWriter, err error) {
 // 新 session（新 id）+ 消息与摘要一并复制（摘要新 id、消息的 `summary_id` 重映射）；
 // 标题 / 渠道 / 模型 / agent / 提示词带着；**世界状态不复制**（它本来就现演）。
 func (s *Server) copySession(w http.ResponseWriter, r *http.Request) {
-	if !s.ownsSession(w, r, r.PathValue("session_id")) {
-		return
-	}
 	copied, err := s.store.CopySession(r.PathValue("session_id"))
 	if err != nil {
 		writeStoreError(w, err)
@@ -836,37 +706,19 @@ func (s *Server) importSt(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	session, err := s.store.CreateSession(cfg.Defaults.Provider, cfg.Defaults.Model, "", title)
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	if agentID := defaultAgentID(agents); agentID != "" && agentID != session.AgentID {
-		if err := s.store.SetSessionAgent(session.ID, agentID); err != nil {
-			writeStoreError(w, err)
-			return
-		}
-		session.AgentID = agentID
-	}
-	if err := s.store.ImportMessages(session.ID, parsed); err != nil {
-		writeStoreError(w, err)
-		return
-	}
 	if title == "" {
-		for _, item := range parsed {
-			if item.IsUser && strings.TrimSpace(item.Content) != "" {
-				_, _ = s.store.SetTitleIfEmpty(session.ID, model.TitleFrom(item.Content, cfg.Chat.TitleChars))
-				break
-			}
-		}
+		title = store.TitleFromImport(parsed, cfg.Chat.TitleChars)
 	}
-	sessionFresh, err := s.store.GetSession(session.ID)
+	session, err := s.store.CreateSessionWithArchive(model.Session{
+		Provider: cfg.Defaults.Provider, Model: cfg.Defaults.Model,
+		AgentID: config.EffectiveDefaultAgent(agents, cfg), Title: title,
+	}, parsed, nil)
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{
-		"session": sessionFresh, "messages": len(parsed), "skipped": skipped,
+		"session": session, "messages": len(parsed), "skipped": skipped,
 	})
 	s.live.PublishSessionChanged(session.ID)
 }
@@ -875,6 +727,10 @@ func (s *Server) importSt(w http.ResponseWriter, r *http.Request) {
 func writeMessageError(w http.ResponseWriter, err error) {
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "not_found", "这条会话里没有这条消息")
+		return
+	}
+	if errors.Is(err, store.ErrDeletionConflict) {
+		writeError(w, http.StatusConflict, "conflict", "要删的这一段变了（会话末尾已经不是预览时的那条）：请重新取一次删除预览")
 		return
 	}
 	writeStoreError(w, err)
@@ -918,7 +774,7 @@ type DeleteMessageReq struct {
 
 // deletionPreview：删除预览 —— **只算不动**（安全 ⇒ GET）。
 //
-// 与 DELETE 走**同一段计算**（`store.DeletionPlan`）⇒ 预览不会与真删漂移。
+// 与 DELETE 共用后缀的计算，执行时会在写入事务里重新计算。
 func (s *Server) deletionPreview(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.requireSession(w, r); !ok {
 		return
@@ -942,23 +798,14 @@ func (s *Server) deleteMessage(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	if req.LastDeletedMessageID == nil {
+	if req.LastDeletedMessageID == nil || strings.TrimSpace(*req.LastDeletedMessageID) == "" {
 		missingField(w, "last_deleted_message_id")
 		return
 	}
 	sessionID, messageID := r.PathValue("session_id"), r.PathValue("message_id")
-	plan, err := s.store.DeletionPlan(sessionID, messageID)
+	plan, err := s.store.DeleteSuffix(sessionID, messageID, *req.LastDeletedMessageID)
 	if err != nil {
 		writeMessageError(w, err)
-		return
-	}
-	if *req.LastDeletedMessageID != plan.LastDeletedMessageID {
-		writeError(w, http.StatusConflict, "conflict",
-			"要删的这一段变了（会话末尾已经不是预览时的那条）：请重新取一次删除预览")
-		return
-	}
-	if err := s.store.ApplyDeletion(plan); err != nil {
-		writeStoreError(w, err)
 		return
 	}
 	// 回的就是刚执行的那份计划（与预览同一个形状：真删了什么，一眼对得上）

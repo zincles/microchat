@@ -20,7 +20,7 @@ const (
 )
 
 func TestRunnerManagementCapabilityAndScope(t *testing.T) {
-	d := newConversationTestDevice(newDummySandboxWith(t, true).server.Handler())
+	d := newConversationTestDevice(newDummySandbox(t).server.Handler())
 	d.register(t)
 	defer d.release(t)
 	readDevice := func() runnerView {
@@ -110,7 +110,7 @@ func getManagementResult(t *testing.T, d runnerConversationTestDevice, job strin
 }
 
 func TestRunnerManagementMutationAndScope(t *testing.T) {
-	d := newConversationTestDevice(newDummySandboxWith(t, true).server.Handler())
+	d := newConversationTestDevice(newDummySandbox(t).server.Handler())
 	d.heartbeat(t)
 	defer d.release(t)
 	wantRunnerConversationCode(t, d.catalog(managementCatalog), http.StatusNoContent)
@@ -165,7 +165,7 @@ func TestRunnerManagementMutationAndScope(t *testing.T) {
 }
 
 func TestRunnerManagementBoundedPages(t *testing.T) {
-	d := newConversationTestDevice(newDummySandboxWith(t, true).server.Handler())
+	d := newConversationTestDevice(newDummySandbox(t).server.Handler())
 	d.heartbeat(t)
 	defer d.release(t)
 	wantRunnerConversationCode(t, d.catalog(managementCatalog), http.StatusNoContent)

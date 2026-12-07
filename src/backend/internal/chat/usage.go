@@ -22,6 +22,7 @@ import (
 	"microchat/internal/providers"
 	"microchat/internal/registry"
 	"microchat/internal/state"
+	"microchat/internal/store"
 )
 
 // defaultMaxOutput：上游没报 `max_output` 时的输出预留。
@@ -76,7 +77,7 @@ func (s *Service) contextUsage(session model.Session, files *configSnapshot) (Co
 		if !hasTrace {
 			return ContextUsage{Estimated: true}, nil
 		}
-		return s.flowContextUsage(session, trace, chatConfig), nil
+		return s.flowContextUsage(session, trace, chatConfig)
 	}
 	outgoing, messages, err := s.outgoing(session, files)
 	if err != nil {
@@ -95,26 +96,10 @@ func (s *Service) contextUsage(session model.Session, files *configSnapshot) (Co
 	if err != nil {
 		return ContextUsage{}, err
 	}
-	var (
-		override, discovered, reportedMaxOutput *int64
-		tokenizer                               json.RawMessage
-	)
+	ctxLen, maxOutput, budget, trigger := contextBudget(row, chatConfig)
+	var tokenizer json.RawMessage
 	if row != nil {
-		override, discovered = row.ContextOverride, row.ContextLength
-		reportedMaxOutput, tokenizer = row.MaxOutput, row.Tokenizer
-	}
-	ctxLen := registry.ContextLen(override, discovered, chatConfig.ModelContextTokens)
-	maxOutput := defaultMaxOutput
-	if reportedMaxOutput != nil && *reportedMaxOutput >= 0 {
-		maxOutput = int(*reportedMaxOutput)
-	}
-	budget := ctxLen - maxOutput
-	if budget < 0 {
-		budget = 0
-	}
-	trigger := budget * 8 / 10
-	if chatConfig.CompactTriggerTokens != nil {
-		trigger = *chatConfig.CompactTriggerTokens
+		tokenizer = row.Tokenizer
 	}
 	ratio := state.TokenizerRatio(tokenizer)
 	used := input.estimate(ratio)
@@ -169,7 +154,7 @@ func (input contextInput) estimate(ratio float64) int {
 
 // flowContextUsage：FlowAgent 的上下文账。每个 LLM 节点按**自己的模型**算预算，
 // 顶层取占用比例最高的那个（环不能把不同模型的分母混成一个）。
-func (s *Service) flowContextUsage(session model.Session, trace FlowRunTrace, chatConfig config.ChatConfig) ContextUsage {
+func (s *Service) flowContextUsage(session model.Session, trace FlowRunTrace, chatConfig config.ChatConfig) (ContextUsage, error) {
 	out := ContextUsage{Estimated: true}
 	for _, step := range trace.Steps {
 		if step.Type != "llm" {
@@ -189,7 +174,11 @@ func (s *Service) flowContextUsage(session model.Session, trace FlowRunTrace, ch
 		if strings.TrimSpace(modelID) == "" {
 			modelID = session.Model
 		}
-		ctxLen, maxOutput, budget := s.modelBudget(provider, modelID, chatConfig)
+		row, err := s.Store.GetModel(provider, modelID)
+		if err != nil {
+			return ContextUsage{}, err
+		}
+		ctxLen, maxOutput, budget, trigger := contextBudget(row, chatConfig)
 		ratio := 0.0
 		if budget > 0 {
 			ratio = float64(used) / float64(budget)
@@ -203,24 +192,16 @@ func (s *Service) flowContextUsage(session model.Session, trace FlowRunTrace, ch
 		if len(out.FlowNodes) == 1 || node.Ratio > out.Ratio {
 			out.UsedTokens, out.BudgetTokens, out.CtxLen, out.MaxOutput = node.UsedTokens, node.BudgetTokens, node.CtxLen, node.MaxOutput
 			out.Ratio, out.OverBudget, out.LastPromptTokens = node.Ratio, node.OverBudget, node.PromptTokens
-			out.TriggerTokens = budget * 8 / 10
-			if chatConfig.CompactTriggerTokens != nil {
-				out.TriggerTokens = *chatConfig.CompactTriggerTokens
-			}
+			out.TriggerTokens = trigger
 			out.RemainingTokens = budget - used
 			out.Estimated = used == 0
 		}
 	}
-	return out
+	return out, nil
 }
 
-// modelBudget：某一对 (provider, model) 的上下文上限 / 输出预留 / 输入预算。
-// 与普通 Agent 的 ContextUsage 用同一套 registry 口径，只是允许每个 Flow 节点各算各的。
-func (s *Service) modelBudget(provider, modelID string, chatConfig config.ChatConfig) (int, int, int) {
-	row, err := s.Store.GetModel(provider, modelID)
-	if err != nil {
-		row = nil
-	}
+// contextBudget 是普通 Agent 与 Flow 节点共同的输入预算计算。
+func contextBudget(row *store.ModelRow, chatConfig config.ChatConfig) (int, int, int, int) {
 	var override, discovered, reportedMax *int64
 	if row != nil {
 		override, discovered, reportedMax = row.ContextOverride, row.ContextLength, row.MaxOutput
@@ -234,7 +215,11 @@ func (s *Service) modelBudget(provider, modelID string, chatConfig config.ChatCo
 	if budget < 0 {
 		budget = 0
 	}
-	return ctxLen, maxOutput, budget
+	trigger := budget * 8 / 10
+	if chatConfig.CompactTriggerTokens != nil {
+		trigger = *chatConfig.CompactTriggerTokens
+	}
+	return ctxLen, maxOutput, budget, trigger
 }
 
 // lastPromptTokens：最近一条带用量的消息里那个 `prompt_tokens`。
@@ -242,13 +227,22 @@ func (s *Service) modelBudget(provider, modelID string, chatConfig config.ChatCo
 // 认不出来（老消息没有 usage，或那份 usage 不认识）⇒ 0：没数据就报没有。
 func lastPromptTokens(messages []model.Message) int {
 	for index := len(messages) - 1; index >= 0; index-- {
-		if len(messages[index].Usage) == 0 {
+		message := &messages[index]
+		raw := message.Usage
+		if len(message.Exchanges) > 1 {
+			last := message.Exchanges[len(message.Exchanges)-1]
+			if last != nil && last.NodeID == "" {
+				// 合并候选的用量是各轮合计，最近一次上下文占用取最后一发。
+				raw = last.Usage
+			}
+		}
+		if len(raw) == 0 {
 			continue
 		}
 		var usage struct {
 			PromptTokens int `json:"prompt_tokens"`
 		}
-		if json.Unmarshal(messages[index].Usage, &usage) == nil {
+		if json.Unmarshal(raw, &usage) == nil {
 			return usage.PromptTokens
 		}
 	}

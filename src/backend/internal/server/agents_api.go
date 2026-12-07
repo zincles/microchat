@@ -155,6 +155,11 @@ func (s *Server) listAgents(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	cfg, err := config.LoadConfig(s.paths)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
 	builtins := config.BuiltinSegments()
 	segments := make([]segmentView, 0, len(agents.Segments)+len(builtins))
 	for _, segment := range builtins {
@@ -164,7 +169,7 @@ func (s *Server) listAgents(w http.ResponseWriter, r *http.Request) {
 		segments = append(segments, segmentView{Segment: segment})
 	}
 	view := agentsView{
-		AgentsConfig: config.AgentsConfig{DefaultAgent: agents.DefaultAgent, Agents: agents.Effective()},
+		AgentsConfig: config.AgentsConfig{DefaultAgent: config.EffectiveDefaultAgent(agents, cfg), Agents: agents.Effective()},
 		Segments: segments,
 	}
 	var buffer bytes.Buffer
@@ -437,11 +442,18 @@ func (s *Server) putChatConfig(w http.ResponseWriter, r *http.Request) {
 
 // getDefaults：新建会话的缺省三件（provider / model / agent）—— 只读。
 func (s *Server) getDefaults(w http.ResponseWriter, r *http.Request) {
+	config.AgentWrites.Lock()
+	defer config.AgentWrites.Unlock()
 	cfg, err := config.LoadConfig(s.paths) // 每次现读：文件缺失 ⇒ 默认值
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
+	agents, ok := s.requireAgents(w)
+	if !ok {
+		return
+	}
+	cfg.Defaults.Agent = config.EffectiveDefaultAgent(agents, cfg)
 	writeJSON(w, http.StatusOK, cfg.Defaults)
 }
 
@@ -456,6 +468,8 @@ func (s *Server) putDefaults(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
+	config.AgentWrites.Lock()
+	defer config.AgentWrites.Unlock()
 	config.ConfigWrites.Lock()
 	defer config.ConfigWrites.Unlock()
 	cfg, err := config.LoadConfig(s.paths)
@@ -463,6 +477,12 @@ func (s *Server) putDefaults(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
+	agents, ok := s.requireAgents(w)
+	if !ok {
+		return
+	}
+	previous := agents
+	legacy := cfg.Defaults.Agent != ""
 	if req.Provider != nil {
 		cfg.Defaults.Provider = *req.Provider
 	}
@@ -470,12 +490,34 @@ func (s *Server) putDefaults(w http.ResponseWriter, r *http.Request) {
 		cfg.Defaults.Model = *req.Model
 	}
 	if req.Agent != nil {
-		cfg.Defaults.Agent = *req.Agent
+		agentID := strings.TrimSpace(*req.Agent)
+		if agentID == "" {
+			agentID = config.DefaultAgentID
+		}
+		if _, found := agents.Resolve(agentID); !found {
+			writeError(w, http.StatusBadRequest, "invalid", "默认智能体不存在："+agentID)
+			return
+		}
+		agents.DefaultAgent = agentID
+		if err := s.persistAgents(agents); err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		cfg.Defaults.Agent = ""
 	}
 	cfg.ApplyDefaults()
-	if err := config.SaveJSON(s.paths.Config("config.json"), cfg); err != nil {
-		writeStoreError(w, err)
-		return
+	if req.Provider != nil || req.Model != nil || req.Agent != nil && legacy {
+		if err := config.SaveJSON(s.paths.Config("config.json"), cfg); err != nil {
+			if req.Agent != nil {
+				err = errors.Join(err, s.persistAgents(previous))
+			}
+			writeStoreError(w, err)
+			return
+		}
 	}
+	if req.Agent != nil {
+		s.live.PublishAgentsChanged()
+	}
+	cfg.Defaults.Agent = config.EffectiveDefaultAgent(agents, cfg)
 	writeJSON(w, http.StatusOK, cfg.Defaults)
 }

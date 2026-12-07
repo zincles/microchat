@@ -12,7 +12,7 @@ import (
 )
 
 func TestRunnerCatalogOnlineRegistration(t *testing.T) {
-	box := newDummySandboxWith(t, true)
+	box := newDummySandbox(t)
 	api := box.server.Handler()
 	events, unsubscribe := box.server.live.Subscribe()
 	defer unsubscribe()

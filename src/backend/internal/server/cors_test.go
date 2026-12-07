@@ -5,22 +5,12 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"microchat/internal/config"
-	"microchat/internal/store"
 )
 
-// newCORSServer：一台沙盒服务；token 非空就配到 `server.auth_token` 上（空 = 不配口令）。
 func newCORSServer(t *testing.T) *Server {
 	t.Helper()
-	dir := t.TempDir()
-	st, err := store.Open(dir + "/microchat.db")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	enableService(t, st)
-	return newTestServer(st, config.Paths{ConfigDir: dir, DataDir: dir})
+	st, paths := newTestStore(t)
+	return newTestServer(t, st, paths)
 }
 
 // corsRequest：发一个请求（请求头按给定来），拿回 recorder。
@@ -54,8 +44,7 @@ func assertCORS(t *testing.T, recorder *httptest.ResponseRecorder, origin string
 	}
 }
 
-// 预检：**不带** Authorization 也要 204 —— 它必须绕开鉴权（先撞鉴权就是 401 ⇒ 正式请求发不出去）。
-func TestPreflightBypassesAuth(t *testing.T) {
+func TestPreflightEchoesRequestHeaders(t *testing.T) {
 	server := newCORSServer(t)
 	recorder := corsRequest(server, "OPTIONS", "/api/v1/sessions", map[string]string{
 		"Origin":                         "http://x",
@@ -81,6 +70,7 @@ func TestPreflightDefaultAllowHeaders(t *testing.T) {
 	if recorder.Code != http.StatusNoContent {
 		t.Fatalf("预检状态码 = %d，想要 204", recorder.Code)
 	}
+	assertCORS(t, recorder, "http://x")
 	if got := recorder.Header().Get("Access-Control-Allow-Headers"); got != "Authorization, Content-Type" {
 		t.Fatalf("Allow-Headers = %q，想要默认值", got)
 	}
@@ -120,19 +110,22 @@ func TestNoAuthRequired(t *testing.T) {
 func TestCORSHeadersOnEveryResponse(t *testing.T) {
 	server := newCORSServer(t)
 
-	ok := corsRequest(server, "GET", "/api/v1/health", map[string]string{"Origin": "http://x", "Authorization": "Bearer " + testSysToken})
+	ok := corsRequest(server, "GET", "/api/v1/health", map[string]string{"Origin": "http://x"})
 	if ok.Code != http.StatusOK {
 		t.Fatalf("health 状态码 = %d", ok.Code)
 	}
 	assertCORS(t, ok, "http://x")
 
-	missing := corsRequest(server, "GET", "/api/v1/sessions/does-not-exist/state", map[string]string{"Origin": "http://x", "Authorization": "Bearer " + testSysToken})
+	missing := corsRequest(server, "GET", "/api/v1/sessions/does-not-exist/state", map[string]string{"Origin": "http://x"})
 	if missing.Code != http.StatusNotFound {
 		t.Fatalf("不存在会话的状态码 = %d，想要 404", missing.Code)
 	}
 	assertCORS(t, missing, "http://x")
 
-	star := corsRequest(server, "GET", "/api/v1/health", map[string]string{"Authorization": "Bearer " + testSysToken})
+	star := corsRequest(server, "GET", "/api/v1/health", nil)
+	if star.Code != http.StatusOK {
+		t.Fatalf("无 Origin 的 health 状态码 = %d", star.Code)
+	}
 	if got := star.Header().Get("Access-Control-Allow-Origin"); got != "*" {
 		t.Fatalf("无 Origin 时 Allow-Origin = %q，想要 *", got)
 	}
@@ -141,7 +134,7 @@ func TestCORSHeadersOnEveryResponse(t *testing.T) {
 // 405 那条口径不变：路径在、方法不对 ⇒ 框架回 405 且带 `allow:`（CORS 头照加）。
 func TestMethodNotAllowedKeeps405(t *testing.T) {
 	server := newCORSServer(t)
-	recorder := corsRequest(server, "DELETE", "/api/v1/health", map[string]string{"Origin": "http://x", "Authorization": "Bearer " + testSysToken})
+	recorder := corsRequest(server, "DELETE", "/api/v1/health", map[string]string{"Origin": "http://x"})
 	if recorder.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("状态码 = %d，想要 405", recorder.Code)
 	}

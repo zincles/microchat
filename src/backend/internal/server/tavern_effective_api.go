@@ -5,7 +5,7 @@ import (
 	"strings"
 
 	"microchat/internal/config"
-	"microchat/internal/macro"
+	"microchat/internal/state"
 	"microchat/internal/tavern"
 )
 
@@ -27,19 +27,19 @@ func (s *Server) effectiveTavernPreset(w http.ResponseWriter, r *http.Request) {
 	}
 	prefs, err := config.LoadPrefs(s.paths)
 	if err != nil {
-		prefs = config.DefaultPrefs()
+		writeStoreError(w, err)
+		return
 	}
-	agentName := ""
-	if id := strings.TrimSpace(r.URL.Query().Get("agent_id")); id != "" {
-		agents, ok := s.requireAgents(w)
+	var agents config.AgentsConfig
+	id := strings.TrimSpace(r.URL.Query().Get("agent_id"))
+	if id != "" {
+		var ok bool
+		agents, ok = s.requireAgents(w)
 		if !ok {
 			return
 		}
-		if agent, ok := agents.Get(id); ok {
-			agentName = agent.Name
-		}
 	}
-	values := macro.Values(prefs.UserName, agentName, "")
+	values := state.MacroValues(prefs, agents, id, "")
 	var lastUser *string
 	if raw, ok := r.URL.Query()["last_user_message"]; ok {
 		value := ""

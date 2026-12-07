@@ -61,10 +61,10 @@ func (b *dummySandbox) seedPyramid(t *testing.T) []model.Message {
 // v3 导出：**整张金字塔都在** —— 三条摘要、父子关系、区间（1-based 消息序号）、
 // 以及"当初那次压缩的账"（blocks/tokens/dirty）；消息仍然一条不少、正文原样。
 func TestExportV3CarriesTheWholePyramid(t *testing.T) {
-	box := newDummySandboxWith(t, true)
+	box := newDummySandbox(t)
 	messages := box.seedPyramid(t)
 
-	exported := authCall(box.server, "GET", "/api/v1/sessions/"+box.sessionID+"/export", "", testSysToken)
+	exported := call(box.server, "GET", "/api/v1/sessions/"+box.sessionID+"/export", "")
 	if exported.Code != http.StatusOK {
 		t.Fatalf("导出 = %d（%s）", exported.Code, exported.Body.String())
 	}
@@ -148,11 +148,11 @@ func TestExportV3CarriesTheWholePyramid(t *testing.T) {
 // v3 导入：金字塔原样压回去 —— 三条摘要、父子关系、区间、正文、
 // 以及 `messages.summary_id`（装配靠它 O(1) 跳过那一段）。
 func TestImportV3RestoresThePyramid(t *testing.T) {
-	box := newDummySandboxWith(t, true)
+	box := newDummySandbox(t)
 	box.seedPyramid(t)
-	raw := authCall(box.server, "GET", "/api/v1/sessions/"+box.sessionID+"/export", "", testSysToken).Body.String()
+	raw := call(box.server, "GET", "/api/v1/sessions/"+box.sessionID+"/export", "").Body.String()
 
-	imported := authCall(box.server, "POST", "/api/v1/sessions/import-json", raw, testSysToken)
+	imported := call(box.server, "POST", "/api/v1/sessions/import-json", raw)
 	if imported.Code != http.StatusCreated {
 		t.Fatalf("导入 = %d（%s）", imported.Code, imported.Body.String())
 	}
@@ -177,7 +177,7 @@ func TestImportV3RestoresThePyramid(t *testing.T) {
 		Blocks          int64   `json:"blocks"`
 		Tokens          int64   `json:"tokens"`
 		Dirty           bool    `json:"dirty"`
-	}](t, authCall(box.server, "GET", "/api/v1/sessions/"+receipt.Session.ID+"/summaries", "", testSysToken))
+	}](t, call(box.server, "GET", "/api/v1/sessions/"+receipt.Session.ID+"/summaries", ""))
 	if len(restored) != 3 {
 		t.Fatalf("还原该有 3 条摘要，得到 %d", len(restored))
 	}
@@ -216,7 +216,7 @@ func TestImportV3RestoresThePyramid(t *testing.T) {
 	after := decodeBody[[]struct {
 		Idx       int     `json:"idx"`
 		SummaryID *string `json:"summary_id"`
-	}](t, authCall(box.server, "GET", "/api/v1/sessions/"+receipt.Session.ID+"/messages", "", testSysToken))
+	}](t, call(box.server, "GET", "/api/v1/sessions/"+receipt.Session.ID+"/messages", ""))
 	if len(after) != 4 {
 		t.Fatalf("导入消息数 = %d", len(after))
 	}
@@ -233,7 +233,7 @@ func TestImportV3RestoresThePyramid(t *testing.T) {
 	}
 
 	// 同一个文件导两次都得成功（摘要在导入时铸新 id —— 照抄旧 id 会撞主键）。
-	again := authCall(box.server, "POST", "/api/v1/sessions/import-json", raw, testSysToken)
+	again := call(box.server, "POST", "/api/v1/sessions/import-json", raw)
 	if again.Code != http.StatusCreated {
 		t.Fatalf("同一份文件再导一次该照样成功：%d（%s）", again.Code, again.Body.String())
 	}
@@ -241,7 +241,7 @@ func TestImportV3RestoresThePyramid(t *testing.T) {
 
 // 坏金字塔一律 400，且**不许留下半条会话**：形状在动库之前就验完。
 func TestImportV3RejectsBrokenPyramid(t *testing.T) {
-	box := newDummySandboxWith(t, true)
+	box := newDummySandbox(t)
 	base := `{"version":3,"messages":[{"role":"user","content":"a"},{"role":"assistant","content":"b"}],`
 	cases := []struct {
 		name      string
@@ -261,15 +261,15 @@ func TestImportV3RejectsBrokenPyramid(t *testing.T) {
 		{"type 不认识", `[{"key":"a","type":"什么","text":"x","begin_idx":1,"end_idx":2}]`, "只许 message / summary"},
 	}
 	for _, testCase := range cases {
-		before := decodeBody[[]struct{}](t, authCall(box.server, "GET", "/api/v1/sessions", "", testSysToken))
-		rec := authCall(box.server, "POST", "/api/v1/sessions/import-json", base+`"summaries":`+testCase.summaries+`}`, testSysToken)
+		before := decodeBody[[]struct{}](t, call(box.server, "GET", "/api/v1/sessions", ""))
+		rec := call(box.server, "POST", "/api/v1/sessions/import-json", base+`"summaries":`+testCase.summaries+`}`)
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("%s 该 400，得到 %d（%s）", testCase.name, rec.Code, rec.Body.String())
 		}
 		if !strings.Contains(rec.Body.String(), testCase.want) {
 			t.Fatalf("%s 的报错该说清（含 %q）：%s", testCase.name, testCase.want, rec.Body.String())
 		}
-		after := decodeBody[[]struct{}](t, authCall(box.server, "GET", "/api/v1/sessions", "", testSysToken))
+		after := decodeBody[[]struct{}](t, call(box.server, "GET", "/api/v1/sessions", ""))
 		if len(after) != len(before) {
 			t.Fatalf("%s 失败了却留下一条会话（%d → %d）", testCase.name, len(before), len(after))
 		}
@@ -278,30 +278,30 @@ func TestImportV3RejectsBrokenPyramid(t *testing.T) {
 
 // 两条消息级摘要抢同一段 ⇒ 400（`messages.summary_id IS NULL` 那道守卫），不是悄悄盖掉一条。
 func TestImportV3RejectsOverlappingLeafRanges(t *testing.T) {
-	box := newDummySandboxWith(t, true)
+	box := newDummySandbox(t)
 	doc := `{"version":3,"messages":[{"role":"user","content":"a"},{"role":"assistant","content":"b"}],
 		"summaries":[
 			{"key":"a","type":"message","text":"x","begin_idx":1,"end_idx":2},
 			{"key":"b","type":"message","text":"y","begin_idx":1,"end_idx":2}]}`
-	rec := authCall(box.server, "POST", "/api/v1/sessions/import-json", doc, testSysToken)
-	if rec.Code == http.StatusCreated {
+	rec := call(box.server, "POST", "/api/v1/sessions/import-json", doc)
+	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("重叠的区间该被挡住：%s", rec.Body.String())
 	}
-	// 半成品会话没留下（有消息、没金字塔比失败更糟）。
-	list := decodeBody[[]struct{}](t, authCall(box.server, "GET", "/api/v1/sessions", "", testSysToken))
+	// 摘要冲突会回滚整份导入。
+	list := decodeBody[[]struct{}](t, call(box.server, "GET", "/api/v1/sessions", ""))
 	if len(list) != 1 { // 只有 sandbox 自带的那条
-		t.Fatalf("失败该把刚建的会话删掉，现在有 %d 条", len(list))
+		t.Fatalf("失败后应只保留 sandbox 原有的会话，现在有 %d 条", len(list))
 	}
 }
 
 // v1/v2 老文件（没有 summaries）照旧能导：摘要 0 条，回执报 summaries=0。
 func TestImportOldVersionStillWorksWithoutSummaries(t *testing.T) {
-	box := newDummySandboxWith(t, true)
+	box := newDummySandbox(t)
 	for _, doc := range []string{
 		`{"version":1,"messages":[{"role":"user","content":"a"}]}`,
 		`{"version":2,"provider":"dummy","model":"dummy","messages":[{"role":"user","content":"a"}]}`,
 	} {
-		rec := authCall(box.server, "POST", "/api/v1/sessions/import-json", doc, testSysToken)
+		rec := call(box.server, "POST", "/api/v1/sessions/import-json", doc)
 		if rec.Code != http.StatusCreated {
 			t.Fatalf("老文件该照旧能导：%d（%s）", rec.Code, rec.Body.String())
 		}
@@ -316,7 +316,7 @@ func TestImportOldVersionStillWorksWithoutSummaries(t *testing.T) {
 // v3 起消息的 `reasoning`（模型的思考）也要往返：它是"模型说过的话"的一部分，
 // 老版本把它丢了 —— 导回来那些推理型回复就只剩正文。
 func TestExportV3CarriesReasoning(t *testing.T) {
-	box := newDummySandboxWith(t, true)
+	box := newDummySandbox(t)
 	ids, err := store.MintOrderedIDs(2)
 	if err != nil {
 		t.Fatal(err)
@@ -330,7 +330,7 @@ func TestExportV3CarriesReasoning(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	raw := authCall(box.server, "GET", "/api/v1/sessions/"+box.sessionID+"/export", "", testSysToken).Body.String()
+	raw := call(box.server, "GET", "/api/v1/sessions/"+box.sessionID+"/export", "").Body.String()
 	var doc struct {
 		Messages []struct {
 			Content   string `json:"content"`
@@ -348,7 +348,7 @@ func TestExportV3CarriesReasoning(t *testing.T) {
 		t.Fatalf("user 消息没有思考：%+v", doc.Messages[0])
 	}
 
-	imported := authCall(box.server, "POST", "/api/v1/sessions/import-json", raw, testSysToken)
+	imported := call(box.server, "POST", "/api/v1/sessions/import-json", raw)
 	if imported.Code != http.StatusCreated {
 		t.Fatalf("导入 = %d（%s）", imported.Code, imported.Body.String())
 	}
@@ -360,14 +360,14 @@ func TestExportV3CarriesReasoning(t *testing.T) {
 	after := decodeBody[[]struct {
 		Content   string `json:"content"`
 		Reasoning string `json:"reasoning"`
-	}](t, authCall(box.server, "GET", "/api/v1/sessions/"+newID+"/messages", "", testSysToken))
+	}](t, call(box.server, "GET", "/api/v1/sessions/"+newID+"/messages", ""))
 	if len(after) != 2 || after[1].Reasoning != "先想一下，再回答。" {
 		t.Fatalf("思考没导回来：%+v", after)
 	}
 }
 
 func TestExportV5PreservesExchangeOrder(t *testing.T) {
-	box := newDummySandboxWith(t, true)
+	box := newDummySandbox(t)
 	records := []*model.Exchange{
 		{Provider: "p", Protocol: "openai-response", Model: "m", NodeID: "n1", ResponseID: "r1", Items: []model.OutputItem{{Type: "future_item", Payload: json.RawMessage(`{"type":"future_item","notes":[1,2]}`)}}},
 		{Provider: "p", Protocol: "openai-chat-completion", Model: "m", NodeID: "n2", ResponseID: "r2"},
@@ -379,12 +379,12 @@ func TestExportV5PreservesExchangeOrder(t *testing.T) {
 	if _, err = box.store.InsertMessage(model.Message{ID: id[0], SessionID: box.sessionID, Role: model.RoleAssistant, Content: "存档", Exchanges: records}); err != nil {
 		t.Fatal(err)
 	}
-	raw := authCall(box.server, "GET", "/api/v1/sessions/"+box.sessionID+"/export", "", testSysToken)
+	raw := call(box.server, "GET", "/api/v1/sessions/"+box.sessionID+"/export", "")
 	doc := decodeBody[sessionExport](t, raw)
 	if doc.Version != 5 {
 		t.Fatalf("带调用记录的导出版本=%d", doc.Version)
 	}
-	imported := authCall(box.server, "POST", "/api/v1/sessions/import-json", raw.Body.String(), testSysToken)
+	imported := call(box.server, "POST", "/api/v1/sessions/import-json", raw.Body.String())
 	if imported.Code != http.StatusCreated {
 		t.Fatal(imported.Body.String())
 	}
@@ -396,7 +396,7 @@ func TestExportV5PreservesExchangeOrder(t *testing.T) {
 }
 
 func TestMessageListsProjectArchivedToolBodies(t *testing.T) {
-	box := newDummySandboxWith(t, true)
+	box := newDummySandbox(t)
 	const first = "先查。<state>变量</state>"
 	const last = "结论😀。"
 	record := &model.Exchange{Protocol: "openai-response", Items: []model.OutputItem{

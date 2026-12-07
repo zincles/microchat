@@ -15,7 +15,6 @@ package chat
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -243,12 +242,12 @@ func (s *Service) launch(session model.Session, replyID string, token uint64, fi
 	if s.Notifier != nil {
 		s.Notifier.PublishSessionChanged(session.ID)
 	}
-	go s.run(session, replyID, token, call, files, time.Now(), assistantIDs, runID)
+	go s.run(session, replyID, token, call, time.Now(), assistantIDs, runID)
 	return Accepted{Backend: call.backend.Name, Turn: statusView(s.Turns.Status(session.ID))}, nil
 }
 
 // run：后台那半程 —— **整段拿到才 INSERT**（用受理时定好的 id）。
-func (s *Service) run(session model.Session, replyID string, token uint64, call preparedChat, files *configSnapshot,
+func (s *Service) run(session model.Session, replyID string, token uint64, call preparedChat,
 	started time.Time, assistantIDs []string, runID string) {
 	sessionID := session.ID
 	// 一个 run 可以发出多次上游请求。每次回填单独挂号，终态后释放同一轮的闸门。
@@ -258,57 +257,19 @@ func (s *Service) run(session model.Session, replyID string, token uint64, call 
 	s.Turns.Attach(sessionID, token, cancel)
 	defer cancel()
 
-	client := providers.NewClient(call.wire).WithCallLog(string(task.KindTurn), s.Store.RecordCallLog)
-	request := call.request
-	chosen := call.backend
-	snapshot := toolNames(request.Tools)
-	var result providers.Result
-	var progress *roundProgress
-	var err error
-	for round := 0; ; round++ {
-		if round > 0 {
-			s.Turns.NextStep(sessionID, token)
-		}
-		guard = s.Tasks.Begin(task.KindTurn, &sessionID, "生成 · 会话 "+shortID(sessionID))
-		guard.Cancellable(func() { s.Turns.StopToken(sessionID, token) })
-		progress = &roundProgress{turns: s.Turns, session: sessionID, token: token}
-		result, err = client.Chat(ctx, call.wire, request, localReply(chosen), progress.delta)
-		if err != nil {
-			break
-		}
-		progress.finish(result)
-		if len(result.ToolCalls) == 0 {
-			break
-		}
-		if round >= len(assistantIDs) {
-			err = fmt.Errorf("工具调用超过 %d 轮", maxToolRounds)
-			break
-		}
-		if err = call.tools.execute(ctx, result.ToolCalls, progress); err != nil {
-			break
-		}
-		message := generatedMessage(sessionID, assistantIDs[round], runID, result, progress.tools, snapshot, chosen.StoresReasoning())
-		if _, err = s.Store.InsertMessage(message); err != nil {
-			break
-		}
-		// 与重载存档共用调用/结果的展开，保留本轮内存中的推理续传项。
-		continuation, _ := state.OutgoingMessage(message)
-		continuation.Exchange = result.Exchange
-		next := wireMessages(renderMacros(files.macroValues(session), []state.Outgoing{continuation}), map[string]string{message.ID: result.Reasoning}, nil)
-		request.Messages = append(request.Messages, next...)
-		guard.Succeed()
-	}
+	last, err := s.runChatRounds(ctx, sessionID, token, call, task.KindTurn, nil,
+		func(round int, message model.Message) error {
+			message.ID, message.RunID = assistantIDs[round], runID
+			_, err := s.Store.InsertMessage(message)
+			return err
+		})
+	guard = last.guard
+	message := last.message
+	message.ID, message.RunID = replyID, runID
+	message.DurationMS = new(time.Since(started).Milliseconds())
 	if !s.Turns.IsMine(sessionID, token) {
-		// 前面已经完成的工具轮各有自己的消息，这里只保存当前一发的片段。
-		partial := providers.Result{Text: progress.text.String(), Reasoning: progress.reasoning.String()}
-		if result.Exchange != nil {
-			// 模型已给整段，只在本地工具执行中被取消。
-			partial.Text, partial.Reasoning = result.Text, result.Reasoning
-		}
-		canceled := generatedMessage(sessionID, replyID, runID, partial, progress.tools, snapshot, chosen.StoresReasoning())
-		canceled.Status = model.MessageStatusCanceled
-		canceled.DurationMS = new(time.Since(started).Milliseconds())
-		if _, saveErr := s.Store.InsertMessage(canceled); saveErr != nil {
+		message.Status = model.MessageStatusCanceled
+		if _, saveErr := s.Store.InsertMessage(message); saveErr != nil {
 			guard.Fail(saveErr.Error())
 			return
 		}
@@ -318,8 +279,7 @@ func (s *Service) run(session model.Session, replyID string, token uint64, call 
 		}
 		return
 	}
-	truncated := result.OutputTruncated()
-	if err != nil && !truncated {
+	if err != nil && message.Status != model.MessageStatusTruncated {
 		s.Turns.Finish(sessionID, token, err.Error())
 		if s.Notifier != nil {
 			s.Notifier.PublishSessionChanged(sessionID)
@@ -327,13 +287,8 @@ func (s *Service) run(session model.Session, replyID string, token uint64, call 
 		guard.Fail(err.Error())
 		return
 	}
-	message := generatedMessage(sessionID, replyID, runID, result, progress.tools, snapshot, chosen.StoresReasoning())
-	if truncated {
-		message.Status = model.MessageStatusTruncated
-	}
-	message.DurationMS = new(time.Since(started).Milliseconds())
-	if message.Reasoning != "" && !progress.firstTextAt.IsZero() {
-		message.ReasoningMS = new(progress.firstTextAt.Sub(started).Milliseconds())
+	if message.Reasoning != "" && !last.firstTextAt.IsZero() {
+		message.ReasoningMS = new(last.firstTextAt.Sub(started).Milliseconds())
 	}
 	if _, err := s.Store.InsertMessage(message); err != nil {
 		s.Turns.Finish(sessionID, token, err.Error())
@@ -387,8 +342,8 @@ func localToolQueries(call providers.ToolCall) []string {
 	return nil
 }
 
-func generatedMessage(sessionID, id, runID string, result providers.Result, tools []model.MessageTool, snapshot []string, keepReasoning bool) model.Message {
-	m := model.Message{ID: id, SessionID: sessionID, Role: model.RoleAssistant, RunID: runID,
+func generatedMessage(sessionID string, result providers.Result, tools []model.MessageTool, snapshot []string, keepReasoning bool) model.Message {
+	m := model.Message{SessionID: sessionID, Role: model.RoleAssistant,
 		Status: model.MessageStatusDone, Kind: model.MessageKindChat, Content: result.Text,
 		Tools: tools, ToolsSnapshot: snapshot, Usage: result.Usage, Exchanges: result.Archive(keepReasoning)}
 	if len(tools) != 0 {
@@ -506,42 +461,6 @@ func (files *configSnapshot) prependState(session model.Session) bool {
 	return ok && agent.PrependState != nil && *agent.PrependState
 }
 
-// RerollMessages：**重摇那一趟**要发给上游的消息 —— 把最后那条 assistant 回复**摘掉**之后，
-// 与一轮对话**同一份装配**（`assembleMessages`）。
-//
-// 为什么不另写一份拼装：重摇不是另一个功能，它就是"把最后那条回复重来一遍"——
-// 世界状态现演（`FromSources`）与出站拼装（`BuildOutgoing`）一个字都不该不同。
-// 唯一的差别是**那条回复不在历史里**（它正文里的 `<state>` 块当然也跟着不算数 ——
-// 世界状态本来就跟着候选变，这正是想要的效果）。
-//
-// 摘掉的**永远是最后一条**（重摇只针对"当前路径上的最后一条 assistant 消息"）；
-// 尾条不是 assistant ⇒ 报错（那是"重发"，不是重摇）。
-func (s *Service) RerollMessages(session model.Session) ([]providers.ChatMessage, error) {
-	files, err := s.files()
-	if err != nil {
-		return nil, err
-	}
-	messages, err := s.Store.ListMessages(session.ID)
-	if err != nil {
-		return nil, err
-	}
-	if len(messages) == 0 || messages[len(messages)-1].Role != model.RoleAssistant {
-		return nil, errors.New("这条会话的最后一条不是 assistant 回复，没有什么可重摇的")
-	}
-	kept := messages[:len(messages)-1]
-	outgoing, err := s.assembleMessages(session, kept, files)
-	if err != nil {
-		return nil, err
-	}
-	chosen := providers.SelectBackend(session.Provider, session.Model, files.providers)
-	wire := providers.ForModel(chosen.Provider, session.Model, s.Store.ModelRoute)
-	tools, err := toolsFor(session, chosen, wire.EffectiveProtocol(), files)
-	if err != nil {
-		return nil, err
-	}
-	return wireMessages(outgoing, s.reasoningTable(kept, tools.replayReasoning), nil), nil
-}
-
 // MacroValues：当前会话可用的**只读替换宏**的值（user_name / char_name / model …）。
 //
 // 与 `<state>` 完全分开：宏没有 setter、没有作用域、没有历史；只在这里供出站/预览查表。
@@ -554,14 +473,7 @@ func (s *Service) MacroValues(session model.Session) (map[string]string, error) 
 }
 
 func (files *configSnapshot) macroValues(session model.Session) map[string]string {
-	agentName := ""
-	if agent, ok := files.agents.Get(session.AgentID); ok {
-		agentName = agent.Name
-		if strings.TrimSpace(agentName) == "" {
-			agentName = agent.ID
-		}
-	}
-	return macro.Values(files.prefs.UserName, agentName, session.Model)
+	return state.MacroValues(files.prefs, files.agents, session.AgentID, session.Model)
 }
 
 // renderMacros：**只在这里**（以及 ContextUsage）把出站文本里的宏换成值。
@@ -573,35 +485,28 @@ func renderMacros(values map[string]string, outgoing []state.Outgoing) []state.O
 	return outgoing
 }
 
-// reasoningTable selects only stored reasoning that the resolved model policy permits.
-func (s *Service) reasoningTable(messages []model.Message, replay bool) map[string]string {
-	reasoningByID := map[string]string{}
-	if replay { for _, message := range messages { if message.Reasoning != "" { reasoningByID[message.ID] = message.Reasoning } } }
-	return reasoningByID
-}
-
 // PreviewWire："把这句发出去"会拼出的**真请求** —— 同一段装配 + 同一段 Build，不发。
 //
 // 与真发共用 Outgoing、prepareChat 和 SDK 请求构造。
 //
-// 回的是 `providers.LastPayload` 同形状（method/url/headers/体；密钥打码）——
-// 与 (a) `GET /debug/last-payload` 同一支笔（`Snapshot`），两份对得上才叫调试可靠。
+// 返回 SDK 构造的请求快照（method/url/headers/体；密钥打码）。
 func (s *Service) PreviewWire(session model.Session, content string) (providers.LastPayload, error) {
 	files, err := s.files()
 	if err != nil {
 		return providers.LastPayload{}, err
 	}
-	// 合成消息的 id 只用来**定序**（`IndexMessages` 按 id 排）：`preview-1` < `preview-2`。
-	pending := []model.Message{{ID: "preview-2", SessionID: session.ID, Role: model.RoleUser, Content: content}}
-	// 草稿（这条会话**还不存在**）：`POST /sessions` 会把 agent 的"首段对话"插成第一条 assistant ——
-	// 预演必须把它算进去，不然"预演 = 真发"这条不变量当场破（真发那条会多出一条 assistant）。
-	// 已存在的会话不用模拟：首段已经在库里了。
-	if existing, err := s.Store.GetSession(session.ID); err == nil && existing == nil {
+	existing, err := s.Store.GetSession(session.ID)
+	if err != nil {
+		return providers.LastPayload{}, err
+	}
+	// 模拟建会话时存档的开场白与 Accept 剔除用户状态块后的输入。
+	pending := make([]model.Message, 0, 2)
+	if existing == nil {
 		if first := files.agents.FirstMessageOf(session.AgentID); first != "" {
-			greeting := model.Message{ID: "preview-1", SessionID: session.ID, Role: model.RoleAssistant, Content: first}
-			pending = append([]model.Message{greeting}, pending...)
+			pending = append(pending, model.Message{ID: "preview-1", SessionID: session.ID, Role: model.RoleAssistant, Content: first})
 		}
 	}
+	pending = append(pending, model.Message{ID: "preview-2", SessionID: session.ID, Role: model.RoleUser, Content: statelang.Scan(content).Cleaned})
 	outgoing, messages, err := s.outgoing(session, files, pending...)
 	if err != nil {
 		return providers.LastPayload{}, err
@@ -632,6 +537,7 @@ type preparedChat struct {
 	wire    providers.Provider
 	request providers.Request
 	tools   turnTools
+	values  map[string]string
 }
 
 // 预演和生成共用模型路由、工具清单和出站装配。
@@ -645,10 +551,11 @@ func (s *Service) prepareChat(session model.Session, outgoing []state.Outgoing, 
 	if err != nil {
 		return preparedChat{}, err
 	}
-	replayReasoning := tools.replayReasoning
-	req := providers.Request{Model: session.Model, SessionID: session.ID, Messages: wireMessages(outgoing, s.reasoningTable(messages, replayReasoning), sources),
+	values := files.macroValues(session)
+	history := historyForWire(messages, tools.replayReasoning, values, wire, session.Model, session.RequestOverrides)
+	req := providers.Request{Model: session.Model, SessionID: session.ID, Messages: wireMessages(outgoing, history, sources),
 		ThinkingLevel: session.ThinkingLevel, Tools: tools.declared, Override: session.RequestOverrides, Stream: true}
-	return preparedChat{backend: chosen, wire: wire, request: req, tools: tools}, nil
+	return preparedChat{backend: chosen, wire: wire, request: req, tools: tools, values: values}, nil
 }
 
 func (s *Service) buildWire(session model.Session, outgoing []state.Outgoing, messages []model.Message, files *configSnapshot) (providers.LastPayload, error) {
@@ -658,42 +565,6 @@ func (s *Service) buildWire(session model.Session, outgoing []state.Outgoing, me
 		return providers.LastPayload{}, err
 	}
 	return providers.Preview(call.wire, call.request, sources)
-}
-
-// wireMessages：出站消息 → 上游形状（正文照抄，只把思考贴回 assistant 那几条）。
-func wireMessages(outgoing []state.Outgoing, reasoningByID map[string]string, sources map[int]providers.MessageAnnotation) []providers.ChatMessage {
-	messages := make([]providers.ChatMessage, 0, len(outgoing))
-	for _, item := range outgoing {
-		message := providers.ChatMessage{Role: string(item.Role), Content: item.Content}
-		if item.Role == state.RoleAssistant && item.MessageID != nil {
-			message.Reasoning = reasoningByID[*item.MessageID]
-		}
-		message.Exchange = item.Exchange
-		var outputs []providers.ChatMessage
-		for _, tool := range item.Tools {
-			if item.Role != state.RoleAssistant || tool.Source != "client" || tool.ItemID == "" {
-				continue
-			}
-			arguments := tool.Arguments
-			if strings.TrimSpace(arguments) == "" {
-				arguments = "{}"
-			}
-			message.ToolCalls = append(message.ToolCalls, providers.ToolCall{ID: tool.ItemID, Name: tool.ToolName, Arguments: arguments})
-			outputs = append(outputs, providers.ChatMessage{Role: "tool", ToolCallID: tool.ItemID, Name: tool.ToolName, Content: tool.Result})
-		}
-		if len(message.ToolCalls) == 0 && message.Reasoning == "" {
-			// 单独的历史推理遵守 replay_reasoning；本地工具结果需带原生续传项。
-			message.Exchange = message.Exchange.ForStorage(false)
-		}
-		if sources != nil && (item.Type == "prompt" || item.Type == "injection") {
-			sources[len(messages)] = providers.MessageAnnotation{
-				Type: item.Type, PromptID: item.PromptID, Depth: item.Depth, Order: item.Order,
-			}
-		}
-		messages = append(messages, message)
-		messages = append(messages, outputs...)
-	}
-	return messages
 }
 
 // EffectiveSystemPrompt：生效的系统提示词 —— 会话级覆盖优先，否则用 agent 的，再不然用内置默认那句。

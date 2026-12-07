@@ -8,9 +8,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 
 	_ "modernc.org/sqlite" // 纯 Go 的 SQLite 驱动（不碰 cgo）
 )
@@ -28,15 +30,32 @@ type Store struct {
 // （`foreign_keys` 漏掉 = 级联静默失效，最难查的那类）。
 //
 //   - `foreign_keys(1)`：messages 的两条级联全靠它（CASCADE / SET NULL）；
-//   - `journal_mode(WAL)`：与 Rust 版一致（读写不互相挡）；
-//   - `busy_timeout(5000)`：**多进程**时（服务在跑，同时来一个 `-debug`；或两个 `-debug`）
-//     先等一会儿再报 —— SQLite 默认是 0，一撞就回 "database is locked"，
-//     而打开这个库本身（`journal_mode` 要拿一下写锁）就可能撞上别的进程正在写。
+//   - `busy_timeout(5000)`：多进程同库写入时先等一会儿再报错；先设置它，
+//     因为切换 `journal_mode` 也可能撞上正在写入的连接；
+//   - `journal_mode(WAL)`：与 Rust 版一致（读写不互相挡）。
 func Open(path string) (*Store, error) {
+	// 迁移锁只覆盖打开阶段，让不同进程从同一份最终版本开始，
+	// 包括没有版本号的兼容补齐以及图库恢复。正常读写仍由 SQLite 协调。
+	lockPath := path + ".migrate.lock"
+	lock, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("打开数据库迁移锁 %s: %w", lockPath, err)
+	}
+	defer lock.Close() // 保留锁文件，等待者持有的描述符继续指向同一个文件。
+	for {
+		err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, syscall.EINTR) {
+			return nil, fmt.Errorf("取得数据库迁移锁 %s: %w", lockPath, err)
+		}
+	}
+
 	// `file:` 是 URI 形状 ⇒ 路径里的 `?` `#` 得先转义（正常路径没有，但别留个坑）
 	escaped := strings.NewReplacer("?", "%3f", "#", "%23").Replace(path)
 	dsn := "file:" + escaped +
-		"?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)"
+		"?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -112,10 +131,10 @@ func (s *Store) migrate() error {
 	if err := s.ensureMessageToolTextOffset(); err != nil {
 		return err
 	}
- if err := s.ensureSessionFavorite(); err != nil {
-  return err
- }
- return s.ensureTavernPresets()
+	if err := s.ensureSessionFavorite(); err != nil {
+		return err
+	}
+	return s.ensureTavernPresets()
 }
 
 // ensureSessionNativeTools：老库补 `native_tools_disabled` 列（幂等；默认 []）。
@@ -163,16 +182,16 @@ func (s *Store) ensureSessionThinking() error {
 // ensureSessionFavorite：老库（user_version 已经是 1）不会重跑 001.sql ⇒ 补这一列。
 // 幂等：只在缺列时添加，默认未收藏，不改变迁移版本策略。
 func (s *Store) ensureSessionFavorite() error {
- var hasColumn int
- if err := s.db.QueryRow(
-  "SELECT COUNT(*) FROM pragma_table_info('sessions') WHERE name = 'favorite'").Scan(&hasColumn); err != nil {
-  return err
- }
- if hasColumn > 0 {
-  return nil
- }
- _, err := s.db.Exec("ALTER TABLE sessions ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0")
- return err
+	var hasColumn int
+	if err := s.db.QueryRow(
+		"SELECT COUNT(*) FROM pragma_table_info('sessions') WHERE name = 'favorite'").Scan(&hasColumn); err != nil {
+		return err
+	}
+	if hasColumn > 0 {
+		return nil
+	}
+	_, err := s.db.Exec("ALTER TABLE sessions ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0")
+	return err
 }
 
 // ensureHistoryRevision installs transactional invalidation for archived history.

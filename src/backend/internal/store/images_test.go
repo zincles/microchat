@@ -35,6 +35,12 @@ func TestGeneratedImageFileMigration(t *testing.T) {
 	if _, err := db.Exec("PRAGMA user_version = 3"); err != nil {
 		t.Fatal(err)
 	}
+	// 旧版本库已含会话，但尚无后补的收藏列。
+	if _, err := db.Exec(`ALTER TABLE sessions DROP COLUMN favorite;
+		INSERT INTO sessions (id, title, provider, model, created_at, updated_at)
+		VALUES ('old-session', '旧会话', 'channel', 'gpt-image', 123, 456);`); err != nil {
+		t.Fatal(err)
+	}
 	id := uuid.Must(uuid.NewV7()).String()
 	original := []byte("原始图片字节")
 	if _, err := db.Exec(`INSERT INTO generated_images VALUES (?, 'channel', 'gpt-image-2.6-flare', '灯塔',
@@ -68,23 +74,63 @@ func TestGeneratedImageFileMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	st, err := Open(dbPath)
-	if err != nil {
+	if err := os.Mkdir(imageDir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	defer st.Close()
-	var blobColumns int
-	if err := st.db.QueryRow("SELECT count(*) FROM pragma_table_info('generated_images') WHERE name = 'data'").Scan(&blobColumns); err != nil || blobColumns != 0 {
-		t.Fatalf("迁移后仍存在旧 BLOB 列：%d, %v", blobColumns, err)
+	orphan := filepath.Join(imageDir, uuid.Must(uuid.NewV7()).String()+".png"+imagePendingSuffix)
+	if err := os.WriteFile(orphan, original, 0600); err != nil {
+		t.Fatal(err)
 	}
-	ctx := context.Background()
-	items, err := st.ListGeneratedImages(ctx, "", id, 1)
-	if err != nil || len(items) != 1 || items[0].ID != id || items[0].GroupID != id || items[0].Prompt != "灯塔" || items[0].DurationMS != 456 {
-		t.Fatalf("图库元数据变化：%+v, %v", items, err)
+
+	// 两个 Store 同时打开旧库，重复读版本、补列或恢复文件都不能互相冲撞。
+	type openResult struct {
+		store *Store
+		err   error
+	}
+	start := make(chan struct{})
+	opened := make(chan openResult, 2)
+	for range 2 {
+		go func() {
+			<-start
+			st, err := Open(dbPath)
+			opened <- openResult{store: st, err: err}
+		}()
+	}
+	close(start)
+	var stores []*Store
+	for range 2 {
+		result := <-opened
+		if result.err != nil {
+			t.Errorf("并发打开旧库失败：%v", result.err)
+			continue
+		}
+		t.Cleanup(func() { _ = result.store.Close() })
+		stores = append(stores, result.store)
+	}
+	for _, st := range stores {
+		version, err := st.UserVersion()
+		if err != nil || version != len(all) {
+			t.Fatalf("迁移后版本 = %d，预期 %d：%v", version, len(all), err)
+		}
+		session, err := st.GetSession("old-session")
+		if err != nil || session == nil || session.Title != "旧会话" || session.Favorite {
+			t.Fatalf("旧会话数据变化：%+v，%v", session, err)
+		}
+		var blobColumns int
+		if err := st.db.QueryRow("SELECT count(*) FROM pragma_table_info('generated_images') WHERE name = 'data'").Scan(&blobColumns); err != nil || blobColumns != 0 {
+			t.Fatalf("迁移后仍存在旧 BLOB 列：%d, %v", blobColumns, err)
+		}
+		items, err := st.ListGeneratedImages(t.Context(), "", id, 1)
+		if err != nil || len(items) != 1 || items[0].ID != id || items[0].GroupID != id || items[0].Prompt != "灯塔" || items[0].DurationMS != 456 {
+			t.Fatalf("图库元数据变化：%+v, %v", items, err)
+		}
 	}
 	path := filepath.Join(imageDir, id+".png")
 	if data, err := os.ReadFile(path); err != nil || !bytes.Equal(data, original) {
 		t.Fatalf("磁盘原图变化：%q, %v", data, err)
+	}
+	if _, err := os.Stat(orphan); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("无索引的图库暂存文件未清除：%v", err)
 	}
 }
 

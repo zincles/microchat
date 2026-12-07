@@ -27,6 +27,7 @@ type SummarySourceSnapshot struct {
 type SummaryCommitSnapshot struct {
 	Members      []SummarySourceSnapshot
 	Dependencies []SummarySourceSnapshot
+	History      SummaryHistoryVersion
 }
 
 // summaryCommitHook is intentionally narrow and package-private so store tests
@@ -169,7 +170,11 @@ func (s *Store) RecordSummaryContext(ctx context.Context, summary model.Summary,
 func (s *Store) ReplaceSummaryText(updated model.Summary) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return execTouchLocked(s.db,
+	return replaceSummaryTextLocked(s.db, updated)
+}
+
+func replaceSummaryTextLocked(db execer, updated model.Summary) error {
+	return execTouchLocked(db,
 		`UPDATE summaries
 		    SET text = ?1, tokens = ?2, provider = ?3, model = ?4,
 		        prompt_version = ?5, usage = ?6, dirty = ?7
@@ -265,7 +270,7 @@ type UndoResult struct {
 //	③ 删掉这一条摘要。
 //
 // ⚠ **①必须早于③**：`summaries.parent_summary_id` 是**自引用外键**，外键在**语句末尾**
-// 才核（`ApplyDeletion` 上记着同一条坑）—— 反过来就是 `FOREIGN KEY constraint failed`。
+// 才核（`DeleteSuffix` 上记着同一条坑）—— 反过来就是 `FOREIGN KEY constraint failed`。
 //
 // ⚠ **②对合并级匹配 0 行**（没有消息会指着一份"摘要的摘要"），所以两种层级共用一段代码。
 //
@@ -532,6 +537,19 @@ func (s *Store) listSummaries(sessionID string) ([]model.Summary, error) {
 }
 
 func (s *Store) listSummariesFrom(q archiveQueryer, sessionID string) ([]model.Summary, error) {
+	summaries, err := querySummaries(q, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	for index := range summaries {
+		if err := fillSpanIdx(q, sessionID, &summaries[index]); err != nil {
+			return nil, err
+		}
+	}
+	return summaries, nil
+}
+
+func querySummaries(q archiveQueryer, sessionID string) ([]model.Summary, error) {
 	rows, err := q.Query("SELECT "+summaryColumns+
 		" FROM summaries WHERE session_id = ?1 ORDER BY id", sessionID)
 	if err != nil {
@@ -551,11 +569,6 @@ func (s *Store) listSummariesFrom(q archiveQueryer, sessionID string) ([]model.S
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
-	}
-	for index := range summaries {
-		if err := fillSpanIdx(q, sessionID, &summaries[index]); err != nil {
-			return nil, err
-		}
 	}
 	return summaries, nil
 }
@@ -626,7 +639,7 @@ type ImportSummary struct {
 	EndIdx   int
 }
 
-// RestoreSummaries：把一串摘要写进一个**刚导入的**会话，并把 `messages.summary_id` 回填回去。
+// restoreSummaries 在导入事务内写入摘要，再回填 `messages.summary_id`。
 //
 // 为什么不能直接 `RecordSummary`：那条路是"新压一次"的闸（拒覆已覆盖区间、要求成员未被盖），
 // 而导入是把**既成事实**搬进来 —— 金字塔的每一层都已经被盖过了。所以这里另开一条只服务导入的路，
@@ -638,25 +651,11 @@ type ImportSummary struct {
 //   - **父指针最后写**（`insertSummary` 一律先写 NULL，自引用外键要求父先存在）。
 //   - **消息回填带 `summary_id IS NULL` 守卫**：区间重叠会在这里当场变成错误，而不是悄悄盖掉一条。
 //
-// 调用方必须在**消息已经导入完**之后调它（区间按消息序号解析）。
-func (s *Store) RestoreSummaries(sessionID string, rows []ImportSummary) error {
+// ids 已按消息序号排列，正是同一事务刚插入的那批消息。
+func restoreSummaries(tx *sql.Tx, sessionID string, ids []string, rows []ImportSummary) error {
 	if len(rows) == 0 {
 		return nil
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	ids, err := messageIDsInOrder(tx, sessionID)
-	if err != nil {
-		return err
-	}
-
 	known := make(map[string]bool, len(rows))
 	for _, row := range rows {
 		if row.Summary.ID == "" {
@@ -754,26 +753,7 @@ func (s *Store) RestoreSummaries(sessionID string, rows []ImportSummary) error {
 			}
 		}
 	}
-	return tx.Commit()
-}
-
-// messageIDsInOrder：这条会话的消息 id，按 `id` 升序 —— 下标 i 对应 `messages.idx = i+1`（同一把尺）。
-// **调用方持事务**。
-func messageIDsInOrder(tx *sql.Tx, sessionID string) ([]string, error) {
-	rows, err := tx.Query(`SELECT id FROM messages WHERE session_id = ?1 ORDER BY id`, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	ids := []string{}
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
+	return nil
 }
 
 // RecordSummaryBatch writes all message summaries and pointers atomically.
@@ -940,6 +920,9 @@ func validateSnapshotShape(kind model.SummaryType, sourceIDs []string, sources [
 }
 
 func verifyCommitSnapshot(tx *sql.Tx, sessionID string, kind model.SummaryType, snapshot SummaryCommitSnapshot) error {
+	if err := verifySummaryHistory(tx, sessionID, snapshot.History); err != nil {
+		return err
+	}
 	if err := verifySourceSnapshots(tx, sessionID, kind, snapshot.Members); err != nil {
 		return err
 	}

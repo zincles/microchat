@@ -226,9 +226,8 @@ func TestValidateResponseMatrix(t *testing.T) {
 	}
 }
 
-// ResolveProtocol：有行且 api=="openai-responses" ⇒ response；无行/别的 api 值 ⇒ chat 缺省。
-// 路由唯一真相 = model_route 表（Zen 写死表已删，见 model_route）。
-func TestResolveProtocol(t *testing.T) {
+// 路由表有 openai-responses 行时使用 Responses，默认使用 Chat Completions。
+func TestResolveProtocolFor(t *testing.T) {
 	responses := func(provider, upstreamID string) (string, bool) {
 		if provider == "oc" && upstreamID == "gpt-5" {
 			return "openai-responses", true
@@ -238,16 +237,16 @@ func TestResolveProtocol(t *testing.T) {
 		}
 		return "", false
 	}
-	if got := ResolveProtocol(responses, "oc", "gpt-5"); got != ProtocolOpenAIResponse {
+	if got := ResolveProtocolFor(responses, "oc", "gpt-5", ""); got != ProtocolOpenAIResponse {
 		t.Fatalf("有行 responses 该走 response：%q", got)
 	}
-	if got := ResolveProtocol(responses, "oc", "deepseek-v4.1-flash"); got != ProtocolChatCompletion {
+	if got := ResolveProtocolFor(responses, "oc", "deepseek-v4.1-flash", ""); got != ProtocolChatCompletion {
 		t.Fatalf("别的 api 值该回 chat：%q", got)
 	}
-	if got := ResolveProtocol(responses, "oc", "kimi-k2.5"); got != ProtocolChatCompletion {
+	if got := ResolveProtocolFor(responses, "oc", "kimi-k2.5", ""); got != ProtocolChatCompletion {
 		t.Fatalf("无行该回 chat：%q", got)
 	}
-	if got := ResolveProtocol(nil, "oc", "gpt-5"); got != ProtocolChatCompletion {
+	if got := ResolveProtocolFor(nil, "oc", "gpt-5", ""); got != ProtocolChatCompletion {
 		t.Fatalf("lookup 为空该回 chat：%q", got)
 	}
 	// 查表键 = 渠道 id + 模型 id（model_route 按渠道刷新：同 vendor 两条渠道各有各的表）
@@ -256,7 +255,7 @@ func TestResolveProtocol(t *testing.T) {
 		seen = provider + "/" + upstreamID
 		return "", false
 	}
-	ResolveProtocol(lookup, "ocgo-2", "m")
+	ForModel(config.Provider{ID: "ocgo-2", Vendor: "opencode-go"}, "m", lookup)
 	if seen != "ocgo-2/m" {
 		t.Fatalf("查表键 = %q", seen)
 	}

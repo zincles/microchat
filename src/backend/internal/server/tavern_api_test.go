@@ -91,7 +91,7 @@ func TestTavernPresetDelete(t *testing.T) {
 // 从 ST 预设导入的提示词片段要记住来源；删预设时可选一并删段。
 // 2026-11-11 用户定：段要能区分自编写与导入，删除预设时提醒关联段。
 func TestTavernPresetImportedSegments(t *testing.T) {
-	box := newDummySandboxWith(t, true)
+	box := newDummySandbox(t)
 	uploadPreset := func(name string) string {
 		t.Helper()
 		req := httptest.NewRequest("POST", "/api/v1/tavern/presets?name="+url.QueryEscape(name), bytes.NewReader([]byte(`{"a":1}`)))
@@ -111,7 +111,7 @@ func TestTavernPresetImportedSegments(t *testing.T) {
 	createSegment := func(id, presetID string) config.Segment {
 		t.Helper()
 		body, _ := json.Marshal(map[string]any{"id": id, "text": "段正文", "imported": true, "preset_id": presetID})
-		rec := authCall(box.server, "POST", "/api/v1/segments", string(body), testSysToken)
+		rec := call(box.server, "POST", "/api/v1/segments", string(body))
 		if rec.Code != http.StatusCreated {
 			t.Fatalf("建导入段该 201，得到 %d：%s", rec.Code, rec.Body.String())
 		}
@@ -121,7 +121,7 @@ func TestTavernPresetImportedSegments(t *testing.T) {
 		t.Helper()
 		list := decodeBody[struct {
 			Segments []config.Segment `json:"segments"`
-		}](t, authCall(box.server, "GET", "/api/v1/agents", "", testSysToken))
+		}](t, call(box.server, "GET", "/api/v1/agents", ""))
 		for _, s := range list.Segments {
 			if s.ID == id {
 				return true
@@ -141,16 +141,16 @@ func TestTavernPresetImportedSegments(t *testing.T) {
 	}
 	// 不存在的来源预设拒绝
 	bad, _ := json.Marshal(map[string]any{"id": "from-nowhere", "text": "x", "preset_id": "nope"})
-	if rec := authCall(box.server, "POST", "/api/v1/segments", string(bad), testSysToken); rec.Code != http.StatusUnprocessableEntity {
+	if rec := call(box.server, "POST", "/api/v1/segments", string(bad)); rec.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("来源预设不存在该 422，得到 %d（%s）", rec.Code, rec.Body.String())
 	}
 
 	// ② 不带 segments 参数 ⇒ 409，让界面先问用户
-	if rec := authCall(box.server, "DELETE", "/api/v1/tavern/presets/"+presetID, "", testSysToken); rec.Code != http.StatusConflict {
+	if rec := call(box.server, "DELETE", "/api/v1/tavern/presets/"+presetID, ""); rec.Code != http.StatusConflict {
 		t.Fatalf("有导入段时删预设该 409，得到 %d（%s）", rec.Code, rec.Body.String())
 	}
 	// ③ keep ⇒ 只删预设，段与来源快照都留着
-	if rec := authCall(box.server, "DELETE", "/api/v1/tavern/presets/"+presetID+"?segments=keep", "", testSysToken); rec.Code != http.StatusNoContent {
+	if rec := call(box.server, "DELETE", "/api/v1/tavern/presets/"+presetID+"?segments=keep", ""); rec.Code != http.StatusNoContent {
 		t.Fatalf("保留段的删除该 204，得到 %d（%s）", rec.Code, rec.Body.String())
 	}
 	if !hasSegment("from-st") {
@@ -160,7 +160,7 @@ func TestTavernPresetImportedSegments(t *testing.T) {
 	// ④ delete ⇒ 预设与段一起没
 	presetID2 := uploadPreset("第二份.json")
 	createSegment("from-st-2", presetID2)
-	if rec := authCall(box.server, "DELETE", "/api/v1/tavern/presets/"+presetID2+"?segments=delete", "", testSysToken); rec.Code != http.StatusNoContent {
+	if rec := call(box.server, "DELETE", "/api/v1/tavern/presets/"+presetID2+"?segments=delete", ""); rec.Code != http.StatusNoContent {
 		t.Fatalf("一并删除该 204，得到 %d（%s）", rec.Code, rec.Body.String())
 	}
 	if hasSegment("from-st-2") {
@@ -170,10 +170,10 @@ func TestTavernPresetImportedSegments(t *testing.T) {
 	// ⑤ 段还被 Agent 引用 ⇒ 拒绝一并删（不能顺手改人格）
 	presetID3 := uploadPreset("第三份.json")
 	createSegment("from-st-3", presetID3)
-	if rec := authCall(box.server, "POST", "/api/v1/agents", `{"name":"用段的","abilities":{"title":{"segments":["from-st-3"]}}}`, testSysToken); rec.Code != http.StatusCreated {
+	if rec := call(box.server, "POST", "/api/v1/agents", `{"name":"用段的","abilities":{"title":{"segments":["from-st-3"]}}}`); rec.Code != http.StatusCreated {
 		t.Fatalf("建引用 Agent 该 201，得到 %d（%s）", rec.Code, rec.Body.String())
 	}
-	rec := authCall(box.server, "DELETE", "/api/v1/tavern/presets/"+presetID3+"?segments=delete", "", testSysToken)
+	rec := call(box.server, "DELETE", "/api/v1/tavern/presets/"+presetID3+"?segments=delete", "")
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "用段的") {
 		t.Fatalf("被引用时该 400 并点名 Agent，得到 %d（%s）", rec.Code, rec.Body.String())
 	}
@@ -186,7 +186,7 @@ func TestTavernPresetImportedSegments(t *testing.T) {
 }
 
 func TestTavernPresetDeleteRestoresSegmentsOnDatabaseError(t *testing.T) {
-	box := newDummySandboxWith(t, true)
+	box := newDummySandbox(t)
 	const raw = `{"a":1}`
 	preset := call(box.server, "POST", "/api/v1/tavern/presets?name=restore.json", raw)
 	if preset.Code != http.StatusCreated {

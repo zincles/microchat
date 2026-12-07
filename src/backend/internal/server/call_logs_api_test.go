@@ -10,7 +10,7 @@ import (
 )
 
 func TestSessionCallLogPaginationAndIsolation(t *testing.T) {
-	box := newDummySandboxWith(t, true)
+	box := newDummySandbox(t)
 	other, err := box.store.CreateSession("dummy", "dummy", "", "其他对话")
 	if err != nil {
 		t.Fatal(err)
@@ -22,7 +22,7 @@ func TestSessionCallLogPaginationAndIsolation(t *testing.T) {
 	path := "/api/v1/sessions/" + box.sessionID + "/logs"
 	read := func(path string) ([]model.CallLog, int64) {
 		t.Helper()
-		r := authCall(box.server, "GET", path, "", testSysToken)
+		r := call(box.server, "GET", path, "")
 		if r.Code != http.StatusOK {
 			t.Fatalf("读取日志：%d %s", r.Code, r.Body.String())
 		}
@@ -46,7 +46,7 @@ func TestSessionCallLogPaginationAndIsolation(t *testing.T) {
 	if err := box.store.DeleteSession(box.sessionID); err != nil {
 		t.Fatal(err)
 	}
-	if got := authCall(box.server, "GET", path, "", testSysToken); got.Code != http.StatusNotFound {
+	if got := call(box.server, "GET", path, ""); got.Code != http.StatusNotFound {
 		t.Fatalf("已删除会话返回 %d", got.Code)
 	}
 	if got, err := box.store.ListCallLogs(box.sessionID, 0, 50); err != nil || len(got) != 0 {

@@ -5,12 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
 
-	"microchat/internal/config"
 	"microchat/internal/model"
-	"microchat/internal/store"
 
 	_ "modernc.org/sqlite"
 )
@@ -28,26 +27,19 @@ type sandbox struct {
 
 func newSandbox(t *testing.T, count int) *sandbox {
 	t.Helper()
-	dir := t.TempDir()
-	dbPath := dir + "/microchat.db"
-	st, err := store.Open(dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
+	st, paths := newTestStore(t)
 	session, err := st.CreateSession("dummy", "dummy", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	db, err := sql.Open("sqlite", dbPath)
+	db, err := sql.Open("sqlite", filepath.Join(paths.DataDir, "microchat.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
 
-	enableService(t, st)
 	box := &sandbox{db: db, sessionID: session.ID}
-	box.server = newTestServer(st, config.Paths{ConfigDir: dir, DataDir: dir})
+	box.server = newTestServer(t, st, paths)
 	for index := range count {
 		id := messageID(index + 1)
 		role := "user"
@@ -119,6 +111,9 @@ func TestDeleteMessageChecksTheLastID(t *testing.T) {
 	// 不带核对字段 ⇒ 422（必填）
 	if recorder := call(box.server, "DELETE", path, `{}`); recorder.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("缺核对字段该 422：%d %s", recorder.Code, recorder.Body.String())
+	}
+	if recorder := call(box.server, "DELETE", path, `{"last_deleted_message_id":""}`); recorder.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("空核对字段该 422：%d %s", recorder.Code, recorder.Body.String())
 	}
 	// 核对不符（末尾已经换了）⇒ 409，且**一个字节都不动**
 	stale := `{"last_deleted_message_id":"` + box.messages[2] + `"}`

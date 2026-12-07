@@ -241,54 +241,25 @@ func (s *Server) importJSON(w http.ResponseWriter, r *http.Request) {
 		modelID = cfg.Defaults.Model
 	}
 	title := strings.TrimSpace(req.Title)
-	session, err := s.store.CreateSession(provider, modelID, "", title)
-	if err != nil {
-		writeStoreError(w, err)
-		return
+	if title == "" {
+		title = store.TitleFromImport(parsed, cfg.Chat.TitleChars)
 	}
 	// agent：文件里点名了就绑它（本机有没有都绑 —— 软引用），只有**没点名**才用 default_agent。
 	agentID := strings.TrimSpace(req.AgentID)
 	_, agentExists := agents.Resolve(agentID)
 	agentMissing := agentID != "" && !agentExists
 	if agentID == "" {
-		agentID = defaultAgentID(agents)
+		agentID = config.EffectiveDefaultAgent(agents, cfg)
 	}
-	if agentID != "" && agentID != session.AgentID {
-		if err := s.store.SetSessionAgent(session.ID, agentID); err != nil {
-			writeStoreError(w, err)
-			return
-		}
-		session.AgentID = agentID
-	}
-	if err := s.store.ImportMessages(session.ID, parsed); err != nil {
-		_ = s.store.DeleteSession(session.ID)
-		writeStoreError(w, err)
-		return
-	}
-	if len(planned) > 0 {
-		if err := s.store.RestoreSummaries(session.ID, planned); err != nil {
-			// 摘要写不进去就把刚建的那条会话删掉：**半成品（有消息、没金字塔）比失败更糟** ——
-			// 用户以为导进来了，其实压缩状态没了，而且不会再导第二次。
-			_ = s.store.DeleteSession(session.ID)
-			writeStoreError(w, err)
-			return
-		}
-	}
-	if title == "" {
-		for _, item := range parsed {
-			if item.IsUser && strings.TrimSpace(item.Content) != "" {
-				_, _ = s.store.SetTitleIfEmpty(session.ID, model.TitleFrom(item.Content, cfg.Chat.TitleChars))
-				break
-			}
-		}
-	}
-	sessionFresh, err := s.store.GetSession(session.ID)
+	session, err := s.store.CreateSessionWithArchive(model.Session{
+		Provider: provider, Model: modelID, AgentID: agentID, Title: title,
+	}, parsed, planned)
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{
-		"session": sessionFresh, "messages": len(parsed),
+		"session": session, "messages": len(parsed),
 		// summaries：v3 带回了几个压缩块（0 = 这条会话没压过，或文件是 v1/v2）。
 		"summaries": len(planned),
 		// agent_missing：文件点的 agent 本机没有 ⇒ 照绑了 id，但人设会回落内置默认（界面要说一句）。
