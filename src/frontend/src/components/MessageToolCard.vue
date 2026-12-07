@@ -6,6 +6,7 @@ import { ICONS } from "../assets/icons.ts";
 import { nativeToolLabel, sourceLabel } from "../utils/format.ts";
 import { issueLabel } from "../utils/answerTranscript.ts";
 import type { MessageTool } from "../api/types.ts";
+import StatusWave from "./StatusWave.vue";
 
 const props = withDefaults(defineProps<{
   tool: MessageTool;
@@ -31,7 +32,7 @@ function onToggle(event: Event): void {
         <span class="tool-card-name">{{ name }}</span>
         <span v-if="tool.source" class="tool-card-source">{{ tool.source === "client" ? "本地" : "服务端" }}</span>
         <span v-if="issue" class="tool-issue">{{ issue }}</span>
-        <span v-else-if="pending" class="tool-pending" role="status">进行中</span>
+        <StatusWave v-else-if="pending" class="tool-pending" role="status" text="进行中" />
         <span v-if="tool.queries?.length" class="tool-card-query">{{ tool.queries.join(" / ") }}</span>
         <span v-if="sources.length" class="tool-card-count">{{ sources.length }} 条来源</span>
       </summary>
@@ -47,6 +48,7 @@ function onToggle(event: Event): void {
 </template>
 
 <style scoped>
+.tool-active { color: var(--md-primary); }
 .tool-issue { color: var(--md-error); }
 .tool-pending { color: var(--md-primary); white-space: nowrap; }
 .tool-field { margin: 0.4em 0 0.4em 1em; }

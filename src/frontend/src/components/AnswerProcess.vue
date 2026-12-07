@@ -4,6 +4,7 @@ import { VBtn } from "vuetify/components";
 import { ICONS } from "../assets/icons.ts";
 import { answerSteps, processLabel, type AnswerGroup, type AnswerStep } from "../utils/answerTranscript.ts";
 import { assistantIdentity } from "../utils/format.ts";
+import StatusWave from "./StatusWave.vue";
 
 const props = defineProps<{ group: AnswerGroup; liveHasBody: boolean; rerollingId?: string | null }>();
 defineSlots<{ default(step: AnswerStep): unknown }>();
@@ -27,7 +28,7 @@ const steps = computed(() => answerSteps(props.group, expanded.value, props.live
         :aria-expanded="expanded" :aria-controls="detailId" @click="expanded = !expanded">
         <span class="process-chevron" :class="{ expanded }" aria-hidden="true" v-html="ICONS.chevronRight"></span>
         <span v-if="hasTool" class="chat-step-icon" aria-hidden="true" v-html="ICONS.wrench"></span>
-        <span>{{ label }}</span><span class="process-action"> · {{ action }}</span>
+        <StatusWave :text="label" :active="!!live" /><span class="process-action"> · {{ action }}</span>
       </VBtn>
     </div>
     <div :id="detailId" class="answer-steps">

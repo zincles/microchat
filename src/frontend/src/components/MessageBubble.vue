@@ -13,6 +13,7 @@ import { animateCandidate } from "../utils/candidateMotion.ts";
 import type { RerollView } from "../types/app.ts";
 import type { MessageTool, StreamEffect } from "../api/types.ts";
 import MessageToolCard from "./MessageToolCard.vue";
+import StatusWave from "./StatusWave.vue";
 import ActionOverflow, { type OverflowAction } from "./ActionOverflow.vue";
 import { issueLabel, type BubblePresentation } from "../utils/answerTranscript.ts";
 import { copyMarkdownBody, writeClipboard } from "../utils/answerCopy.ts";
@@ -107,9 +108,8 @@ const typingHint = computed(() => {
 });
 const toolHint = computed(() => props.candidate ? "" : toolRunHint(props.tool));
 // 流式期间还没正文 ⇒ 标签说"思考中…"；落库后才是"思考过程（2.1s）"。
-const thinkLabel = computed(() =>
-  props.streaming && !props.content && !props.tool && !props.tools.length ? "思考中…" : formatThinkLabel(props.reasoningMs),
-);
+const thinking = computed(() => props.streaming && !props.content && !props.tool && !props.tools.length);
+const thinkLabel = computed(() => thinking.value ? "思考中…" : formatThinkLabel(props.reasoningMs));
 const canEdit = computed(() => !!props.messageId);
 const compactReroll = computed(() => props.compactActions && props.reroll?.active && props.isLast && !props.flow && props.role !== "user");
 const toast = inject<(text: string, kind?: string) => void>("toast");
@@ -297,18 +297,18 @@ watch(() => props.streaming, (s) => nextTick(() => {
     <div v-if="answerView === 'full' || content || toolTimeline.length" ref="msgEl" :class="`msg ${role === 'user' ? 'user' : 'assistant'}`"
       @load.capture="settleImage" @error.capture="settleImage">
       <div v-if="role !== 'user' && answerView === 'full' && (assistantIdent || statusText)" class="msg-head">
-        {{ assistantIdent }}<span v-if="statusText" :class="{ 'msg-status': issue }">{{ assistantIdent ? ' · ' : '' }}{{ statusText }}</span>
+        {{ assistantIdent }}<span v-if="statusText" :class="{ 'msg-status': issue }">{{ assistantIdent ? ' · ' : '' }}<StatusWave :text="statusText" :active="candidate" /></span>
       </div>
       <Transition :appear="streaming" :enter-active-class="streaming ? 'stream-block-in' : undefined">
         <details v-if="answerView === 'full' && reasoning" class="think">
-          <summary><span class="chat-step-icon" aria-hidden="true" v-html="ICONS.brain"></span>{{ thinkLabel }}</summary>
+          <summary><StatusWave :text="thinkLabel" :active="thinking" /></summary>
           <div class="think-body" v-patch-rendered-html="{ html: reasoningHtml, fade: fadeText }"></div>
         </details>
       </Transition>
       <Transition appear enter-active-class="stream-block-in">
         <div v-if="!progressShown && streaming && toolHint && !tools.length" class="tool-status" aria-live="polite">
-          <span class="chat-step-icon" :class="{ 'tool-active': tool && !['done', 'completed'].includes(tool.state) }" aria-hidden="true" v-html="ICONS.wrench"></span>
-          <span>{{ toolHint }}</span>
+          <span class="chat-step-icon" aria-hidden="true" v-html="ICONS.wrench"></span>
+          <StatusWave :text="toolHint" />
         </div>
       </Transition>
       <template v-if="showToolDetails">
@@ -333,7 +333,7 @@ watch(() => props.streaming, (s) => nextTick(() => {
         <div v-if="typingHint" class="typing" aria-hidden="true">
           <span class="typing-label">
             <Transition name="typing-phase">
-              <span :key="typingHint">{{ typingHint }}</span>
+              <StatusWave :key="typingHint" :text="typingHint" />
             </Transition>
           </span>
         </div>
