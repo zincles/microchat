@@ -218,21 +218,25 @@ func TestResponseRejectsPartialCalls(t *testing.T) {
 
 func TestXAIResponsesHostedCustomSearch(t *testing.T) {
 	const search = `{"type":"custom_tool_call","id":"ct_x","call_id":"xs_search1","name":"x_keyword_search","input":"{\"query\":\"公开消息\"}"}`
-	const attachment = `{"type":"custom_tool_call","id":"ct_a","call_id":"as_search1","name":"attachment_search","input":"{}"}`
+	const attachment = `{"type":"custom_tool_call","id":"ct_a","call_id":"as_search1","name":"pdf_search","input":"{}"}`
 	const final = `{"type":"message","content":[{"type":"output_text","text":"搜索结论"}]}`
 	const reply = `{"id":"r1","status":"completed","output":[` + search + `,` + attachment + `,` + final + `]}`
 	for _, tc := range []struct {
 		name, terminal string
+		vendor         Vendor
 		stream         bool
 	}{
-		{"非流式", reply, false},
-		{"流式终帧", reply, true},
-		{"流式逐项终帧", `{"id":"r1","status":"completed"}`, true},
+		{"直连非流式", reply, VendorXAI, false},
+		{"直连流式终帧", reply, VendorXAI, true},
+		{"直连流式逐项终帧", `{"id":"r1","status":"completed"}`, VendorXAI, true},
+		{"兼容渠道非流式", reply, VendorCustom, false},
+		{"兼容渠道流式终帧", reply, VendorCustom, true},
+		{"兼容渠道流式逐项终帧", `{"id":"r1","status":"completed"}`, VendorCustom, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var result Result
 			var err error
-			p := Provider{ID: "grok", Vendor: VendorXAI, Protocol: ProtocolOpenAIResponse, APIKey: "fixture"}
+			p := Provider{ID: "grok", Vendor: tc.vendor, Protocol: ProtocolOpenAIResponse, APIKey: "fixture"}
 			r := Request{SessionID: "s", Model: "grok-test", Tools: []Tool{ServerTool("x_search")}}
 			if tc.stream {
 				sse := strings.Join([]string{
@@ -296,14 +300,16 @@ func TestXAIResponsesHostedCustomSearch(t *testing.T) {
 
 func TestResponseRejectsUnregisteredCustomExecution(t *testing.T) {
 	for _, tc := range []struct {
-		vendor Vendor
-		callID string
+		vendor       Vendor
+		callID, name string
 	}{
-		{VendorXAI, "call_local"},
-		{VendorOpenAI, "xs_lookalike"},
+		{VendorXAI, "call_local", "unregistered"},
+		{VendorOpenAI, "xs_lookalike", "x_keyword_search"},
+		{VendorCustom, "xs_lookalike", "unregistered"},
+		{VendorCustom, "call_local", "x_keyword_search"},
 	} {
-		t.Run(string(tc.vendor), func(t *testing.T) {
-			reply := `{"id":"r1","status":"completed","output":[{"type":"custom_tool_call","id":"ct1","call_id":"` + tc.callID + `","name":"unregistered","input":"free text"}]}`
+		t.Run(string(tc.vendor)+"/"+tc.callID, func(t *testing.T) {
+			reply := `{"id":"r1","status":"completed","output":[{"type":"custom_tool_call","id":"ct1","call_id":"` + tc.callID + `","name":"` + tc.name + `","input":"free text"}]}`
 			p := Provider{ID: "test", Vendor: tc.vendor, Protocol: ProtocolOpenAIResponse, APIKey: "fixture",
 				BaseURL: newStubUpstream(t, 200, "application/json", reply).baseURL()}
 			result, err := NewClient(p).Complete(t.Context(), p, Request{SessionID: "s", Model: "test"}, "")

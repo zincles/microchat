@@ -171,7 +171,7 @@ func responseAssistant(p Provider, modelID, endpointHash string, m ChatMessage) 
 			if item.Type == "reasoning" && item.EncryptedContent == "" {
 				continue
 			}
-			if item.Type == "custom_tool_call" && xaiSearchKind(p.Vendor, item.CallID) == "" {
+			if item.Type == "custom_tool_call" && xaiSearchKind(p.Vendor, item.CallID, item.Name) == "" {
 				continue
 			}
 			input = append(input, param.Override[responses.ResponseInputItemUnionParam](part.Payload))
@@ -255,13 +255,23 @@ func isHostedType(kind string) bool {
 }
 
 // xAI 用保留的 call_id 前缀区分两种已由上游处理的搜索。
+// 兼容网关还需匹配工具名，避免只凭前缀误认客户端自定义工具。
 // https://docs.x.ai/developers/tools/tool-usage-details#using-responses-api
-func xaiSearchKind(vendor Vendor, callID string) string {
-	if vendor == VendorXAI {
-		switch {
-		case strings.HasPrefix(callID, "xs_"):
+func xaiSearchKind(vendor Vendor, callID, name string) string {
+	if vendor == VendorOpenAI {
+		return ""
+	}
+	switch {
+	case strings.HasPrefix(callID, "xs_"):
+		if vendor == VendorXAI {
 			return "x_search"
-		case strings.HasPrefix(callID, "as_"):
+		}
+		switch name {
+		case "x_user_search", "x_keyword_search", "x_semantic_search", "x_thread_fetch":
+			return "x_search"
+		}
+	case strings.HasPrefix(callID, "as_"):
+		if vendor == VendorXAI || name == "pdf_search" || name == "pdf_browse" || name == "attachment_search" {
 			return "attachment_search"
 		}
 	}
@@ -273,7 +283,7 @@ func hostedItem(vendor Vendor, item responses.ResponseOutputItemUnion, done bool
 	if isHostedType(item.Type) {
 		kind = strings.TrimSuffix(item.Type, "_call")
 	} else if item.Type == "custom_tool_call" {
-		kind = xaiSearchKind(vendor, item.CallID)
+		kind = xaiSearchKind(vendor, item.CallID, item.Name)
 	}
 	if kind == "" {
 		return nil
