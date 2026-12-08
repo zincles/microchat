@@ -142,6 +142,23 @@ export function normalizeFlowGraph(graph?: FlowGraph | null): FlowGraph {
   return { version: FLOW_VERSION, nodes, edges };
 }
 
+export function parseJudgeQuestions(text: string): { questions: Record<string, string>; error?: never } | { error: string; questions?: never } {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return { error: "Questions JSON 格式无效" };
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { error: "Questions JSON 必须是对象" };
+  }
+  const entries = Object.entries(parsed);
+  if (!entries.length || entries.some(([key, value]) => !key.trim() || typeof value !== "string" || !value.trim())) {
+    return { error: "Questions JSON 至少需要一组非空字符串键值" };
+  }
+  return { questions: parsed as Record<string, string> };
+}
+
 // 保存前检查：不阻止保存草稿，但编辑器要把问题摆出来。
 // 每个节点的配置问题由 NodeSpec.validate 负责；这里只做全局结构与连线校验。
 export function flowIssues(graph: FlowGraph): string[] {

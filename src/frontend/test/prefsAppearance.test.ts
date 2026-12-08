@@ -26,7 +26,7 @@ async function loadPrefs(t: TestContext, mirror?: Record<string, unknown>) {
 test("界面缩放立即生效，页面隐藏时携带 keepalive 写回", async (t) => {
   const { window, prefs, writes, sent } = await loadPrefs(t);
   window.localStorage.setItem("mc_text_scale", "3");
-  assert.equal(prefs.textScale(), prefs.TEXT_SCALE_MAX);
+  assert.equal(prefs.textScale(), 1);
   prefs.saveTextScale(1.15);
   const style = window.document.documentElement.style;
   assert.equal(style.getPropertyValue("--app-text-scale"), "1.15");

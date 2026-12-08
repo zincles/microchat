@@ -2099,14 +2099,6 @@ input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not(.v-fiel
 #flow-workspace .flow-editor .flow-main { flex: 1 1 auto; min-height: 0; }
 #flow-workspace .flow-editor .flow-canvas { flex: 1 1 auto; height: auto; min-height: 0; }
 
-/* 只读工作流：节点仍可选中/悬停看数据，但不接受任何编辑。 */
-.flow-node.is-readonly .nodrag { pointer-events: none; }
-.flow-node.is-readonly .flow-node-delete,
-.flow-node.is-readonly .flow-port-del,
-.flow-node.is-readonly .flow-add-prompt,
-.flow-node.is-readonly .flow-add-merge,
-.flow-node.is-readonly .flow-node-resizer { display: none; }
-
 /* 工作流 tab 的只读执行记录：默认收起每个节点，避免长 payload 顶走画布。 */
 .flow-trace-panel { flex: none; max-height: 14em; overflow: auto; overscroll-behavior: contain;
   border-top: 1px solid var(--md-outline-variant); padding-top: 0.45em; }
@@ -2210,7 +2202,6 @@ input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not(.v-fiel
   font-size: var(--md-type-label-small); }
 .flow-enabled-row .vue-flow__handle-left { left: 0; }
 /* 运行中的 Flow：节点/连线不可拖、不可连、不可改；只保留画布平移缩放和状态显示。 */
-.flow-editor.is-locked .flow-node { pointer-events: none; }
 .flow-editor.is-locked .vue-flow__edge { pointer-events: none; }
 .flow-lock-badge { position: absolute; top: 0.55em; left: 50%; transform: translateX(-50%);
   z-index: 70; padding: 0.25em 0.65em; border-radius: var(--r-btn);

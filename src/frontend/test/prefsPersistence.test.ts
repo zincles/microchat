@@ -45,8 +45,8 @@ test("GET 和先发的 PUT 保留期间的新改动，页面隐藏仍按顺序�
   });
 
   const prefs = await loadPrefs("get-and-put");
-  assert.equal(prefs.textScale(), 1.3);
-  assert.equal(prefs.sendMode(), "shift-enter");
+  assert.equal(prefs.textScale(), 1);
+  assert.equal(prefs.sendMode(), "enter");
   const hydrating = prefs.syncPrefs();
   prefs.saveMarkdown({ enabled: false });
   assert.equal(prefs.markdownPrefs().enabled, false);

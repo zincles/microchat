@@ -23,11 +23,11 @@ import { ICONS } from "../assets/icons.ts";
 import { sharedApi } from "../utils/prefs.ts";
 import { modelsLibrary } from "../composables/modelsLibrary.ts";
 import FlowNode from "./FlowNode.vue";
-import { FLOW_NODE_TYPES, emptyFlowGraph, flowDebugSteps, flowIssues, flowSourceType, flowTargetType, formatDebugPayload, formatFlowText, normalizeFlowGraph, type FlowNodeType } from "../utils/flow.ts";
+import { FLOW_NODE_TYPES, emptyFlowGraph, flowDebugSteps, flowIssues, flowSourceType, flowTargetType, formatDebugPayload, formatFlowText, normalizeFlowGraph, parseJudgeQuestions, type FlowNodeType } from "../utils/flow.ts";
 import { FLOW_NODE_SPECS, nodeBadgeFor, nodeDefaults, nodeLabelFor } from "../utils/flowSpecs.ts";
 import type { FlowCanvasData, FlowEdge, FlowGraph, FlowNode as FlowNodeGraph, FlowTestStep } from "../api/types.ts";
 
-type CanvasNode = Omit<FlowNodeGraph, "data"> & { data: FlowCanvasData };
+type CanvasNode = Omit<FlowNodeGraph, "data"> & { data: FlowCanvasData & { questionsDraft?: string } };
 type CanvasEdge = Omit<FlowEdge, "sourceHandle" | "targetHandle"> & {
   sourceHandle?: string;
   targetHandle?: string;
@@ -53,7 +53,7 @@ const props = withDefaults(defineProps<{
   readonly: false,
   traceSteps: () => [],
 });
-const emit = defineEmits<{ "update:graph": [graph: FlowGraph] }>();
+const emit = defineEmits<{ "update:graph": [graph: FlowGraph | null] }>();
 const api = sharedApi();
 const toast = inject<(text: string, kind?: string) => void>("toast", () => {});
 
@@ -64,7 +64,7 @@ const expanded = ref(false);
 const { fitView } = useVueFlow();
 // 只读编辑器只给会话工作区看当前执行；它不写回图，也不允许测试调用模型。
 const editable = computed(() => !props.readonly && !props.running);
-provide("flowReadonly", computed(() => props.readonly));
+provide("flowReadonly", computed(() => !editable.value));
 // 尺寸变化不是下一 tick 就量准的：等两帧再 fit，否则 Vue Flow 会拿旧画布宽度算视口。
 function fitAfterResize(): void {
   nextTick(() => requestAnimationFrame(() => requestAnimationFrame(() => fitView({ padding: 0.18 }))));
@@ -98,15 +98,19 @@ function edgeClass(edge: { source: string; sourceHandle?: string | null }, graph
 const edges = ref<CanvasEdge[]>(initial.edges.map((e) => ({ ...e, class: edgeClass(e, initial) })));
 
 
-const issues = computed(() => flowIssues(toGraph()));
+const draftGraph = computed(() => toGraph());
+const graphSnapshot = computed(() => JSON.stringify(draftGraph.value));
+const questionsError = computed(() => nodes.value.some((node) =>
+  node.type === "judge" && node.data.questionsDraft !== undefined && !!parseJudgeQuestions(node.data.questionsDraft).error));
+const issues = computed(() => flowIssues(draftGraph.value));
 // 右侧节点侧栏 / 底部测试调试栏都是**浮在画布上的**，不参与画布宽度分配。
 const nodesOpen = ref(false);
 const sidebarTab = ref<"nodes" | "text">("nodes");
 const bottomOpen = ref(false);
 const bottomTab = ref<"test" | "debug">("debug");
 const selectedNodeId = ref("");
-const debugSteps = computed(() => flowDebugSteps(toGraph()));
-const flowText = computed(() => formatFlowText(toGraph()));
+const debugSteps = computed(() => flowDebugSteps(draftGraph.value));
+const flowText = computed(() => formatFlowText(draftGraph.value));
 const testMessage = ref("");
 const testStatus = ref("");
 const testing = ref(false);
@@ -146,18 +150,18 @@ function selectNode(id: string): void {
   nodes.value = nodes.value.map((n) => ({ ...n, selected: n.id === id }));
 }
 function removeEdge(id: string): void {
-  if (locked.value) return;
+  if (!editable.value) return;
   edges.value = edges.value.filter((e) => e.id !== id);
 }
 // 删除节点时**同一条事务里**把相连的边一起删掉，避免留下“指向不存在节点”的悬空边。
 function removeNode(id: string): void {
-  if (locked.value) return;
+  if (!editable.value) return;
   edges.value = edges.value.filter((e) => e.source !== id && e.target !== id);
   nodes.value = nodes.value.filter((n) => n.id !== id);
 }
 // 删端口必须和删节点一样把相连的边一起删掉，否则会留下指向不存在端口的悬空线。
 function removePort(nodeId: string, handle: string, side: "source" | "target"): void {
-  if (locked.value) return;
+  if (!editable.value) return;
   edges.value = edges.value.filter((e) => {
     if (side === "target") {
       return !(e.target === nodeId && (e.targetHandle || (handle === "in-1" ? "in-1" : "in")) === handle);
@@ -200,19 +204,9 @@ function toGraph(): FlowGraph {
   return {
     version: 1,
     nodes: nodes.value.map((n) => {
-      const data = { ...(n.data ?? {}) };
-      delete data.test; // 测试结果只活在编辑器里，绝不写回 Graph
-      delete data.runState; // 运行状态只活在界面上
-      // JEV 节点的 questions 在编辑器里是文本；落库 schema 要求 object。
-      if (String(n.type) === "judge" && typeof data.questions === "string") {
-        try {
-          const parsed: unknown = JSON.parse(data.questions);
-          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-            data.questions = parsed as Record<string, string>;
-          }
-        } catch {
-          // 非法 JSON 留给后端 400；不在这里静默改写用户输入。
-        }
+      const { test, runState, questionsDraft, ...data } = n.data;
+      if (n.type === "judge" && questionsDraft !== undefined) {
+        data.questions = parseJudgeQuestions(questionsDraft).questions;
       }
       return {
         id: String(n.id),
@@ -244,7 +238,7 @@ const addNodeItems = computed<Array<{
 })));
 
 function addNode(type: FlowNodeType): void {
-  if (locked.value) return;
+  if (!editable.value) return;
   if (type === "input" && inputExists.value) return;
   if (type === "history" && historyExists.value) return;
   if (type === "output" && outputExists.value) return;
@@ -285,7 +279,7 @@ const connectSucceeded = ref(false);
 
 // 从一个已连接的口子开始拖：先记住旧边；放开到空白就删掉它，落到别处则在 onConnect 里替换。
 function onConnectStart(params: OnConnectStartParams): void {
-  if (locked.value) return;
+  if (!editable.value) return;
   connectSucceeded.value = false;
   const handle = params.handleId || "";
   const edge = edges.value.find((e) => params.handleType === "source"
@@ -294,7 +288,7 @@ function onConnectStart(params: OnConnectStartParams): void {
   pendingReconnect.value = edge?.id ?? null;
 }
 function onConnect(connection: Connection): void {
-  if (locked.value || !isValidConnection(connection)) return;
+  if (!editable.value || !isValidConnection(connection)) return;
   connectSucceeded.value = true;
   const sourceHandle = connection.sourceHandle || "out";
   const targetHandle = connection.targetHandle || "in";
@@ -318,7 +312,7 @@ function onConnect(connection: Connection): void {
   pendingReconnect.value = null;
 }
 function onConnectEnd(): void {
-  if (locked.value) return;
+  if (!editable.value) return;
   // 拖回空白：没有产生新连接 ⇒ 把开始拖的那条旧线删掉。
   if (pendingReconnect.value && !connectSucceeded.value) {
     removeEdge(pendingReconnect.value);
@@ -329,13 +323,16 @@ function onConnectEnd(): void {
 async function runTest(): Promise<void> {
   if (!editable.value || testing.value) return;
   const agentId = props.agentId;
-  if (!agentId) { testStatus.value = "先保存 FlowAgent，再回来测试"; return; }
+  if (questionsError.value) { testStatus.value = "请先修正 JEV 节点的 Questions JSON"; return; }
   if (!testMessage.value.trim()) { testStatus.value = "先输入一条测试消息"; return; }
+  const snapshot = graphSnapshot.value;
+  const stillCurrent = () => active && editable.value && props.agentId === agentId
+    && !questionsError.value && graphSnapshot.value === snapshot;
   testing.value = true;
   testStatus.value = "";
   try {
-    const result = await api.testFlow(agentId, testMessage.value.trim());
-    if (!active || props.agentId !== agentId) return;
+    const result = await api.testFlow(agentId, testMessage.value.trim(), draftGraph.value);
+    if (!stillCurrent()) return;
     const byID = new Map(result.steps.map((step) => [step.id, step]));
     nodes.value = nodes.value.map((n) => {
       const test = byID.get(String(n.id));
@@ -343,7 +340,7 @@ async function runTest(): Promise<void> {
       if (test) {
         data.test = test;
         // 测试是同步跑完的：结束后把每个节点标成完成/跳过，别让编辑器看起来什么都没发生。
-        data.runState = test.status === "skipped" ? "done" : "done";
+        data.runState = "done";
       } else {
         delete data.test;
         delete data.runState;
@@ -359,16 +356,25 @@ async function runTest(): Promise<void> {
     bottomTab.value = "test";
     bottomOpen.value = true;
   } catch (e) {
-    if (active && props.agentId === agentId) testStatus.value = `测试失败：${e instanceof Error ? e.message : String(e)}`;
+    if (stillCurrent()) testStatus.value = `测试失败：${e instanceof Error ? e.message : String(e)}`;
   } finally {
     testing.value = false;
   }
 }
 
-watch(() => props.agentId, () => { testStatus.value = ""; });
-
-// 位置、连线、节点内 Prompt 条目都是深层数据；一有变化就把整张图交回 AgentEditor。
-watch([nodes, edges], () => emit("update:graph", toGraph()), { deep: true });
+watch([graphSnapshot, questionsError, () => props.agentId], () => {
+  testStatus.value = "";
+  if (props.readonly) return;
+  // 清除已经显示的旧结果，保持未测试节点的画布状态。
+  if (nodes.value.some((node) => node.data.test)) {
+    nodes.value = nodes.value.map((node) => {
+      if (!node.data.test) return node;
+      const { test, runState, ...data } = node.data;
+      return { ...node, data };
+    });
+  }
+  emit("update:graph", questionsError.value ? null : draftGraph.value);
+});
 // 运行状态是独立的展示层数据：不进 Graph、不触发自动保存。
 watch([() => props.nodeStates, () => props.activeNodeId], ([states, activeId]) => {
   const map = states ?? {};
@@ -403,13 +409,14 @@ watch([() => props.nodeStates, () => props.activeNodeId], ([states, activeId]) =
           :nodes-draggable="editable"
           :nodes-connectable="editable"
           :edges-updatable="editable"
+          :delete-key-code="editable ? 'Backspace' : null"
           @connect-start="onConnectStart"
           @connect="onConnect"
           @connect-end="onConnectEnd"
           @node-resize="fitAfterResize"
         >
           <Background :gap="22" :size="1" pattern-color="var(--md-outline-variant)" />
-          <Controls position="bottom-right" />
+          <Controls position="bottom-right" :show-interactive="editable" />
         </VueFlow>
 
         <div v-if="locked" class="flow-lock-badge" role="status">运行中 · 只读</div>
@@ -462,7 +469,7 @@ watch([() => props.nodeStates, () => props.activeNodeId], ([states, activeId]) =
             <pre class="flow-text-outline">{{ flowText }}</pre>
           </template>
           <template v-else>
-          <p class="hint">像图层一样查看节点和连接；断开或删除都只改当前图。</p>
+          <p class="hint">{{ readonly ? '查看节点和连接。' : '像图层一样查看节点和连接；断开或删除都只改当前图。' }}</p>
           <div v-for="row in nodeRows" :key="row.id" class="flow-node-row"
             :class="{ selected: row.id === selectedNodeId, active: row.id === activeNodeId }" @click="selectNode(row.id)">
             <div class="flow-node-row-head">
@@ -494,21 +501,21 @@ watch([() => props.nodeStates, () => props.activeNodeId], ([states, activeId]) =
         <aside v-if="bottomOpen" class="flow-bottom" aria-label="测试与调试" @wheel="onPanelWheel">
           <div class="flow-panel-head">
             <div class="flow-panel-tabs" role="tablist">
-              <button type="button" :class="{ active: bottomTab === 'test' }" @click="bottomTab = 'test'">测试</button>
+              <button v-if="!readonly" type="button" :class="{ active: bottomTab === 'test' }" @click="bottomTab = 'test'">测试</button>
               <button type="button" :class="{ active: bottomTab === 'debug' }" @click="bottomTab = 'debug'">调试</button>
             </div>
             <CloseButton label="关闭底栏" @click="bottomOpen = false" />
           </div>
 
           <div v-if="bottomTab === 'test' && !readonly" class="flow-panel-test">
-            <p class="hint">输入一条测试消息；真实调用 LLM 后，悬停节点可看每步输入输出。</p>
+            <p class="hint">测试当前图。悬停节点可看每步输入输出。</p>
             <VTextField v-model="testMessage" density="compact" variant="outlined" hide-details
               :readonly="testing || locked"
               placeholder="输入一条测试消息…" @keydown.enter.prevent="runTest" />
             <div class="row">
               <VBtn color="primary" variant="flat" size="small" type="button"
-                :loading="testing" :disabled="testing || locked || !agentId" @click="runTest">发送测试</VBtn>
-              <span class="status" role="status">{{ testing ? "测试中…" : testStatus || (agentId ? "" : "先保存 FlowAgent，再回来测试") }}</span>
+                :loading="testing" :disabled="!editable || testing || questionsError" @click="runTest">发送测试</VBtn>
+              <span class="status" role="status">{{ questionsError ? "请先修正 JEV 节点的 Questions JSON" : testing ? "测试中…" : testStatus }}</span>
             </div>
           </div>
 

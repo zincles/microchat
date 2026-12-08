@@ -107,6 +107,7 @@ func New(st *store.Store, paths config.Paths, chatService *chat.Service,
 	s.mux.HandleFunc("DELETE /api/v1/agents/{agent_id}", s.deleteAgent)
 	// FlowAgent 编辑器的测试发送：只跑一次图，不建会话 / 不落库。
 	s.mux.HandleFunc("POST /api/v1/agents/{agent_id}/flow/test", s.testFlowAgent)
+	s.mux.HandleFunc("POST /api/v1/agents/flow/test", s.testDraftFlowAgent)
 	// 提示词段：读口随 GET /agents；写口为创建、克隆、改名/正文与删除。
 	s.mux.HandleFunc("POST /api/v1/segments", s.createSegment)
 	s.mux.HandleFunc("POST /api/v1/segments/{segment_id}/copy", s.copySegment)

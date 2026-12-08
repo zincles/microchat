@@ -390,10 +390,7 @@ delete(AA)           # 删除
   节点从顶部「＋ 添加节点」下拉选择后添加；已有输入 / 历史 / 输出时对应项禁用。
   节点右上角也有删除键；删除节点时连同所有相连边一起删。从已连接的口子开始拖 = 重连旧线：
   拖到空白删掉旧线，拖到别的端口则旧线被新线替换（每个端口仍只保留一条线）。
-  编辑器有 **网页全屏**、**调试** 与 **测试**：调试是结构预演（不调模型）；测试会调
-  `POST /agents/{id}/flow/test`，按 Prompt/历史条目真实组装 messages 并调用上游
-  （LLM 节点选了模型就用节点的 provider/model，否则用 config defaults），返回每步输入/输出（含 reasoning），
-  鼠标悬停**或选中**节点即可看该节点的测试 I/O（选中后持久显示，方便对比）。测试不建会话、不落库。
+  编辑器支持网页全屏、结构调试与测试。测试发送画布的当前草稿图，按图中的 Prompt 及模型设置真实调用上游。返回每个节点的输入与输出，仅在仍对应当前图时显示。新建流程可在保存前测试，测试不建会话、不修改智能体或历史。JEV 的 Questions JSON 编辑保留原文，格式错误时禁止测试和保存。
   **聊天运行时第一版已接线**：会话可以选 FlowAgent；`Accept` 后执行图，把 `output` 的一段文本落成一条
   assistant 消息（不是流式，也还没有工具）。`history` 节点只取当前用户消息之前的存库**正文（无思考）**
   （已剔 `<state>`），不含 System prompt 与最新用户输入；`input` 节点取本轮用户输入。
@@ -729,6 +726,7 @@ Mermaid chunk 在首次渲染时向已通过 Cookie 校验的网页入口请求�
 - `PUT /api/v1/runners/{runner_id}/catalog` 用 `{agents:[...],workspace_management?}` 替换在线设备的目录与能力。目录更新通过 `runners_changed` 失效通知；列表不带本机路径或正文。
 - `GET /api/v1/runners` 返回在线设备数组，按设备名、ID 排序。`agents: null` 表示尚未上报，`[]` 表示没有发现支持的 Agent。`status` 为 `not_shared` / `ready` / `unavailable`，仅 `ready` 带 `workspaces`，可为空。工作区给不含路径的 `id`、显示名 `name` 和 `sessions`（最多 50 条；`[]` = 无会话，`null` = 未能读取）。默认遍历 Agent 的原生会话列表，按 `cwd` 分组；若指定 `-omp-project` 或 `-codex-project`，两个 Agent 都只分享各自明确列出的目录。目录随在线登记驻留进程内，不写 SQLite；上报请求体最多 4 MiB。WebSocket 和心跳共享在线列表；已有站点级安全入口仍生效。
 - Runner 开发期互信：启动只需服务器地址，没有单独鉴权、启用开关或反代标记。不要对不可信网络开放。`/api/v1/runners/{runner_id}/conversation` 的任务绑定在线登记且仅领取一次；原生 Agent 的工具审批不变。Linux 浏览默认从工作机用户主目录开始，可选 `-browse-root` 改范围；移除关联不删文件或会话。历史每页正文 ≤512 KiB，不向服务器同步全文。
+- 网页用 `POST /api/v1/runners/{runner_id}/conversation-requests/{request_id}` 取得本次登记的受理凭证，再将 `request_id` 和 `ticket` 带给 `POST .../conversation`。初始回执丢失时，`PUT .../conversation-requests/{request_id}?ticket=...` 返回同一任务 ID，或在同一锁下关闭尚未受理的请求。凭证失效或登记更换时只能报告无法确认。已受理任务仍走原来的读取、领取和审批接口。
 
 ### 会话与消息
 
@@ -832,7 +830,8 @@ Mermaid chunk 在首次渲染时向已通过 Cookie 校验的网页入口请求�
 | PATCH | `/segments/{segment_id}` | `{new_id?,text?}` | `Segment`| 改内容 / 改名（改名同步系统提示词、最新用户消息与能力的所有 Agent 引用）；**内置段 ⇒ 400（只读）**|
 | DELETE | `/segments/{segment_id}` | — | 204 | 删段；**还被 Agent（系统提示词、最新用户消息或能力）引用 ⇒ 400（列出引用者）**、**内置段 ⇒ 400（删不掉）**。读口不另开 —— 段库随 `GET /agents` 一起给（内置带 `builtin` 标记；ST 导入段带 `preset_id` / `preset_name`）|
 | DELETE | `/agents/{agent_id}` | — | 204 | 内置默认 agent 不可删 |
-| POST | `/agents/{agent_id}/flow/test` | `{message,provider?,model?}` | `FlowTestResult` · 200 | **FlowAgent 编辑器的测试发送**：只跑一次图，不建会话、不落库；agent 节点用一次性临时会话走真实提示词拼装 + 上游 Complete；返回 `{output,steps:[{id,type,label,inputs,output,reasoning,error}]}`。provider/model 省略 ⇒ config defaults |
+| POST | `/agents/{agent_id}/flow/test` | `{message,provider?,model?,flow?}` | `FlowTestResult` · 200 | 提供 `flow` 时测试当前草稿图，省略时执行已保存的 FlowAgent。只读，不建会话。模型缺省沿用全局配置。 |
+| POST | `/agents/flow/test` | `{message,provider?,model?,flow}` | `FlowTestResult` · 200 | 测试尚未保存的流程。草稿图使用与保存相同的结构校验。 |
 | GET | `/config/prefs` | — | `{prefs, markdown_types, defaults}` | **界面偏好**（2026-11-01 起住服务器）。<br>**`markdown_types` 是语法清单的唯一权威**（`[{id,name,kind,sample}]`）—— 界面据此排开关，**不许前端另抄一张**（少一条就留个点不动的死开关，多一条就是个后端不认识的选项）。<br>`defaults` = 出厂值（界面"恢复默认"与前端缺省都读它）。<br>⚠ 文件坏了（未知类型 / 坏背景）**直接报错**，不悄悄回落全默认 —— 那等于"用户的开关自己全开了"而他一点线索都没有 |
 | PUT | `/config/prefs` | `Prefs` | 同上 | **整份替换**。`theme_style` 只接受 `md3` / `miuix`，空或省略为 `md3`；与颜色模式 `theme` 独立。<br>**`background`**：没传 = **不动它**；要清空需显式给 `"background": {}`。<br>未知 `theme_style` 或 `markdown.disabled` id ⇒ **422 并点名**，不写盘。 |
 | GET | `/config/prefs/background` | — | 图片字节 | 服务器上那张自定义背景图（`data/prefs/background.bin`）。没有 ⇒ **404**；类型由 `DetectContentType` **现判**；带 `ETag`（= 登记里的 `version`），对上了回 **304**。`Cache-Control: private, max-age=0, must-revalidate` —— 每次回来问一句，换图才不会拿到旧的 |
@@ -1199,7 +1198,7 @@ Flow 的 `judge` 节点吃左侧 `state` 输入，节点配置里填 `provider`/
   ⚠ 数字只从 `/tasks` 的 `running` 与 `queues` 推（取 max，见上），别在前端自己 `filter` 数一遍 —— 前端时钟与「什么算在跑」都跟后端不一致时，环心的数与面板里的行数会打架。
   `useTasks` 每 2 秒尝试读取 `/tasks`，慢请求期间跳过定时节拍。受理动作发生在请求期间时，当前请求结束后合并补读一次。输入栏圆环和左栏忙碌标记共用这份快照。
   ⚠ 从前那行小字与 2026-11-01 的独立任务徽标都已删：**同一个数字住两处，只会让两处都可能过期**。
-- **共享层（2026-10-10 审计整改）**：`utils/prefs.ts` = 界面偏好与共享 api 客户端的唯一出口（主题应用含 TG 守卫 —— TG 里 data-theme 根本不设；发送键判定/提示、apiBase/Token、`sharedApi()` 按偏好缓存）；`api/client.ts` 的 `mergeStreamSlice` = 流式合并唯一规则（游标回退 ⇒ 清零重建）；api 错误统一带 `code`/`status`（分支按 code，别猜文案）；`format.ts` 的 modelKey/modelLabel/whoText/sessionTitle = 键与标签的唯一出口；`COMMAND_META`（commands.js）与 App 执行器启动对账。
+- **共享层。** `utils/prefs.ts` 管服务器偏好、首帧镜像、快捷键和共享 API 客户端。旧散键只走首次迁移。浏览器 API 使用同源 Cookie，错误带 `code` 和 `status`。`api/client.ts` 的 `mergeStreamSlice` 处理流式字节区间，`format.ts` 统一常用键与标签。
 - **CSS 复用基线（2026-11-02，用户定「减少 CSS 的使用量、多复用少重写」）**：除底部输入栏与设置界面控件（2026-11-06 起用 Vuetify 4）外，全站仍是手写 CSS（不引 Tailwind —— 它与 em 缩放/大量状态选择器不合，且会把 CSS 搬进模板）。复用只有四处，新样式照此写：
   ① **幽灵按钮底座** `main.css` 那一组（`.icon-btn / .edit-btn / .link-btn / .cp-close / .ctree-tw / .ctree-undo / .collapse-all / .session-item 的两枚 / 模型与 Agent 菜单项 / tabs`）= `background:none; border:none; cursor:pointer` **只写一次**，具体规则只写颜色/尺寸/圆角；
      （底部管理入口 2026-11-06 换 Vuetify `VBtn` 后已退出这张表）

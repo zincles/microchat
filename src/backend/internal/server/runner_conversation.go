@@ -56,6 +56,7 @@ type runnerConversationJob struct {
 	expiresAt  time.Time
 	timer      *time.Timer
 	approval   *runnerConversationApproval
+	submission *runnerConversationSubmission
 	decision   string
 	seen       map[string]struct{}
 	stream     strings.Builder
@@ -78,6 +79,8 @@ func unknownRunnerJob() runnerConversationReply {
 
 func (s *Server) registerRunnerConversationRoutes() {
 	s.mux.HandleFunc("POST "+runnerConversationBase, s.queueRunnerConversation)
+	s.mux.HandleFunc("POST "+runnerConversationRequestPath, s.prepareRunnerConversation)
+	s.mux.HandleFunc("PUT "+runnerConversationRequestPath, s.recoverRunnerConversation)
 	s.mux.HandleFunc("GET "+runnerConversationBase+"/{job_id}", s.getRunnerConversation)
 	s.mux.HandleFunc("POST "+runnerConversationBase+"/{job_id}/approval", s.decideRunnerApproval)
 	s.mux.HandleFunc("GET "+runnerConversationBase+"/next", s.claimRunnerConversation)
@@ -91,6 +94,9 @@ func (s *Server) removeRunnerJobLocked(job *runnerConversationJob) {
 	job.timer.Stop()
 	delete(s.runners.conversation, job.id)
 	job.stream.Reset()
+	if job.submission != nil {
+		job.submission.expiresAt = time.Now().Add(runnerConversationSubmissionTTL)
+	}
 	if job.connection.active == job {
 		job.connection.active = nil
 	}
@@ -218,9 +224,39 @@ func (s *Server) handleRunnerConversation(w http.ResponseWriter, r *http.Request
 
 func (s *Server) queueRunnerConversation(w http.ResponseWriter, r *http.Request) {
 	var req runnerConversationRequest
-	s.handleRunnerConversation(w, r, &req, 6*runnerConversationPromptMax+4096, func(entry *runnerConnection) runnerConversationReply {
+	var keyed runnerConversationKeyedRequest
+	var body any = &req
+	requestID, ticket, err := runnerConversationSubmissionKey(r.URL.RawQuery)
+	if requestID != uuid.Nil {
+		body = &keyed
+	}
+	s.handleRunnerConversation(w, r, body, 6*runnerConversationPromptMax+4096, func(entry *runnerConnection) runnerConversationReply {
+		if err != nil {
+			return invalidRunnerSubmission()
+		}
+		var submission *runnerConversationSubmission
+		if requestID != uuid.Nil {
+			req = keyed.request
+			submission = entry.runnerSubmission(requestID, time.Now())
+			if submission == nil || submission.ticket != ticket {
+				return unknownRunnerSubmission()
+			}
+			if submission.closed {
+				return rejectedRunnerConversation()
+			}
+			if submission.jobID == "" {
+				// 一次提交已到达受理点。即使因忙碌等原因拒绝，迟到副本也不能再尝试入队。
+				defer func() { submission.closed = submission.jobID == "" }()
+			}
+		}
 		if !req.valid() {
 			return conversationError(http.StatusUnprocessableEntity, "invalid", "无效的 Runner 操作参数")
+		}
+		if submission != nil && submission.jobID != "" {
+			if submission.fingerprint != keyed.fingerprint {
+				return conversationError(http.StatusConflict, "runner_request_conflict", "同一 Runner 请求 ID 的操作参数不同")
+			}
+			return acceptedRunnerConversation(submission.jobID)
 		}
 		if !req.sharedBy(entry) {
 			return conversationError(http.StatusNotFound, "not_found", "该 Runner 操作未共享或已不可用")
@@ -239,14 +275,18 @@ func (s *Server) queueRunnerConversation(w http.ResponseWriter, r *http.Request)
 			connection: entry,
 			request:    req,
 			status:     runnerConversationStatus{State: "pending"},
+			submission: submission,
 			expiresAt:  time.Now().Add(runnerConversationQueueTTL),
 		}
 		s.runners.conversation[job.id] = job
 		entry.active = job
 		job.timer = time.AfterFunc(runnerConversationQueueTTL, func() { s.expireRunnerJob(job) })
-		return runnerConversationReply{status: http.StatusAccepted, body: struct {
-			ID string `json:"id"`
-		}{job.id}}
+		if submission != nil {
+			submission.jobID = job.id
+			submission.fingerprint = keyed.fingerprint
+			submission.expiresAt = time.Time{} // 任务存续期间一直能恢复受理回执。
+		}
+		return acceptedRunnerConversation(job.id)
 	})
 }
 

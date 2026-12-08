@@ -12,6 +12,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
+	"github.com/google/uuid"
 )
 
 const runnerLease = 45 * time.Second
@@ -24,6 +25,7 @@ type runnerConnection struct {
 	expiresAt           time.Time
 	timer               *time.Timer
 	active              *runnerConversationJob
+	submissions         map[uuid.UUID]*runnerConversationSubmission
 }
 
 func (entry *runnerConnection) onlineAt(now time.Time) bool {

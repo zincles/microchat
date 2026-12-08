@@ -180,7 +180,11 @@ const runnerTargetKey = computed(() => {
 });
 const imageOpened = shallowRef(false);
 const imageDraft = shallowRef(0);
-const imageWorkGroup = shallowRef<string | null>();
+// 未选择时用首屏最新任务；group 为 null 表示独立草稿。
+type ImageWorkSelection = { group: string | null };
+const imageWork = shallowRef<ImageWorkSelection>();
+const imageSubmission = shallowRef<ImageWorkSelection>();
+const imageSubmissionError = shallowRef<{ work: ImageWorkSelection; message: string }>();
 const imageTab = shallowRef<"work" | "gallery">("work");
 const mainWorkspaceVisible = computed(() => !settingsOpen.value && !accountOpen.value);
 const chatVisible = computed(() => mainWorkspaceVisible.value && sidebarMode.value === "chat");
@@ -189,8 +193,10 @@ const imageVisible = computed(() => mainWorkspaceVisible.value && sidebarMode.va
 const imageJobs = useImageJobs(imageVisible);
 const { history: imageHistory, current: imageCurrent, reading: imagesReading, nextBefore: imagesNextBefore, historyError: imagesError } = imageJobs;
 const imageEntries = computed(() => imageCurrent.value ? [imageCurrent.value, ...imageHistory.value] : imageHistory.value);
-const imageGroupId = computed(() => imageWorkGroup.value === undefined
-  ? imageEntries.value[0]?.group_id : imageWorkGroup.value);
+watch(imageEntries, ([latest]) => {
+  if (!imageWork.value && latest) imageWork.value = { group: latest.group_id };
+});
+const imageGroupId = computed(() => imageWork.value?.group);
 const imageWorkJob = computed(() => imageEntries.value.find((job) => job.group_id === imageGroupId.value));
 watch([sidebarMode, accountOpen], () => { activeChatMenu.value = null; });
 watch(projectVisible, (visible) => { if (!visible) runnerProjectTask.value = undefined; });
@@ -225,23 +231,29 @@ function finishRunnerProject(view: RunnerConversationView, task: RunnerProjectAc
 
 function newImageDraft(): void {
   selectSidebarMode("image");
-  imageWorkGroup.value = null;
+  imageWork.value = { group: null };
   imageTab.value = "work";
   imageDraft.value++;
 }
 
 function openImageJob(id: string): void {
   selectSidebarMode("image");
-  imageWorkGroup.value = id;
+  if (imageWork.value?.group !== id) imageWork.value = { group: id };
   imageTab.value = "work";
 }
 
 async function submitImage(request: CreateImageRequest): Promise<void> {
-  const draft = imageDraft.value;
-  const selected = imageWorkGroup.value;
-  const job = await imageJobs.submit({ ...request, source_image_id: request.source_image_id ?? imageWorkJob.value?.id });
-  if (job && imageTab.value === "work" && draft === imageDraft.value && selected === imageWorkGroup.value) {
-    imageWorkGroup.value = job.group_id;
+  const work = imageWork.value ?? (imageWork.value = { group: null });
+  if (imageJobs.busy.value || imageJobs.running.value) return;
+  imageSubmission.value = work;
+  imageSubmissionError.value = undefined;
+  try {
+    const job = await imageJobs.submit(request);
+    if (job && imageWork.value === work && job.group_id !== work.group) imageWork.value = { group: job.group_id };
+  } catch (error) {
+    if (imageWork.value === work) imageSubmissionError.value = { work, message: errText(error) };
+  } finally {
+    if (imageSubmission.value === work) imageSubmission.value = undefined;
   }
 }
 
@@ -1789,6 +1801,8 @@ onUnmounted(() => {
       </AccountPane>
       <ImageWorkspace v-if="imageOpened" v-show="imageVisible" v-model:tab="imageTab" :active="imageVisible"
         :new-draft="imageDraft" :jobs="imageJobs" :work-job="imageWorkJob" :work-group="imageGroupId"
+        :work-submitting="!!imageSubmission && imageSubmission === imageWork"
+        :submission-error="imageSubmissionError?.work === imageWork ? imageSubmissionError?.message : undefined"
         :ask="askConfirm" :provider-revision="providerRevision" :refreshing-channels="refreshingChannels"
         @submit="submitImage" @open-work="openImageJob"
         @edit-channel="openQuickProvider" @add-channel="openQuickProvider()" @refresh-channels="refreshAllChannels">

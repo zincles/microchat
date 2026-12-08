@@ -266,17 +266,17 @@ test("模型按 provider 分组；删除预览计数", () => {
   assert.ok(s.includes("1 条消息") && s.includes("2 条消息解链"));
 });
 
-test("api.call 请求形状：方法/路径/鉴权头/204 空", async () => {
+test("api.call 保留方法、路径、媒体类型和 204 空响应", async () => {
   const seen = [];
   const fetchFn = async (url, opts) => {
     seen.push({ url, opts });
     if (url.endsWith("/gone")) return { status: 204, ok: true, json: async () => null };
     return { status: 200, ok: true, json: async () => ({ ok: true }) };
   };
-  const api = createApi({ base: "http://x/api/v1", token: "t", fetchFn });
+  const api = createApi({ base: "http://x/api/v1", fetchFn });
   await api.call("POST", "/sessions/s1/compact", { blocks: 2 });
   assert.equal(seen[0].url, "http://x/api/v1/sessions/s1/compact");
-  assert.equal(seen[0].opts.headers.Authorization, "Bearer t");
+  assert.equal(seen[0].opts.headers["Content-Type"], "application/json");
   assert.equal(seen[0].opts.body, JSON.stringify({ blocks: 2 }));
   const r = await api.call("GET", "/gone");
   assert.equal(r, null);
@@ -627,8 +627,6 @@ test("FlowAgent：新建菜单两种类型，流程编辑器有输入/LLM/拼接
   assert.match(css, /\.flow-edge-bool/, "bool 连线没有独立色");
   assert.match(css, /\.flow-node-is-running\s*\{[^}]*border-color:\s*var\(--md-primary\)/, "激活节点外框不是蓝色");
   assert.match(css, /\.flow-node-is-done\s*\{[^}]*border-color:\s*var\(--tg-ok\)/, "完成节点外框不是绿色");
-  assert.match(css, /\.flow-editor\.is-locked \.flow-node \{[^}]*pointer-events:\s*none/, "运行中没有锁住节点交互");
-
   assert.ok(!/\.flow-node[^\n]*\{[^}]*border-left:\s*3px/.test(css), "节点卡片还在用左侧色条");
   assert.match(css, /\.flow-node-head \{[^}]*background:\s*var\(--md-surface-container-highest\)/, "节点表头没有最终表面色");
   assert.match(css, /\.flow-node-text \{\s*--flow-node-accent:/, "纯文本节点没有独立强调色");
@@ -711,7 +709,7 @@ test("智能体文件 v3：携带最新用户消息段及所有引用段；导�
 
 test("对话导出/导入接口形状：路径 / 方法 / 体", async () => {
   const seen = [];
-  const api = createApi({ base: "http://x/api/v1", token: "t", fetchFn: async (url, opts) => { seen.push({ url, opts }); return { status: 200, ok: true, json: async () => ({}) }; } });
+  const api = createApi({ base: "http://x/api/v1", fetchFn: async (url, opts) => { seen.push({ url, opts }); return { status: 200, ok: true, json: async () => ({}) }; } });
   await api.exportSession("s1");
   await api.importJson({ version: 1, title: "x", messages: [{ role: "user", content: "a" }] });
   assert.deepEqual(seen.map((s) => [s.opts.method, s.url.replace("http://x/api/v1", "")]), [
@@ -723,7 +721,7 @@ test("对话导出/导入接口形状：路径 / 方法 / 体", async () => {
 
 test("提示词段接口形状：路径 / 方法 / 副本 id", async () => {
   const seen = [];
-  const api = createApi({ base: "http://x/api/v1", token: "t", fetchFn: async (url, opts) => { seen.push({ url, opts }); return { status: 200, ok: true, json: async () => ({}) }; } });
+  const api = createApi({ base: "http://x/api/v1", fetchFn: async (url, opts) => { seen.push({ url, opts }); return { status: 200, ok: true, json: async () => ({}) }; } });
   await api.createSegment({ id: "katex", text: "x" });
   await api.copySegment("from-st", "from-st-copy");
   await api.patchSegment("katex", { text: "y" });
@@ -1235,7 +1233,7 @@ test("whoText / sessionTitle：两处回退档各就各位", () => {
 
 
 
-test("偏好读取：默认与空串语义（mc_theme 空串 / 认不出的 id 都归默认主题）", () => {
+test("偏好读取使用缓存及默认值，旧散键只参与迁移", () => {
   stubStorage();
   assert.equal(apiBase(), DEFAULT_API_URL);
   assert.equal(themePref(), DEFAULT_THEME);
@@ -1243,9 +1241,8 @@ test("偏好读取：默认与空串语义（mc_theme 空串 / 认不出的 id �
   // 空串归默认的自动模式。
   localStorage.setItem("mc_theme", "");
   assert.equal(themePref(), DEFAULT_THEME);
-  // 删主题留下的老 id 不许让页面"没有主题"：themePref 读的时候就归一化了。
-  localStorage.setItem("mc_theme", "midnight");
-  assert.equal(themePref(), "dark");
+  localStorage.setItem("mc_theme", "light");
+  assert.equal(themePref(), DEFAULT_THEME);
   localStorage.setItem("mc_api", "http://elsewhere/api/v1");
   assert.equal(apiBase(), "http://elsewhere/api/v1");
 });
@@ -4074,7 +4071,6 @@ test("工作流 tab 只读展示执行；编辑入口跳到该 Agent 的流程�
   assert.match(settings, /flow-agent-open/, "设置页没有流程全屏模式");
   assert.match(app, /openAgentFlow/, "App 没有接工作流的编辑跳转");
   assert.match(css, /#settings-view\.flow-agent-open \.settings-body/, "流程全屏没有布局规则");
-  assert.match(css, /\.flow-node\.is-readonly \.nodrag/, "只读节点仍可编辑");
 });
 
 // FlowAgent 的 output.user 会改写用户消息，所以“用同一输入再摇一版”不成立。

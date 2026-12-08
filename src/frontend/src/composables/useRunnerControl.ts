@@ -33,8 +33,16 @@ function requestError(status?: number): string {
   return "无法访问 Runner。请检查与服务器的连接。";
 }
 
+function newRunnerRequestId(): string {
+  // getRandomValues 在私网 HTTP 也可用。
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
 type PendingJob = {
   request: RunnerConversationRequest;
+  requestId: string;
+  ticket?: string;
+  onAccepted?: () => void;
   id?: string;
   promise?: Promise<RunnerConversationView>;
   approval?: RunnerApproval;
@@ -74,7 +82,7 @@ function createRunnerControl(onDone: OnRunnerJobDone): RunnerControl {
       }
       if (job.promise) return job.promise;
     } else {
-      job = shallowReactive<PendingJob>({ request });
+      job = shallowReactive<PendingJob>({ request, requestId: newRunnerRequestId(), onAccepted });
       jobs.set(device, job);
     }
     const current = job;
@@ -83,9 +91,28 @@ function createRunnerControl(onDone: OnRunnerJobDone): RunnerControl {
       let terminal = false;
       try {
         if (!current.id) {
-          const { id } = await api.startRunnerConversation(runnerId, request, requestSignal());
-          current.id = id;
-          onAccepted?.();
+          if (!current.ticket) {
+            const { ticket } = await api.prepareRunnerConversation(runnerId, current.requestId, requestSignal());
+            if (typeof ticket !== "string" || !ticket) throw new Error("缺少 Runner 受理凭证。");
+            current.ticket = ticket;
+            try {
+              const reply = await api.startRunnerConversation(runnerId, request, requestSignal(), { requestId: current.requestId, ticket });
+              if (typeof reply?.id === "string" && reply.id) current.id = reply.id;
+            } catch (cause) {
+              const { status, code } = cause as ApiError;
+              if (status === 401 || status === 403 || code === "invalid" || code === "conflict" || code === "busy" || code === "runner_request_conflict") {
+                terminal = true;
+                throw new Error(requestError(status));
+              }
+            }
+          }
+          if (!current.id) {
+            const reply = await api.recoverRunnerConversation(runnerId, current.requestId, current.ticket, requestSignal());
+            if (typeof reply?.id !== "string" || !reply.id) throw new Error("缺少 Runner 任务 ID。");
+            current.id = reply.id;
+          }
+          current.onAccepted?.();
+          current.onAccepted = undefined;
         }
         while (!lifetime.signal.aborted) {
           const from = sendsPrompt ? current.stream?.next ?? 0 : undefined;
@@ -107,13 +134,22 @@ function createRunnerControl(onDone: OnRunnerJobDone): RunnerControl {
         throw new Error("已停止等待 Runner 请求。");
       } catch (cause) {
         if (terminal) throw cause;
-        const status = (cause as ApiError).status;
-        if (status === 404) terminal = true;
+        const { status, code } = cause as ApiError;
+        if (code === "runner_not_accepted") {
+          terminal = true;
+          throw new Error("Runner 未受理该请求。可以重新提交。");
+        }
+        if (current.ticket && (status === 404 || status === 410)) {
+          terminal = true;
+          throw new Error("Runner 回执或结果已失效，无法确认操作是否完成。请先检查工作机上的会话或项目状态，再决定是否重新提交。");
+        }
         const message = requestError(status);
-        throw new Error(current.id && status !== 404 ? `${message} 已提交的操作不会重复发送，恢复访问后可继续等待结果。` : message);
+        if (current.id) throw new Error(`${message} 已提交的操作不会重复发送，恢复访问后可继续等待结果。`);
+        if (current.ticket) throw new Error(`${message} 暂未确认受理，恢复访问后可查询原请求。`);
+        throw new Error(message);
       } finally {
         current.promise = undefined;
-        if (terminal || !current.id || lifetime.signal.aborted) jobs.delete(device);
+        if (terminal || !current.ticket || lifetime.signal.aborted) jobs.delete(device);
       }
     })();
     return current.promise;

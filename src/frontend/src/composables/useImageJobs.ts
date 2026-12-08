@@ -12,7 +12,7 @@ export function useImageJobs(active: Readonly<Ref<boolean>>) {
   const cancelRequested = shallowRef<string>();
   const deleting = shallowRef(false);
   const historyError = shallowRef("");
-  const actionError = shallowRef("");
+  const actionError = shallowRef<{ group: string; message: string; action: "cancel" | "delete" }>();
   const running = computed(() => current.value?.status === "running" ? current.value : undefined);
   const busy = computed(() => submitting.value || canceling.value || deleting.value);
   let mounted = false;
@@ -53,7 +53,7 @@ export function useImageJobs(active: Readonly<Ref<boolean>>) {
     nextBefore.value = undefined;
     cancelRequested.value = undefined;
     historyError.value = "";
-    actionError.value = "";
+    actionError.value = undefined;
   }
 
   async function read(before?: string) {
@@ -105,14 +105,14 @@ export function useImageJobs(active: Readonly<Ref<boolean>>) {
     if (running.value) return;
     revision++;
     submitting.value = true;
-    actionError.value = "";
+    actionError.value = undefined;
     try {
       const job = await sharedApi().createImage(request);
       if (!mounted || address !== apiBase()) return;
       current.value = job;
       return job;
     } catch (error) {
-      if (mounted && address === apiBase()) actionError.value = error instanceof Error ? error.message : String(error);
+      if (mounted && address === apiBase()) throw error;
     } finally {
       submitting.value = false;
       refresh();
@@ -120,18 +120,21 @@ export function useImageJobs(active: Readonly<Ref<boolean>>) {
   }
 
   async function cancel() {
-    const taskId = running.value?.task_id;
-    if (!visible() || busy.value || !taskId || cancelRequested.value === taskId) return;
+    const job = running.value;
+    const taskId = job?.task_id;
+    if (!visible() || busy.value || !job || !taskId || cancelRequested.value === taskId) return;
     const address = apiBase();
     if (source !== address) return refresh();
     revision++;
     canceling.value = true;
-    actionError.value = "";
+    actionError.value = undefined;
     try {
       const result = await sharedApi().cancelTask(taskId);
       if (mounted && address === apiBase() && result.canceled) cancelRequested.value = taskId;
     } catch (error) {
-      if (mounted && address === apiBase()) actionError.value = error instanceof Error ? error.message : String(error);
+      if (mounted && address === apiBase()) {
+        actionError.value = { group: job.group_id, message: error instanceof Error ? error.message : String(error), action: "cancel" };
+      }
     } finally {
       canceling.value = false;
       refresh();
@@ -145,13 +148,15 @@ export function useImageJobs(active: Readonly<Ref<boolean>>) {
     if (!(await confirm()) || !visible() || address !== apiBase() || busy.value) return;
     revision++;
     deleting.value = true;
-    actionError.value = "";
+    actionError.value = undefined;
     try {
       await sharedApi().deleteImage(job.id);
       if (mounted && address === apiBase()) history.value = history.value.filter((entry) => entry.id !== job.id);
       return mounted && address === apiBase();
     } catch (error) {
-      if (mounted && address === apiBase()) actionError.value = error instanceof Error ? error.message : String(error);
+      if (mounted && address === apiBase()) {
+        actionError.value = { group: job.group_id, message: error instanceof Error ? error.message : String(error), action: "delete" };
+      }
     } finally {
       deleting.value = false;
       refresh();

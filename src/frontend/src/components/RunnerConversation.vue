@@ -42,7 +42,10 @@ const pendingReply = computed(() => {
 });
 const loadingHistory = computed(() => !!loading.value && !view.value && !pendingReply.value);
 const canReload = computed(() => !loading.value && !deviceJob.value?.promise && (!deviceJob.value || !!sessionJob.value));
-const reloadLabel = computed(() => sessionJob.value ? "继续等待结果" : view.value ? "刷新历史" : "读取会话");
+const reloadLabel = computed(() => {
+  if (sessionJob.value) return sessionJob.value.id ? "继续等待结果" : "恢复受理回执";
+  return view.value ? "刷新历史" : "读取会话";
+});
 const status = computed(() => {
   if (loading.value?.action === "history") return "正在读取更早的消息…";
   if (loading.value?.action === "rename") return "正在保存会话名称…";
@@ -150,7 +153,7 @@ function openRename(): void {
         </div>
       </div>
       <p v-else-if="status" class="runner-note" role="status">{{ status }}</p>
-      <VBtn v-if="error && canReload && (!view || sessionJob)" class="runner-retry" type="button" size="small"
+      <VBtn v-if="canReload && (sessionJob || error && !view)" class="runner-retry" type="button" size="small"
         variant="tonal" @click="load">{{ reloadLabel }}</VBtn>
       <Composer v-if="view && !view.read_only" id="runner-composer" v-model="draft" :disabled="!canWrite"
         :submitting="!!pendingReply?.live" @submit="sendDraft" @keydown="onComposerKey">

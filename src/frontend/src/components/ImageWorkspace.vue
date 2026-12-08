@@ -19,6 +19,8 @@ const props = defineProps<{
   jobs: ReturnType<typeof useImageJobs>;
   workJob?: ImageJob;
   workGroup?: string | null;
+  workSubmitting: boolean;
+  submissionError?: string;
   providerRevision: number;
   refreshingChannels: boolean;
   ask: (text: string, options?: ConfirmOptions) => Promise<boolean>;
@@ -189,8 +191,17 @@ const resultOptions = computed(() => {
     : `尺寸 ${!job.size || job.size === "auto" ? "自动" : job.size}`;
   return `${family} · ${dimensions} · 质量 ${quality}`;
 });
+const workSource = computed(() => {
+  if (!props.workGroup) return;
+  const job = tab.value === "work" ? selected.value ?? props.workJob : undefined;
+  if (job?.group_id === props.workGroup) return job.id;
+});
+const visibleActionError = computed(() => {
+  const error = actionError.value;
+  if (error && (tab.value === "work" ? error.group === props.workGroup : error.action === "delete")) return error.message;
+});
 const canSubmit = computed(() => !busy.value && !running.value && !loadingProviders.value && !providerError.value
-  && !!compatibleProvider.value && !!draft.model.trim() && !!draft.prompt.trim());
+  && (!props.workGroup || !!workSource.value) && !!compatibleProvider.value && !!draft.model.trim() && !!draft.prompt.trim());
 const canRegenerate = computed(() => !busy.value && !running.value && !loadingProviders.value && !providerError.value
   && !!selected.value && providers.value.some((provider) => provider.id === selected.value?.provider));
 
@@ -303,7 +314,7 @@ function reuse(job: ImageJob) {
 
 function generate() {
   if (!canSubmit.value) return;
-  const sourceImageId = selected.value?.id;
+  const sourceImageId = workSource.value;
   selectedVariantId.value = undefined;
   const { provider, model, prompt, family, quality, size, aspect_ratio, resolution } = draft;
   emit("submit", {
@@ -366,7 +377,11 @@ async function deleteSelected(job: ImageJob, fromTray = false) {
 
 watch(() => props.newDraft, resetDraft);
 watch([() => props.active, () => props.providerRevision], () => { void refreshProviders(); });
-watch(() => props.active, (active) => { if (!active) modelDialog.value = false; });
+watch(() => props.active, (active) => {
+  if (active) return;
+  modelDialog.value = false;
+  resultDialog.value = false;
+});
 watch(previewUrl, () => { previewError.value = false; });
 watch(tab, (value) => {
   if (scrollPanel.value) scrollPanel.value.scrollTop = 0;
@@ -374,12 +389,18 @@ watch(tab, (value) => {
 });
 watch([() => props.workGroup, () => props.active, tab, () => latestKnown.value?.id], ([group], previous) => {
   if (group !== previous?.[0]) {
+    resultDialog.value = false;
     selectedVariantId.value = undefined;
     variantPage.value = undefined;
     variantRequest++;
     variantsLoading.value = false;
     variantsError.value = false;
     if (tab.value === "work" && scrollPanel.value) scrollPanel.value.scrollTop = 0;
+  }
+  if (!props.active || tab.value !== "work") {
+    variantRequest++;
+    variantsLoading.value = false;
+    return;
   }
   void readVariants();
 }, { immediate: true });
@@ -434,12 +455,13 @@ onUnmounted(() => {
         role="tabpanel"
       >
         <div class="image-top">
-          <div v-if="historyError || actionError" class="image-errors">
+          <div v-if="historyError || visibleActionError || (tab === 'work' && submissionError)" class="image-errors">
             <VAlert v-if="historyError" type="error" variant="tonal" density="compact">
               {{ historyError }}
               <VBtn type="button" variant="text" @click="refresh">重试</VBtn>
             </VAlert>
-            <VAlert v-if="actionError" type="error" variant="tonal" density="compact">{{ actionError }}</VAlert>
+            <VAlert v-if="visibleActionError" type="error" variant="tonal" density="compact">{{ visibleActionError }}</VAlert>
+            <VAlert v-if="tab === 'work' && submissionError" type="error" variant="tonal" density="compact">{{ submissionError }}</VAlert>
           </div>
 
           <template v-if="tab === 'work'">
@@ -449,7 +471,7 @@ onUnmounted(() => {
             </VAlert>
             <p v-else-if="!loadingProviders && !providerOptions.length" class="image-muted">请在设置中配置支持图像生成的 OpenAI、xAI 或自定义渠道。</p>
             <p v-else-if="!loadingProviders && draft.provider && !compatibleProvider" class="image-muted">原渠道 {{ draft.provider }} 不可用，请选择其他渠道。</p>
-            <section v-if="workRunning || submitting" class="image-panel image-generation">
+            <section v-if="workRunning || workSubmitting" class="image-panel image-generation">
               <div class="image-status" role="status" :title="workRunning?.prompt">
                 {{ workRunning ? (cancelRequested ? '正在取消…' : `正在生成 · ${workRunning.model}`) : '正在提交…' }}
                 <VProgressLinear indeterminate color="primary" aria-label="生成进度" />
@@ -603,7 +625,7 @@ onUnmounted(() => {
         </div>
         <div class="composer-top-actions">
           <ComposerAction type="submit" label="生成图片" :color="canSubmit ? 'primary' : undefined"
-            aria-keyshortcuts="Control+Enter Meta+Enter" :loading="submitting" :disabled="!canSubmit" />
+            aria-keyshortcuts="Control+Enter Meta+Enter" :loading="workSubmitting" :disabled="!canSubmit" />
         </div>
       </div>
     </VSheet>

@@ -6,14 +6,14 @@ import { VBtn, VNumberInput, VSelect, VTextField, VTextarea } from "vuetify/comp
 import { ICONS } from "../assets/icons.ts";
 import FlowPortRow from "./FlowPortRow.vue";
 import type { FlowCanvasData, FlowGraph, FlowNodeType, ModelListItem } from "../api/types.ts";
-import { DEFAULT_JOIN_SEPARATOR, TRIM_MODES, TRIM_ROLES, flowTargetType, trimCountOf, trimModeOf, type FlowDataType, type FlowPortType, type TrimMode } from "../utils/flow.ts";
+import { DEFAULT_JOIN_SEPARATOR, TRIM_MODES, TRIM_ROLES, flowTargetType, parseJudgeQuestions, trimCountOf, trimModeOf, type FlowDataType, type FlowPortType, type TrimMode } from "../utils/flow.ts";
 import { judgeAnswerType as judgeAnswerTypeOf, nodeBadgeFor, nodeHintFor, nodeLabelFor } from "../utils/flowSpecs.ts";
 
 const props = defineProps<{
   id: string;
   type: string;
   selected?: boolean;
-  data: FlowCanvasData;
+  data: FlowCanvasData & { questionsDraft?: string };
 }>();
 
 interface PromptEntry {
@@ -76,7 +76,7 @@ const nodeStyle = computed(() => {
 const resizing = ref(false);
 let resizeStart = { y: 0, height: 0, zoom: 1 };
 function resizeMove(event: PointerEvent): void {
-  if (!resizing.value) return;
+  if (!resizing.value || readonly.value) return;
   // LLM 卡片宽度固定；缩放柄只改高度。
   // 鼠标位移是**屏幕像素**，height 是 **CSS 像素**；画布缩放 0.55 时直接相加会让
   // 卡片底边只走鼠标的一半，越拖偏得越远。先按缩放比换算。
@@ -90,6 +90,7 @@ function resizeEnd(): void {
   window.removeEventListener("pointercancel", resizeEnd);
 }
 function resizeStartHandler(event: PointerEvent): void {
+  if (readonly.value) return;
   const node = (event.currentTarget as HTMLElement).closest(".flow-node") as HTMLElement | null;
   if (!node) return;
   // 以**按下那一刻的真实高度**为基准，并把基准立刻写回 data.height：
@@ -133,18 +134,10 @@ const judgeModel = computed({
   set: (value: string) => { props.data.model = value; },
 });
 const judgeQuestions = computed({
-  get: () => JSON.stringify(props.data.questions ?? {}, null, 2),
-  set: (value: string) => {
-    try {
-      const parsed: unknown = JSON.parse(value);
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        props.data.questions = parsed as Record<string, string>;
-      }
-    } catch {
-      // 编辑器保留原文；保存时由 toGraph 再决定是否 400。
-    }
-  },
+  get: () => props.data.questionsDraft ?? JSON.stringify(props.data.questions ?? {}, null, 2),
+  set: (value: string) => { props.data.questionsDraft = value; },
 });
+const judgeQuestionsError = computed(() => readonly.value ? undefined : parseJudgeQuestions(judgeQuestions.value).error);
 const judgeAnswerKey = computed({
   get: () => typeof props.data.answer_key === "string" ? props.data.answer_key : "",
   set: (value: string) => { props.data.answer_key = value; },
@@ -279,7 +272,7 @@ function addJoinOutput(): void {
 <template>
   <div
     class="flow-node"
-    :class="[nodeClass, { resizing, 'is-readonly': readonly }]"
+    :class="[nodeClass, { resizing }]"
     :style="nodeStyle"
     @mouseenter="hovered = true"
     @mouseleave="hovered = false"
@@ -293,7 +286,7 @@ function addJoinOutput(): void {
       <span v-if="runStateLabel" class="flow-node-state" :data-state="runState" :title="`节点状态：${runStateLabel}`">
         <span class="flow-node-state-dot" aria-hidden="true"></span>{{ runStateLabel }}
       </span>
-      <button class="flow-node-delete nodrag nopan" type="button" title="删除节点" aria-label="删除节点"
+      <button v-if="!readonly" class="flow-node-delete nodrag nopan" type="button" title="删除节点" aria-label="删除节点"
         @click.stop="removeNode(id)" v-html="ICONS.x"></button>
     </div>
     <FlowPortRow v-if="type === 'llm'" id="enabled" type="bool" side="left"
@@ -304,11 +297,12 @@ function addJoinOutput(): void {
       label="场景 / 状态" meta="string" root-class="flow-judge-state-row" />
     <label v-if="type === 'llm'" class="flow-llm-model nodrag nopan">
       <span>AI 模型</span>
-      <VSelect v-model="modelValue" :items="modelOptions" density="compact" variant="outlined" hide-details />
+      <VTextField v-if="readonly" :model-value="modelValue || '跟随默认模型'" readonly density="compact" variant="outlined" hide-details />
+      <VSelect v-else v-model="modelValue" :items="modelOptions" density="compact" variant="outlined" hide-details />
     </label>
     <label v-if="type === 'llm'" class="flow-llm-retry nodrag nopan">
       <span>失败重试</span>
-      <VNumberInput v-model="maxRetry" :min="0" :step="1" control-variant="stacked"
+      <VNumberInput v-model="maxRetry" :disabled="readonly" :min="0" :step="1" control-variant="stacked"
         density="compact" variant="outlined" hide-details suffix="次" />
     </label>
     <div v-if="type === 'llm' || type === 'assemble'" class="flow-prompt-list">
@@ -327,18 +321,18 @@ function addJoinOutput(): void {
       >
         <template v-if="prompt.kind !== 'history'" #meta>
           <span class="flow-prompt-role-label">Role:</span>
-          <select v-model="prompt.role" class="flow-prompt-role nodrag nopan"
+          <select v-model="prompt.role" :disabled="readonly" class="flow-prompt-role nodrag nopan"
             title="Prompt Role" aria-label="Prompt Role">
             <option v-for="role in roles" :key="role.value" :value="role.value">{{ role.title }}</option>
           </select>
         </template>
         <template v-if="prompt.kind !== 'history'" #default>
-          <VTextarea v-model="prompt.content" class="flow-prompt-content nodrag nopan"
+          <VTextarea v-model="prompt.content" :readonly="readonly" class="flow-prompt-content nodrag nopan"
             rows="2" density="compact" variant="outlined" hide-details
             placeholder="手写这段 Prompt（也可以只接上游）" />
         </template>
       </FlowPortRow>
-      <div class="flow-prompt-add-row">
+      <div v-if="!readonly" class="flow-prompt-add-row">
         <VBtn variant="outlined" size="x-small" type="button" class="flow-add-prompt nodrag nopan" @click="addPrompt">＋ 添加 Prompt</VBtn>
         <VBtn variant="outlined" size="x-small" type="button" class="flow-add-prompt nodrag nopan" @click="addHistory">＋ 添加历史</VBtn>
       </div>
@@ -353,38 +347,39 @@ function addJoinOutput(): void {
     <div v-if="type === 'judge'" class="flow-judge-controls nodrag nopan">
       <label class="flow-judge-field">
         <span>渠道</span>
-        <VTextField v-model="judgeProvider" density="compact" variant="outlined" hide-details
+        <VTextField v-model="judgeProvider" :readonly="readonly" density="compact" variant="outlined" hide-details
           placeholder="systemone 渠道 id" />
       </label>
       <label class="flow-judge-field">
         <span>决策模型</span>
-        <VTextField v-model="judgeModel" density="compact" variant="outlined" hide-details
+        <VTextField v-model="judgeModel" :readonly="readonly" density="compact" variant="outlined" hide-details
           placeholder="jev-latest" />
       </label>
       <label class="flow-judge-field">
         <span>答案类型</span>
-        <VSelect v-model="judgeAnswerType" :items="['string', 'bool', 'number', 'choice']" density="compact"
+        <VSelect v-model="judgeAnswerType" :disabled="readonly" :items="['string', 'bool', 'number', 'choice']" density="compact"
           variant="outlined" hide-details />
       </label>
       <label v-if="judgeAnswerType === 'bool'" class="flow-judge-field">
         <span>布尔阈值</span>
-        <VNumberInput v-model="judgeThreshold" :min="0" :max="1" :step="0.05" :precision="2"
+        <VNumberInput v-model="judgeThreshold" :disabled="readonly" :min="0" :max="1" :step="0.05" :precision="2"
           control-variant="stacked" density="compact" variant="outlined" hide-details />
       </label>
       <label class="flow-judge-field">
         <span>Questions JSON</span>
-        <VTextarea v-model="judgeQuestions" rows="5" density="compact" variant="outlined" hide-details
+        <VTextarea v-model="judgeQuestions" :readonly="readonly" rows="5" density="compact" variant="outlined"
+          :hide-details="!judgeQuestionsError" :error-messages="judgeQuestionsError"
           placeholder='{"involves": "是否涉及这个角色？"}' />
       </label>
       <label class="flow-judge-field">
         <span>Answer key（可选）</span>
-        <VTextField v-model="judgeAnswerKey" density="compact" variant="outlined" hide-details
+        <VTextField v-model="judgeAnswerKey" :readonly="readonly" density="compact" variant="outlined" hide-details
           placeholder="只输出某个答案；留空 = 整个 answers" />
       </label>
       <span class="flow-node-body">状态接左侧输入；输出是 JSON。低置信度/失败由下游裁决。</span>
     </div>
     <label v-if="type === 'text'" class="flow-text-value nodrag nopan">
-      <VTextarea v-model="textValue" rows="3" density="compact" variant="outlined" hide-details
+      <VTextarea v-model="textValue" :readonly="readonly" rows="3" density="compact" variant="outlined" hide-details
         placeholder="输入要输出的常量文本" />
       <span class="flow-node-body">没有输入口，只有右侧文本输出。</span>
     </label>
@@ -398,29 +393,29 @@ function addJoinOutput(): void {
       （由「输入」节点负责）。
     </div>
     <div v-if="type === 'trim'" class="flow-trim-controls nodrag nopan">
-      <VSelect v-model="trimMode" :items="TRIM_MODES" density="compact" variant="outlined" hide-details />
-      <VNumberInput v-model="trimCount" :min="1" :step="1" control-variant="stacked"
+      <VSelect v-model="trimMode" :disabled="readonly" :items="TRIM_MODES" density="compact" variant="outlined" hide-details />
+      <VNumberInput v-model="trimCount" :disabled="readonly" :min="1" :step="1" control-variant="stacked"
         density="compact" variant="outlined" hide-details suffix="条" />
-      <VSelect v-model="trimRoles" :items="trimRoleOptions" multiple chips density="compact"
+      <VSelect v-model="trimRoles" :disabled="readonly" :items="trimRoleOptions" multiple chips density="compact"
         variant="outlined" hide-details label="角色" />
       <span class="flow-node-body">{{ trimSummary }}</span>
     </div>
     <div v-if="type === 'merge'" class="flow-merge-inputs">
       <FlowPortRow v-for="(input, i) in mergeInputs" :key="input" :id="input" type="messages" side="left"
         :label="`输入 ${i + 1}`" meta="messages[]" root-class="flow-merge-row"
-        removable :remove-disabled="mergeInputs.length <= 1" remove-title="移除这个输入"
+        :removable="!readonly" :remove-disabled="mergeInputs.length <= 1" remove-title="移除这个输入"
         @remove="removeMergeInput(i)" />
-      <VBtn variant="outlined" size="x-small" type="button" class="flow-add-merge nodrag nopan" @click="addMergeInput">＋ 添加输入</VBtn>
+      <VBtn v-if="!readonly" variant="outlined" size="x-small" type="button" class="flow-add-merge nodrag nopan" @click="addMergeInput">＋ 添加输入</VBtn>
     </div>
     <div v-if="type === 'join'" class="flow-join-inputs">
       <FlowPortRow v-for="(input, i) in joinInputs" :key="input" :id="input" type="string" side="left"
         :label="`输入 ${i + 1}`" meta="string" root-class="flow-join-row"
-        removable :remove-disabled="joinInputs.length <= 1" remove-title="移除这个输入"
+        :removable="!readonly" :remove-disabled="joinInputs.length <= 1" remove-title="移除这个输入"
         @remove="removeJoinInput(i)" />
-      <VBtn variant="outlined" size="x-small" type="button" class="flow-add-join nodrag nopan" @click="addJoinInput">＋ 添加输入</VBtn>
+      <VBtn v-if="!readonly" variant="outlined" size="x-small" type="button" class="flow-add-join nodrag nopan" @click="addJoinInput">＋ 添加输入</VBtn>
       <label class="flow-join-sep nodrag nopan">
         <span>分隔符</span>
-        <VTextarea v-model="joinSeparator" rows="1" density="compact" variant="outlined" hide-details
+        <VTextarea v-model="joinSeparator" :readonly="readonly" rows="1" density="compact" variant="outlined" hide-details
           placeholder="留空 = 直接相连" />
       </label>
     </div>
@@ -437,7 +432,7 @@ function addJoinOutput(): void {
         <pre>{{ testInfo.user }}</pre>
       </template>
     </div>
-    <span v-if="type === 'llm'" class="flow-node-resizer nodrag nopan"
+    <span v-if="type === 'llm' && !readonly" class="flow-node-resizer nodrag nopan"
       title="拖动调整卡片高度" aria-label="调整卡片高度" @pointerdown="resizeStartHandler"></span>
     <div v-if="type === 'llm'" class="flow-llm-outputs">
       <FlowPortRow id="reasoning" type="string" side="right" label="思考" meta="string" root-class="flow-llm-output-row" />
@@ -446,9 +441,9 @@ function addJoinOutput(): void {
     <div v-if="type === 'join'" class="flow-join-outputs">
       <FlowPortRow v-for="(output, i) in joinOutputs" :key="output" :id="output" type="string" side="right"
         :label="`输出 ${i + 1}`" meta="string" root-class="flow-join-output-row"
-        removable :remove-disabled="joinOutputs.length <= 1" remove-title="移除这个输出"
+        :removable="!readonly" :remove-disabled="joinOutputs.length <= 1" remove-title="移除这个输出"
         @remove="removeJoinOutput(i)" />
-      <VBtn variant="outlined" size="x-small" type="button" class="flow-add-join nodrag nopan" @click="addJoinOutput">＋ 添加输出</VBtn>
+      <VBtn v-if="!readonly" variant="outlined" size="x-small" type="button" class="flow-add-join nodrag nopan" @click="addJoinOutput">＋ 添加输出</VBtn>
     </div>
     <FlowPortRow v-if="type === 'debug'" id="out" :type="debugType" side="right"
       label="原样输出" :meta="debugType === 'any' ? '任意类型' : debugType" root-class="flow-debug-row" />

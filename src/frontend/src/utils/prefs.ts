@@ -412,7 +412,7 @@ export function refreshPrefs(): Promise<void> {
 
 // 两项都沿用同一份服务器偏好与首帧镜像；主题插件订阅变化并决定实际配色。
 export function themePref(): ColorMode {
-  return normalizeTheme(cache.theme || (hydrated ? "" : localStorage.getItem("mc_theme")));
+  return normalizeTheme(cache.theme);
 }
 
 export function themeStylePref(): ThemeStyle {
@@ -438,7 +438,7 @@ export function saveThemeStyle(style: ThemeStyle): void {
 // —— 界面缩放 ——
 
 export function textScale(): number {
-  return normalizeTextScale(cache.text_scale || (hydrated ? "" : localStorage.getItem("mc_text_scale")));
+  return normalizeTextScale(cache.text_scale);
 }
 
 export function applyTextScale(scale?: number | string): void {
@@ -541,7 +541,7 @@ export function saveStreamEffect(effect: StreamEffect): void { setPref("stream_e
 // —— 发送键模式（App 的 keydown 与输入设置共用）——
 
 export function sendMode(): string {
-	return cache.send || (hydrated ? "" : localStorage.getItem("mc_send")) || DEFAULT_SEND;
+	return cache.send || DEFAULT_SEND;
 }
 export function saveSendMode(mode?: string): void { setPref("send", mode || DEFAULT_SEND); }
 

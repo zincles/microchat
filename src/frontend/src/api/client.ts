@@ -27,6 +27,7 @@ import type {
   EditMessageRequest,
   EnqueueQueueRequest,
   ExportDocument,
+  FlowGraph,
   FlowRunTrace,
   FlowTestResult,
   HealthResponse,
@@ -263,20 +264,15 @@ async function readHttpError(res: Response): Promise<ApiError> {
 
 export interface CreateApiOptions {
   base: string;
-  token?: string;
   fetchFn?: FetchLike;
 }
 
-export function createApi({ base, token = "", fetchFn = fetch }: CreateApiOptions) {
-  const contentHeaders = (contentType: string) => ({
-    "Content-Type": contentType,
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
-  });
+export function createApi({ base, fetchFn = fetch }: CreateApiOptions) {
 
   function callInit(method: string, body: unknown, opts: RequestInit): RequestInit {
     return {
       method,
-      headers: contentHeaders("application/json"),
+      headers: { "Content-Type": "application/json" },
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       ...opts,
     };
@@ -302,7 +298,7 @@ export function createApi({ base, token = "", fetchFn = fetch }: CreateApiOption
 
   function agentsSnapshot(etag?: string): Promise<{ data: AgentsConfig; etag: string | null } | null> {
     const headers = {
-      ...contentHeaders("application/json"),
+      "Content-Type": "application/json",
       ...(etag ? { "If-None-Match": etag } : {}),
     };
     const init = { method: "GET", cache: "no-store", headers } as const;
@@ -350,8 +346,14 @@ export function createApi({ base, token = "", fetchFn = fetch }: CreateApiOption
     liveEventsUrl: () => `${base}/live/events`,
     listRunners: (signal: AbortSignal) =>
       callJson<RunnerDevice[]>("/runners", callInit("GET", undefined, { signal, cache: "no-store" }), callerDeadline),
-    startRunnerConversation: (runnerId: string, body: RunnerConversationRequest, signal: AbortSignal) =>
-      callRunner<{ id: string }>("POST", runnerConversationPath(runnerId), body, signal),
+    prepareRunnerConversation: (runnerId: string, requestId: string, signal: AbortSignal) =>
+      callRunner<{ ticket: string }>("POST", `/runners/${enc(runnerId)}/conversation-requests/${enc(requestId)}`, undefined, signal),
+    startRunnerConversation: (runnerId: string, body: RunnerConversationRequest, signal: AbortSignal, receipt?: { requestId: string; ticket: string }) => {
+      const query = receipt ? `?request_id=${enc(receipt.requestId)}&ticket=${enc(receipt.ticket)}` : "";
+      return callRunner<{ id: string }>("POST", `${runnerConversationPath(runnerId)}${query}`, body, signal);
+    },
+    recoverRunnerConversation: (runnerId: string, requestId: string, ticket: string, signal: AbortSignal) =>
+      callRunner<{ id: string }>("PUT", `/runners/${enc(runnerId)}/conversation-requests/${enc(requestId)}?ticket=${enc(ticket)}`, undefined, signal),
     getRunnerConversation: (runnerId: string, jobId: string, signal: AbortSignal, from?: number) => {
       const cursor = from === undefined ? "" : `?from=${from}`;
       return callRunner<RunnerConversationJob>("GET", `${runnerConversationPath(runnerId)}/${enc(jobId)}${cursor}`, undefined, signal);
@@ -535,8 +537,8 @@ export function createApi({ base, token = "", fetchFn = fetch }: CreateApiOption
     deleteSegment: (id: string) => call<null>("DELETE", `/segments/${enc(id)}`),
     createAgent: (body: CreateAgentRequest) => call<Agent>("POST", "/agents", body),
     // testFlow：FlowAgent 编辑器的一次性测试发送（不建会话、不落库）。
-    testFlow: (id: string, message: string) =>
-      call<FlowTestResult>("POST", `/agents/${enc(id)}/flow/test`, { message }),
+    testFlow: (id: string, message: string, flow?: FlowGraph) =>
+      call<FlowTestResult>("POST", id ? `/agents/${enc(id)}/flow/test` : "/agents/flow/test", { message, flow }),
     // flowRun：FlowAgent 最近一次图执行（节点请求/输出/用量）；普通 Agent 没有这份 404。
     flowRun: (id: string, signal?: AbortSignal) =>
       call<FlowRunTrace>("GET", `/sessions/${enc(id)}/flow/run`, undefined, { signal }),
@@ -553,7 +555,7 @@ export function createApi({ base, token = "", fetchFn = fetch }: CreateApiOption
     importSt: (text: string, title?: string) =>
       request<ImportStResult>(fetchFn, `${base}/sessions/import-st${title ? `?title=${enc(title)}` : ""}`, {
         method: "POST",
-        headers: contentHeaders("text/plain"),
+        headers: { "Content-Type": "text/plain" },
         body: text,
       }, (res) => res.json()),
     providerPresets: () => call<PresetInfo[]>("GET", "/providers/presets"),

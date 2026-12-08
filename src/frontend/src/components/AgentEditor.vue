@@ -105,7 +105,7 @@ const prepend = ref(!!(props.agent?.prepend_state ?? props.template?.prepend_sta
 const segs = ref<string[]>([...(props.agent?.segments ?? props.template?.segments ?? [])]);
 const latestPromptSegs = ref<string[]>([...(props.agent?.latest_prompt_segments ?? props.template?.latest_prompt_segments ?? [])]);
 const presetId = ref(props.agent?.preset_id ?? "");
-const flowGraph = ref<FlowGraph>(normalizeFlowGraph(props.agent?.flow ?? emptyFlowGraph()));
+const flowGraph = ref<FlowGraph | null>(normalizeFlowGraph(props.agent?.flow ?? emptyFlowGraph()));
 const assembled = computed(() => assemblePrompt(prompt.value, segs.value, props.segments));
 const latestPromptAssembled = computed(() => assemblePrompt("", latestPromptSegs.value, props.segments));
 const modelOptions = computed<ModelOption[]>(() => (modelLibrary.snapshot.value ?? []).map((m) => ({
@@ -214,6 +214,12 @@ function toPatch(): Record<string, AbilityRow> {
 async function save(): Promise<void> {
 	if (action.value) return;
 	if (props.conflict) { status.value = "此智能体已在其他位置更改或删除，请先重新加载。"; return; }
+  const flow = agentKind.value === "flow" ? flowGraph.value : undefined;
+  if (flow === null) {
+    tab.value = "flow";
+    status.value = "请先修正 JEV 节点的 Questions JSON";
+    return;
+  }
   if (!name.value.trim()) { status.value = "给个名字"; return; }
   action.value = "save";
   try {
@@ -223,7 +229,7 @@ async function save(): Promise<void> {
         name: name.value.trim(),
         description: description.value.trim(),
         kind: agentKind.value,
-        ...(agentKind.value === "flow" ? { flow: flowGraph.value } : {}),
+        ...(flow ? { flow } : {}),
         system_prompt: prompt.value,
         first_message: firstMsg.value,
         segments: segs.value,
@@ -238,7 +244,7 @@ async function save(): Promise<void> {
       const body: UpdateAgentRequest = {
         description: description.value.trim(),
         kind: agentKind.value,
-        ...(agentKind.value === "flow" ? { flow: flowGraph.value } : {}),
+        ...(flow ? { flow } : {}),
         system_prompt: prompt.value,
         first_message: firstMsg.value,
         segments: segs.value,

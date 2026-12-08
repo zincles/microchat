@@ -186,7 +186,8 @@ onMounted(start);
             type="button" variant="flat" :color="destructive ? 'error' : 'primary'"
             :loading="!!requestInView && requestInView.action !== 'browse'"
             :disabled="!task || !!requestInView || !!pending && (!ownPending || !!pending.promise) || task.action === 'rename' && !ownPending && !titleDraft.trim()" @click="confirm">
-            {{ ownPending && !pending?.promise ? '继续等待结果' : picker ? '创建会话' : task?.action === 'add_workspace' ? '添加此目录' : task?.action === 'rename' ? '保存名称' : title }}
+            <template v-if="ownPending">{{ pending?.id ? '继续等待结果' : '恢复受理回执' }}</template>
+            <template v-else>{{ picker ? '创建会话' : task?.action === 'add_workspace' ? '添加此目录' : task?.action === 'rename' ? '保存名称' : title }}</template>
           </VBtn>
         </div>
       </div>

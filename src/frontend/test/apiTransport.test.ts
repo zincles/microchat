@@ -42,12 +42,12 @@ test("各传输保留结构化 HTTP 错误，非 JSON 错误回退到状态且�
   }
 });
 
-test("请求保留原始上传下载、默认 Cookie 和可选旧 token", async () => {
+test("请求保留原始上传下载与同源 Cookie", async () => {
   const seen: Array<{ url: string; init?: RequestInit }> = [];
   const bytes = new Uint8Array([0, 255, 13, 10]);
   const file = new File([bytes], "原始 #.json", { type: "application/json" });
   const raw = '{"mes":"你好"}\r\n';
-  const api = createApi({ base, token: "legacy", fetchFn: async (url, init) => {
+  const api = createApi({ base, fetchFn: async (url, init) => {
     seen.push({ url: String(url), init });
     if (init?.method === "GET") return new Response(bytes, { headers: { "Content-Type": "application/json" } });
     if (String(url).includes("/import-st?")) return Response.json({ session_id: "imported" });
@@ -66,7 +66,7 @@ test("请求保留原始上传下载、默认 Cookie 和可选旧 token", async 
   ]);
   const requests = seen.map(({ url, init }) => new Request(url, init));
   assert.deepEqual(requests.map((req) => req.credentials), Array(4).fill("same-origin"));
-  assert.deepEqual(requests.map((req) => req.headers.get("Authorization")), ["Bearer legacy", "Bearer legacy", null, null]);
+  assert.ok(requests.every((req) => !req.headers.has("Authorization")));
   assert.equal(seen[1].init?.body, raw);
   assert.equal(requests[1].headers.get("Content-Type"), "text/plain");
   assert.equal(seen[2].init?.body, file);
