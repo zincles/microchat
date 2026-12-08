@@ -1,21 +1,15 @@
-// 上下文工作区（右栏三 tab）的懒加载与刷新。
-//
-// 这里只回答“当前 tab 要看什么”：载荷预演 / 世界状态 / 压缩树各拉自己那一发；
-// 聊天界面不该为看不见的面板付 RTT。树的折叠与渲染仍归 PayloadBar。
-import { ref, shallowRef, type Ref } from "vue";
-import type { LastPayload, MacroReport, Message, Summary } from "../api/types.ts";
+import { computed, onScopeDispose, shallowRef, watch } from "vue";
+import type { ContextUsage, LastPayload, MacroReport, Message, StateView, Summary } from "../api/types.ts";
+import { errText } from "../types/app.ts";
 import { buildCompactTree } from "../utils/tree.ts";
 
 interface ContextApi {
-  listMessages(id: string): Promise<Message[]>;
-  listSummaries(id: string): Promise<Summary[]>;
+  messageRanges(id: string, ranges: Array<[number, number]>, captureRevision: (revision: string | null) => void): Promise<Message[]>;
+  listSummaries(id: string, captureRevision: (revision: string | null) => void): Promise<Summary[]>;
   outgoingPreview(id: string, content?: string): Promise<LastPayload>;
+  sessionState(id: string): Promise<StateView>;
+  context(id: string): Promise<ContextUsage>;
   sessionMacros(id: string): Promise<MacroReport>;
-}
-
-interface PayloadSink {
-  setTables?(tables: unknown): void;
-  setTree(tree: unknown): void;
 }
 
 export interface ContextWorkspaceDeps {
@@ -24,282 +18,222 @@ export interface ContextWorkspaceDeps {
   getSessionID: () => string | null;
   getEpoch: () => number;
   isDraft: () => boolean;
-  workspace: Ref<string>;
   isFlow: () => boolean;
-  payloadbarRef: Ref<PayloadSink | null>;
-  setMacros: (report: MacroReport | null) => void;
   isVisible: () => boolean;
-  refreshStateView: (id?: string | null, foreground?: boolean) => boolean | void | Promise<boolean | void>;
-  getStateError?: () => string;
   reloadWindow: () => Promise<boolean>;
   payloadPreviewOn: () => boolean;
 }
 
 const CONTEXT_CACHE_TTL = 30_000;
 const CONTEXT_CACHE_LIMIT = 8;
+const EMPTY_TABLES: StateView["tables"] = {};
+
 interface TimedValue<T> { value: T; at: number }
-
-function isFresh<T>(entry: TimedValue<T> | undefined): entry is TimedValue<T> {
-  return !!entry && Date.now() - entry.at < CONTEXT_CACHE_TTL;
-}
-
-function saveCache<T>(cache: Map<string, TimedValue<T>>, sid: string, value: T): void {
-  cache.set(sid, { value, at: Date.now() });
-  while (cache.size > CONTEXT_CACHE_LIMIT) {
-    const oldest = cache.keys().next().value;
-    if (oldest == null) break;
-    cache.delete(oldest);
-  }
-}
-function saveTimestampCache(cache: Map<string, number>, sid: string): void {
-  cache.set(sid, Date.now());
-  while (cache.size > CONTEXT_CACHE_LIMIT) {
-    const oldest = cache.keys().next().value;
-    if (oldest == null) break;
-    cache.delete(oldest);
-  }
-}
+interface MetadataRequest { invalidated: boolean; done: Promise<void> }
 
 export function useContextWorkspace({
-  api, toast, getSessionID, getEpoch, isDraft, workspace, isFlow, payloadbarRef, setMacros,
-  isVisible, refreshStateView, getStateError, reloadWindow, payloadPreviewOn,
+  api, toast, getSessionID, getEpoch, isDraft, isFlow, isVisible, reloadWindow, payloadPreviewOn,
 }: ContextWorkspaceDeps) {
-  const treeVisible = ref(false);
-  const payloadTab = ref("payload");
-  const historyWire = shallowRef<LastPayload | null>(null);
-  const historyLoading = shallowRef(false);
-  const historyError = shallowRef("");
-  const treeLoading = shallowRef(false);
-  const treeError = shallowRef("");
-  const macrosLoading = shallowRef(false);
-  const macrosError = shallowRef("");
-  let treeSeq = 0;
-  let stateSeq = 0;
-  let macrosSeq = 0;
-  let macrosLoaded = false;
-  let historyPreviewSeq = 0;
-  const historyCache = new Map<string, TimedValue<LastPayload>>();
-  const treeCache = new Map<string, TimedValue<unknown>>();
-  const stateCache = new Map<string, number>();
-  const historyRequests = new Map<string, Promise<LastPayload>>();
-  const treeRequests = new Map<string, Promise<unknown>>();
-  const stateRequests = new Map<string, Promise<boolean | void>>();
+  const payloadTab = shallowRef("payload");
+  const activeSession = computed(() => {
+    const sid = getSessionID();
+    return sid && !isDraft() && !isFlow() ? sid : null;
+  });
+  const resetRevision = shallowRef(0);
+  let sessionId: string | null = null;
+  let sessionEpoch = getEpoch();
+  let macrosActivated = false;
+
+  function resource<T>(
+    fetch: (sid: string) => Promise<T>,
+    errorLabel: string,
+    canLoad: () => boolean,
+    options: { cache?: "session" | "sessions"; quiet?: boolean; onError?: (message: string) => void } = {},
+  ) {
+    const value = shallowRef<T | null>(null);
+    const loading = shallowRef(false);
+    const error = shallowRef("");
+    const cache = options.cache ? new Map<string, TimedValue<T>>() : undefined;
+    let pending: MetadataRequest | undefined;
+
+    function load(sid: string): Promise<void> | undefined {
+      if (activeSession.value !== sid || !canLoad()) return;
+      if (pending) return pending.done;
+      const cached = cache?.get(sid);
+      if (cached && Date.now() - cached.at < CONTEXT_CACHE_TTL) {
+        value.value = cached.value;
+        error.value = "";
+        return;
+      }
+
+      const epoch = getEpoch();
+      const current = () => pending === request && activeSession.value === sid && getEpoch() === epoch;
+      const request: MetadataRequest = {
+        invalidated: false,
+        done: Promise.resolve().then(async () => {
+          try {
+            if (!current() || !canLoad()) return;
+            request.invalidated = false; // 请求尚未发出时的变化已包含在这次读取里。
+            const result = await fetch(sid);
+            if (!current() || request.invalidated) return;
+            if (cache) {
+              cache.delete(sid);
+              cache.set(sid, { value: result, at: Date.now() });
+              if (cache.size > CONTEXT_CACHE_LIMIT) cache.delete(cache.keys().next().value!);
+            }
+            value.value = result;
+          } catch (cause: unknown) {
+            if (!current() || request.invalidated || (options.quiet && value.value !== null)) return;
+            cache?.delete(sid);
+            error.value = `${errorLabel}：${errText(cause)}`;
+            if (canLoad()) options.onError?.(error.value);
+          } finally {
+            if (current()) {
+              pending = undefined;
+              loading.value = false;
+              // 写入发生在读取中时，丢掉旧结果。仍在看这一页才补读一次。
+              if (request.invalidated) await load(sid);
+            }
+          }
+        }),
+      };
+      pending = request;
+      loading.value = !options.quiet || value.value === null;
+      error.value = "";
+      return request.done;
+    }
+
+    function invalidate(sid: string): void {
+      cache?.delete(sid);
+      if (pending && sessionId === sid) pending.invalidated = true;
+    }
+
+    function clear(): void {
+      cache?.clear();
+      if (pending) pending.invalidated = true;
+      value.value = null;
+      loading.value = false;
+      error.value = "";
+    }
+
+    function reset(): void {
+      pending = undefined;
+      if (options.cache !== "sessions") cache?.clear();
+      value.value = null;
+      loading.value = false;
+      error.value = "";
+    }
+
+    return { value, loading, error, load, invalidate, clear, reset };
+  }
+
+  async function readTree(sid: string) {
+    const revisions: [string | null, string | null] = [null, null];
+    const [messages, summaries] = await Promise.allSettled([
+      api.messageRanges(sid, [[1, 0]], (revision) => { revisions[0] = revision; }),
+      api.listSummaries(sid, (revision) => { revisions[1] = revision; }),
+    ]);
+    if (messages.status === "rejected") throw messages.reason;
+    if (summaries.status === "rejected") throw summaries.reason;
+    if (revisions[0] !== revisions[1]) {
+      throw new Error("读取期间历史已更新，请重新打开历史压缩");
+    }
+    const indexed = messages.value.filter((message): message is Message & { idx: number } => message.idx != null);
+    return buildCompactTree(indexed, summaries.value);
+  }
+
+  const visibleTab = (tab: string) => isVisible() && payloadTab.value === tab;
+  const history = resource((sid) => api.outgoingPreview(sid, ""), "预演失败",
+    () => visibleTab("payload") && payloadPreviewOn(), { cache: "sessions", onError: (message) => toast(message, "error") });
+  const state = resource(async (sid) => (await api.sessionState(sid)).tables, "世界状态读取失败",
+    () => visibleTab("state"), { cache: "session" });
+  const tree = resource(readTree, "压缩结构读取失败", () => visibleTab("tree"), { cache: "sessions" });
+  const usage = resource(api.context, "上下文占用读取失败", () => true, { quiet: true });
+  const macros = resource(api.sessionMacros, "已注册宏读取失败", () => macrosActivated, { quiet: true });
+  const resources = [history, state, tree, usage, macros];
+
+  function resetResources(): void {
+    macrosActivated = false;
+    for (const item of resources) item.reset();
+  }
+
+  function syncSession(): string | null {
+    const sid = activeSession.value;
+    const epoch = getEpoch();
+    if (sid !== sessionId || epoch !== sessionEpoch) {
+      resetResources();
+      sessionId = sid;
+      sessionEpoch = epoch;
+    }
+    return sid;
+  }
 
   function resetContextRequests(): void {
-    historyPreviewSeq++;
-    treeSeq++;
-    stateSeq++;
-    historyRequests.clear();
-    treeRequests.clear();
-    stateRequests.clear();
-    stateCache.clear();
-    historyWire.value = null;
-    historyLoading.value = false;
-    historyError.value = "";
-    treeLoading.value = false;
-    treeError.value = "";
-    payloadbarRef.value?.setTables?.({});
-    payloadbarRef.value?.setTree(null);
-    macrosSeq++;
-    macrosLoaded = false;
-    macrosLoading.value = false;
-    macrosError.value = "";
-    setMacros(null);
+    resetResources();
+    resetRevision.value++;
   }
 
-  function treeRequest(sid: string, force = false): Promise<unknown> {
-    const pending = treeRequests.get(sid);
-    if (pending && !force) return pending;
-    const request = Promise.all([api.listMessages(sid), api.listSummaries(sid)]).then(([msgs, sums]) =>
-      buildCompactTree(msgs.map((m) => ({ ...m, idx: m.idx ?? 0 })), sums));
-    treeRequests.set(sid, request);
-    void request.then(
-      () => { if (treeRequests.get(sid) === request) treeRequests.delete(sid); },
-      () => { if (treeRequests.get(sid) === request) treeRequests.delete(sid); },
-    );
-    return request;
+  function loadVisibleTab(sid: string): void {
+    if (payloadTab.value === "payload") void history.load(sid);
+    else if (payloadTab.value === "state") void state.load(sid);
+    else if (payloadTab.value === "tree") void tree.load(sid);
   }
 
-  async function loadTree(foreground = true, force = false): Promise<void> {
-    const sid = getSessionID();
-    if (!sid || !treeVisible.value || !isVisible() || isFlow()) return;
-    const cached = treeCache.get(sid);
-    if (!force && isFresh(cached)) {
-      payloadbarRef.value?.setTree(cached.value);
-      treeError.value = "";
-      treeLoading.value = false;
-      return;
-    }
-    const my = getEpoch();
-    const seq = ++treeSeq;
-    const current = () => my === getEpoch() && sid === getSessionID() && seq === treeSeq;
-    treeLoading.value = true;
-    treeError.value = "";
-    try {
-      const tree = await treeRequest(sid, force);
-      if (!current()) return;
-      saveCache(treeCache, sid, tree);
-      payloadbarRef.value?.setTree(tree);
-    } catch (err: unknown) {
-      if (!current()) return;
-      if (force) treeCache.delete(sid);
-      treeError.value = `压缩结构读取失败：${err instanceof Error ? err.message : String(err)}`;
-    } finally {
-      if (current()) treeLoading.value = false;
-    }
+  watch([activeSession, isVisible, payloadTab, payloadPreviewOn, resetRevision], ([, , , previewOn, reset], previous) => {
+    const sid = syncSession();
+    if (!previewOn && previous?.[3]) history.clear();
+    if (!sid) return;
+    if (sid !== previous?.[0] || reset !== previous?.[4]) void usage.load(sid);
+    loadVisibleTab(sid);
+  }, { immediate: true });
+  onScopeDispose(resetResources);
+
+  function onPayloadTab(tab: string): void { payloadTab.value = tab; }
+
+  function onPayloadPreview(on: boolean): void {
+    if (!on) { history.clear(); return; }
+    const sid = syncSession();
+    if (sid) void history.load(sid);
   }
 
-  async function refreshTree(foreground = true): Promise<void> {
-    await loadTree(foreground, true);
+  function refreshContext(sid = getSessionID()): void {
+    const current = syncSession();
+    if (!sid) return;
+    for (const item of resources) item.invalidate(sid);
+    if (sid !== current) return;
+    loadVisibleTab(sid);
+    void usage.load(sid);
+    void macros.load(sid);
   }
 
-  function historyRequest(sid: string, force = false): Promise<LastPayload> {
-    const pending = historyRequests.get(sid);
-    if (pending && !force) return pending;
-    const request = api.outgoingPreview(sid, "");
-    historyRequests.set(sid, request);
-    void request.then(
-      () => { if (historyRequests.get(sid) === request) historyRequests.delete(sid); },
-      () => { if (historyRequests.get(sid) === request) historyRequests.delete(sid); },
-    );
-    return request;
+  function openMacros(): void {
+    const sid = syncSession();
+    if (!sid) return;
+    macrosActivated = true;
+    void macros.load(sid);
   }
 
-  // 历史预演（载荷 tab 的“这一发会发什么”）：只在真的看载荷时才问。
-  async function loadHistoryPreview(foreground = true, force = false): Promise<void> {
-    const sid = getSessionID();
-    if (isDraft() || !sid || !payloadPreviewOn()) return;
-    const cached = historyCache.get(sid);
-    if (!force && isFresh(cached)) {
-      historyWire.value = cached.value;
-      historyError.value = "";
-      historyLoading.value = false;
-      return;
-    }
-    const my = getEpoch();
-    const seq = ++historyPreviewSeq;
-    const current = () => my === getEpoch() && sid === getSessionID() && seq === historyPreviewSeq && payloadPreviewOn();
-    historyLoading.value = true;
-    historyError.value = "";
-    try {
-      const wire = await historyRequest(sid, force);
-      if (!current()) return;
-      saveCache(historyCache, sid, wire);
-      historyWire.value = wire;
-    } catch (err: unknown) {
-      if (!current()) return;
-      if (force) historyCache.delete(sid);
-      const message = `预演失败：${err instanceof Error ? err.message : String(err)}`;
-      historyError.value = message;
-      if (isVisible() && payloadTab.value === "payload") toast(message, "error");
-    } finally {
-      if (current()) historyLoading.value = false;
-    }
-  }
-
-  async function refreshHistoryPreview(foreground = true): Promise<void> {
-    await loadHistoryPreview(foreground, true);
-  }
-
-  async function loadState(foreground = true, force = false): Promise<void> {
-    const sid = getSessionID();
-    if (isDraft() || !sid || isFlow()) return;
-    const cachedAt = stateCache.get(sid);
-    if (!force && cachedAt != null && Date.now() - cachedAt < CONTEXT_CACHE_TTL && !getStateError?.()) return;
-    const pending = stateRequests.get(sid);
-    if (!force && pending) {
-      await pending;
-      return;
-    }
-    const my = getEpoch();
-    const seq = ++stateSeq;
-    const current = () => my === getEpoch() && sid === getSessionID() && seq === stateSeq;
-    const request = Promise.resolve().then(() => refreshStateView(sid, true));
-    stateRequests.set(sid, request);
-    void request.then(
-      () => { if (stateRequests.get(sid) === request) stateRequests.delete(sid); },
-      () => { if (stateRequests.get(sid) === request) stateRequests.delete(sid); },
-    );
-    try {
-      const succeeded = await request;
-      if (current()) {
-        if (succeeded === true || (succeeded === undefined && !getStateError?.())) saveTimestampCache(stateCache, sid);
-        else stateCache.delete(sid);
-      }
-    } catch {
-      if (current()) stateCache.delete(sid);
-      // The callback owns the visible error state. Failed callbacks are never cached.
-    }
-  }
-
-  async function refreshMacros(): Promise<void> {
-    const sid = getSessionID();
-    if (!sid) { setMacros(null); return; }
-    const my = getEpoch();
-    const seq = ++macrosSeq;
-    const current = () => my === getEpoch() && seq === macrosSeq;
-    if (!macrosLoaded && !macrosError.value) macrosLoading.value = true;
-    try {
-      const report = await api.sessionMacros(sid);
-      if (!current()) return;
-      macrosLoaded = true;
-      macrosError.value = "";
-      setMacros(report);
-    } catch (err: unknown) {
-      if (!current() || macrosLoaded) return;
-      macrosError.value = `已注册宏读取失败：${err instanceof Error ? err.message : String(err)}`;
-      setMacros(null);
-    } finally {
-      if (current()) macrosLoading.value = false;
-    }
-  }
-
-  function refreshContextLazy(foreground = true): void {
-    if (!isVisible()) return;
-    // FlowAgent 暂时没有普通 Agent 的上下文面板 ⇒ 不拉这些请求。
-    if (isFlow()) return;
-    if (payloadTab.value === "tree") void loadTree(foreground, true);
-    else if (payloadTab.value === "state") void loadState(foreground, true);
-    else if (payloadTab.value === "payload") void loadHistoryPreview(foreground, true);
-  }
-
-  function onPayloadTab(tab: string): void {
-    payloadTab.value = tab;
-    treeVisible.value = tab === "tree";
-    if (tab === "tree") void loadTree(true, false);
-    else if (tab === "state") void loadState(true, false);
-    else if (tab === "payload") void loadHistoryPreview(true, false);
-  }
-
-  function onPayloadPreview(on: unknown): void {
-    if (!on) {
-      historyPreviewSeq++;
-      historyCache.clear();
-      historyRequests.clear();
-      historyWire.value = null;
-      historyLoading.value = false;
-      historyError.value = "";
-      return;
-    }
-    if (workspace.value === "context" && payloadTab.value === "payload") void loadHistoryPreview(true, true);
+  function refreshMacros(sid = getSessionID()): void {
+    if (!sid || sid !== syncSession() || !macrosActivated) return;
+    macros.invalidate(sid);
+    void macros.load(sid);
   }
 
   async function onAdvancedDone(): Promise<void> {
     const sid = getSessionID();
     if (!sid) return;
-    const my = getEpoch();
+    refreshContext(sid);
     await reloadWindow();
-    if (my !== getEpoch()) return;
-    stateCache.delete(sid);
-    await loadState(true, true);
-    if (treeVisible.value) await refreshTree(false);
   }
 
   return {
-    treeVisible, payloadTab,
-    historyWire, historyLoading, historyError, treeLoading, treeError, macrosLoading, macrosError,
-    resetContextRequests,
-    onPayloadTab, onPayloadPreview, onAdvancedDone,
-    refreshTree, refreshHistoryPreview, refreshMacros, refreshContextLazy,
+    payloadTab,
+    historyWire: history.value, historyLoading: history.loading, historyError: history.error,
+    stateTables: computed(() => state.value.value ?? EMPTY_TABLES), stateLoading: state.loading, stateError: state.error,
+    tree: tree.value, treeLoading: tree.loading, treeError: tree.error,
+    contextUsage: usage.value, contextUsageLoading: usage.loading, contextUsageError: usage.error,
+    macroReport: macros.value, macrosLoading: macros.loading, macrosError: macros.error,
+    resetContextRequests, onPayloadTab, onPayloadPreview, onAdvancedDone,
+    refreshContext, openMacros, refreshMacros,
   };
 }

@@ -24,7 +24,7 @@ test("流式正文换掉原触点后仍可跟手推开聊天列，纵向滚动�
   // 工作区在冒泡阶段截住 touchstart，抽屉只能从捕获阶段拿到触点。
   content.addEventListener("touchstart", (event) => event.stopPropagation());
 
-  const panels = useSidePanels({ isOverlayOpen: () => false, onWorkspaceContext: assert.fail });
+  const panels = useSidePanels({ isOverlayOpen: () => false });
   panels.install();
   uninstall = panels.uninstall;
   assert.equal(panels.leftDrawerMode.value, true);

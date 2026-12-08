@@ -1088,12 +1088,9 @@ export interface EditMessageRequest {
   reasoning?: string | null;
 }
 
-export interface DraftOutgoingRequest {
-  id?: string;
-  provider?: string;
-  model?: string;
-  agent_id?: string;
-  thinking_level?: string;
+export interface DraftOutgoingRequest extends Pick<CreateSessionRequest,
+  "id" | "provider" | "model" | "agent_id" | "thinking_level" | "native_tools_disabled"
+> {
   content: string;
 }
 

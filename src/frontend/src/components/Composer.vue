@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 一张输入卡：上方写消息，下方调整选项并发送；新对话只改变卡的位置。
-import { computed, ref } from "vue";
+import { computed } from "vue";
 import { VBtn, VSheet, VTextarea } from "vuetify/components";
 import { ICONS } from "../assets/icons.ts";
 import ComposerAction from "./ComposerAction.vue";
@@ -22,6 +22,7 @@ const props = withDefaults(defineProps<{
   id?: string;
   disabled?: boolean;
   submitting?: boolean;
+  turnRunning?: boolean;
   menuOn?: boolean;
   thinking?: string;
   thinkingOptions?: ThinkingOption[];
@@ -45,15 +46,11 @@ const props = withDefaults(defineProps<{
 });
 
 const text = defineModel<string>({ required: true });
-const turnRunning = ref(false);
-const running = computed(() => turnRunning.value || props.rerolling);
+const running = computed(() => props.turnRunning || props.rerolling);
 const hasText = computed(() => !!text.value.trim());
 const continueMode = computed(() => !hasText.value && props.canContinue);
 const actionLabel = computed(() => running.value ? "停止" : continueMode.value ? "续写" : "发送");
 
-function setRunning(v: unknown): void {
-  turnRunning.value = !!v;
-}
 function onValue(value: unknown): void {
   const input = String(value ?? "");
   text.value = input;
@@ -74,7 +71,7 @@ function selectThinking(value: string): void {
   emit("select-thinking", value);
 }
 
-defineExpose({ submit, setRunning });
+defineExpose({ submit });
 </script>
 
 <template>

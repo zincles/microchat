@@ -3,7 +3,6 @@ package server
 import (
 	"net/http"
 	"strconv"
-	"strings"
 
 	"microchat/internal/model"
 	"microchat/internal/providers"
@@ -106,13 +105,8 @@ func (s *Server) postSessionOutgoing(w http.ResponseWriter, r *http.Request) {
 // `id` = 客户端为这张草稿铸的 UUIDv7（`POST /sessions` 会拿同一个 id 落库 ⇒ 预演那一发的
 // 请求头与真发逐字节一致）；省略 ⇒ 现铸一个（curl 手玩也能用，只是头上那个 id 将无处落）。
 type DraftOutgoingReq struct {
-	ID       *string `json:"id"`
-	Provider *string `json:"provider"`
-	Model    *string `json:"model"`
-	AgentID  *string `json:"agent_id"`
-	// ThinkingLevel：统一七档；空 = 跟随模型默认。
-	ThinkingLevel *string `json:"thinking_level"`
-	Content       *string `json:"content"`
+	sessionSeedReq
+	Content *string `json:"content"`
 }
 
 // postDraftOutgoing：草稿的第一句"真会发出去的那一发" —— 与 (c) 同一支笔（`chat.PreviewWire`），
@@ -129,38 +123,21 @@ func (s *Server) postDraftOutgoing(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid", "草稿预演要一句 content（还没有历史可看）")
 		return
 	}
-	id := ""
-	if req.ID != nil && strings.TrimSpace(*req.ID) != "" {
-		normalized, ok := normalizeUUIDv7(strings.TrimSpace(*req.ID))
-		if !ok {
-			writeError(w, http.StatusBadRequest, "invalid", "id 要是 UUIDv7（草稿铸的那个）")
-			return
-		}
-		id = normalized
-	} else {
+	agents, ok := s.requireAgents(w)
+	if !ok {
+		return
+	}
+	seed, ok := s.newSessionSeed(w, req.sessionSeedReq, agents)
+	if !ok {
+		return
+	}
+	if seed.ID == "" {
 		minted, err := uuid.NewV7()
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "internal", err.Error())
 			return
 		}
-		id = minted.String()
-	}
-	agents, ok := s.requireAgents(w)
-	if !ok {
-		return
-	}
-	seed, err := s.newSessionSeed(id, req.Provider, req.Model, req.AgentID, agents)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", err.Error())
-		return
-	}
-	if req.ThinkingLevel != nil {
-		level, ok := normalizeThinkingLevel(seed.Model, *req.ThinkingLevel)
-		if !ok {
-			writeError(w, http.StatusUnprocessableEntity, "invalid", thinkingError(seed.Model, *req.ThinkingLevel))
-			return
-		}
-		seed.ThinkingLevel = level
+		seed.ID = minted.String()
 	}
 	payload, err := s.chat.PreviewWire(seed, *req.Content)
 	if err != nil {

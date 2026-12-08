@@ -24,6 +24,8 @@ const props = defineProps<{
   flowActiveNodes?: FlowActiveNode[];
   sessionId?: string;
   requestOverrides?: Record<string, unknown> | null;
+  contextUsage: ContextUsage | null;
+  macroReport: MacroReport | null;
   macrosLoading?: boolean;
   macrosError?: string;
   savingOverrides?: boolean;
@@ -39,7 +41,6 @@ const emit = defineEmits<{
   "refresh-macros": [];
 }>();
 
-const ctx = ref<ContextUsage | null>(null);
 const ctxOpen = useChatMenu("context");
 const ctxCard = ref<InstanceType<typeof VCard> | null>(null);
 const ctxTab = ref<"context" | "tasks" | "overrides" | "macros">("context");
@@ -95,8 +96,8 @@ watch([overridesSessionId, () => props.requestOverrides], ([sid, overrides], pre
   if (sid !== previous?.[0] || !overridesDirty.value) setOverridesSaved(overrides);
 }, { immediate: true });
 // 弧长（含"用了就得看得见"的最小弧）在 `utils/format.ts` 的 `contextArc` 里 —— 那边才测得到。
-const ctxArc = computed(() => contextArc(ctx.value));
-const ctxOver = computed(() => contextOverBudget(ctx.value));
+const ctxArc = computed(() => contextArc(props.contextUsage));
+const ctxOver = computed(() => contextOverBudget(props.contextUsage));
 const flowActiveNodes = computed(() => props.flow ? (props.flowActiveNodes ?? []) : []);
 const flowCallCount = computed(() => props.flow ? Math.max(0, Number(props.flowCalls ?? 0), flowActiveNodes.value.length) : 0);
 const ringCount = computed(() => props.flow ? flowCallCount.value : activeTaskCount.value);
@@ -108,7 +109,7 @@ const ringArc = computed(() => {
 });
 const ringCountText = computed(() => ringCount.value > 99 ? "99+" : String(ringCount.value));
 const ctxRows = computed<Array<[string, string]>>(() => {
-  const c = ctx.value;
+  const c = props.contextUsage;
   if (!c) return [];
   const rows: Array<[string, string]> = [
     ["剩余可用", `${formatTokens(c.remaining_tokens)} tokens`],
@@ -120,18 +121,13 @@ const ctxRows = computed<Array<[string, string]>>(() => {
 });
 // 预算这句是说给"为什么不是 100 万"的：只解释一次，不把算式塞进表格。
 const ctxBudgetNote = computed(() => {
-  const c = ctx.value;
+  const c = props.contextUsage;
   if (!c) return "";
   const num = (v?: number | null): string => Number(v ?? 0).toLocaleString("en-US");
   return `输入预算 ${num(c.budget_tokens)} tokens = 上下文上限 ${num(c.ctx_len)} − 输出预留 ${num(c.max_output)}。`;
 });
 
 watch(() => props.flow, () => { ctxOpen.value = false; });
-// setContext：App 每轮 refreshStatusline 喂一次（草稿态传 null）。
-function setContext(c?: ContextUsage | null): void { ctx.value = c ?? null; }
-// “已注册宏”面板：后端把注册表 + 本会话全文使用次数一起算好（这里只管画）。
-const macroReport = ref<MacroReport | null>(null);
-function setMacros(report?: MacroReport | null): void { macroReport.value = report ?? null; }
 watch([ctxOpen, ctxTab, () => props.flow, overridesSessionId], ([open, tab, flow, sid]) => {
   if (open && tab === "macros" && !flow && sid) emit("refresh-macros");
 });
@@ -249,7 +245,7 @@ function setStatus(s?: StatusInfo | null): void { status.value = s ?? null; }
 // 悬停解释 = 状态一句 + 预算一句（两处都是"一眼看不清、要解释"的东西）。
 const ringTitle = computed(() => {
   if (props.flow) return taskTitle.value;
-  return [formatStatusLine(status.value ?? {}), contextTitle(ctx.value), taskTitle.value].filter(Boolean).join("\n");
+  return [formatStatusLine(status.value ?? {}), contextTitle(props.contextUsage), taskTitle.value].filter(Boolean).join("\n");
 });
 function focusPanel(): void {
   if (!ctxOpen.value) return;
@@ -260,7 +256,7 @@ function openWorkflow(): void {
   ctxOpen.value = false;
   emit("open-workflow");
 }
-defineExpose({ setContext, setStatus, setTasks, setOverridesSaved, setMacros });
+defineExpose({ setStatus, setTasks, setOverridesSaved });
 </script>
 
 <template>
@@ -328,10 +324,10 @@ defineExpose({ setContext, setStatus, setTasks, setOverridesSaved, setMacros });
             <div class="ctx-pane">
               <RequestLoading v-if="contextUsageLoading" label="正在加载上下文占用…" />
               <p v-else-if="contextUsageError" class="agent-empty" role="alert">{{ contextUsageError }}</p>
-              <template v-else-if="ctx">
+              <template v-else-if="contextUsage">
                 <div class="ctx-head">
-                  <b class="ctx-used">已用 {{ formatTokens(ctx.used_tokens) }} / {{ formatTokens(ctx.budget_tokens) }}</b>
-                  <b class="ctx-pct" :class="{ over: ctxOver }">{{ ctxOver ? "超出预算" : contextPercentText(ctx) }}</b>
+                  <b class="ctx-used">已用 {{ formatTokens(contextUsage.used_tokens) }} / {{ formatTokens(contextUsage.budget_tokens) }}</b>
+                  <b class="ctx-pct" :class="{ over: ctxOver }">{{ ctxOver ? "超出预算" : contextPercentText(contextUsage) }}</b>
                 </div>
                 <VProgressLinear
                   class="ctx-progress"

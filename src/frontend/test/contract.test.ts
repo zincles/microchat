@@ -840,14 +840,17 @@ test("uuidv7：与后端同形（version 7 / variant / 毫秒序）", () => {
   assert.notEqual(uuidv7(7), uuidv7(7), "同毫秒靠随机位分开");
 });
 
-test("draftOutgoing 请求形状：POST /outgoing，体 = id + 缺省三件 + content", async () => {
+test("draftOutgoing 保留草稿的模型、思考和工具开关，也允许省略配置", async () => {
   const seen = [];
   const api = createApi({ base: "http://x/api/v1", fetchFn: async (url, opts) => { seen.push({ url, opts }); return { status: 200, ok: true, json: async () => ({ ok: true }) }; } });
   const id = "0198ba3c-1234-7abc-8def-0123456789ab";
-  await api.draftOutgoing({ id, provider: "dummy", model: "dummy", agent_id: "default", content: "hi" });
+  const body = { id, provider: "dummy", model: "dummy", agent_id: "default", thinking_level: "high", native_tools_disabled: ["web_search"], content: "hi" };
+  await api.draftOutgoing(body);
+  await api.draftOutgoing({ content: "hi" });
   assert.equal(seen[0].url, "http://x/api/v1/outgoing");
   assert.equal(seen[0].opts.method, "POST");
-  assert.deepEqual(JSON.parse(seen[0].opts.body), { id, provider: "dummy", model: "dummy", agent_id: "default", content: "hi" });
+  assert.deepEqual(JSON.parse(seen[0].opts.body), body);
+  assert.deepEqual(JSON.parse(seen[1].opts.body), { content: "hi" });
 });
 
 test("压缩树：区间成目录、嵌套成子目录、used 标出装配真跳的那层", () => {
@@ -1636,8 +1639,6 @@ test("打字机：按前后两包的到达间隔决定这一拍的速度；线�
   assert.match(bubble, /createTreeWalker\(textEl\.value, NodeFilter\.SHOW_TEXT/, "光标没贴在最后一个文字节点后");
   assert.match(bubble, /正在向后端发送请求/, "没有发送中状态");
   assert.match(bubble, /等待 Provider 响应/, "没有等待 Provider 状态");
-  assert.match(app, /startSendingBubble/, "没有先画发送中助手占位");
-  assert.match(app, /phase = "waiting"/, "202 后没切到等待 Provider");
   assert.match(css, /\.stream-cursor \{[^}]*position:\s*absolute[^}]*animation:\s*stream-cursor-blink/, "终端光标不是绝对定位的稳定覆盖层/不闪");
   assert.match(css, /@media \(prefers-reduced-motion: reduce\)[\s\S]{0,160}\.stream-cursor/, "减少动效时没兜底");
 });
@@ -1926,7 +1927,6 @@ test("压缩载荷预演：按钮 / 事件 / App 监听 / 接口四处都接着"
   assert.match(bar, /"compact-payload"/, "PayloadBar 的 defineEmits 里没有 compact-payload");
   assert.match(bar, /@click="previewCompact"/, "压缩面板上没有「看载荷」按钮");
   assert.match(bar, /emit\("compact-payload"/, "按钮没有 emit 出 compact-payload");
-  assert.match(bar, /setCompactWire/, "PayloadBar 没有暴露 setCompactWire");
 
   const app = readFileSync(join(SRC, "App.vue"), "utf8");
   const previewSrc = readFileSync(join(SRC, "composables", "usePreview.ts"), "utf8");
@@ -2368,11 +2368,10 @@ test("上下文工作区：右栏三 tab 搬进来了，栏本身删干净", () 
   // ① 面板挂在工作区里（不是各画一份 —— 两份必然在某天分叉）
   assert.match(ws, /import PayloadBar from "\.\/PayloadBar\.vue"/, "工作区没复用那块面板");
   assert.match(ws, /<PayloadBar/, "工作区里没渲染面板");
-  // 请求预览由上游持有，晚挂载面板也拿得到；其余结果还是由 setter 转发。
   assert.match(app, /:wire="outgoingWire"/, "App 没传请求预览给工作区");
   assert.match(ws, /:wire="props\.wire"/, "工作区没转发请求预览给面板");
-  for (const fn of ["setTables", "setTree", "setCompactWire"]) {
-    assert.match(ws, new RegExp(`${fn}:`), `工作区没转发 ${fn}（App 塞进来的数据到不了面板）`);
+  for (const [attr, prop] of [["state-tables", "stateTables"], ["tree", "tree"], ["compact-info", "compactInfo"]]) {
+    assert.match(ws, new RegExp(`:${attr}="props\\.${prop}"`), `面板未收到 ${prop}`);
   }
   // 三件事照旧往上报（压缩树"看着才拉全量"靠它）
   assert.match(ws, /emit\('tab', t\)/, "tab 没往上报 —— 压缩树不会拉全量");
@@ -2380,7 +2379,7 @@ test("上下文工作区：右栏三 tab 搬进来了，栏本身删干净", () 
   assert.match(ws, /emit\('compact-payload'/, "载荷预演没往上报");
 
   // ② 三条 tab 一个不少（真 tabpanel，不是 v-show）
-  assert.match(bar, /<VTabsWindow v-model="tab" class="context-window"/, "上下文没有 VTabsWindow");
+  assert.match(bar, /<VTabsWindow :model-value="tab" class="context-window"/, "上下文没有 VTabsWindow");
   for (const t of ["payload", "state", "tree"]) {
     assert.match(bar, new RegExp(`<VTabsWindowItem value="${t}">`), `面板里少了 ${t} 那一页`);
   }
@@ -2441,43 +2440,6 @@ test("工作区：量不到输入行高度时不写 --composer-h", () => {
   assert.ok(guardAt > 0 && guardAt < writeAt, "守卫该在写 --composer-h 之前");
 });
 
-// 面板是 v-show 常驻（tab 状态要留着），所以"看着哪一页"这件事 App 只在**切 tab 那一下**知道。
-// 2026-11-02 起不再是"一律补拉树"：改由 `refreshContextLazy()` 按当前 tab 只拉那一页
-//（载荷 / 状态 / 压缩树）—— 换会话时无条件的 outgoing + state 是远端部署的主要延迟来源。
-test("上下文工作区：切进去 / 换会话时按当前 tab 补拉", () => {
-  const app = readFileSync(join(SRC, "..", "src", "App.vue"), "utf8");
-  const side = readFileSync(join(SRC, "composables", "useSidePanels.ts"), "utf8");
-  const fn = side.match(/function selectWorkspace\(next[^)]*\)[\s\S]*?\n  \}/)?.[0] ?? "";
-  assert.ok(fn, "找不到 selectWorkspace");
-  assert.match(fn, /workspace\.value === "context"\) onWorkspaceContext\(\)/,
-    "切进工作区时没补拉当前 tab");
-  assert.match(app, /onWorkspaceContext:\s*\(\)\s*=>\s*refreshContextLazy\(\)/, "App 没把 refreshContextLazy 接给工作区");
-  // 懒加载的分派只此一处：三种 tab 各管各的。
-  const ctxSrc = readFileSync(join(SRC, "composables", "useContextWorkspace.ts"), "utf8");
-  const lazy = ctxSrc.match(/function refreshContextLazy\(foreground = true\)[\s\S]*?\n  \}/)?.[0] ?? "";
-  assert.ok(lazy, "找不到 refreshContextLazy");
-  assert.match(lazy, /payloadTab\.value === "tree"\) void loadTree\(foreground, true\)/, "压缩 tab 没有强制重载树");
-  assert.match(lazy, /payloadTab\.value === "state"\) void loadState\(foreground, true\)/, "状态 tab 没强制刷新并经过状态加载器的缓存/错误处理");
-  assert.match(lazy, /else if \(payloadTab\.value === "payload"\) void loadHistoryPreview\(foreground, true\)/, "载荷 tab 没有强制刷新历史预演");
-  const stateLoader = ctxSrc.match(/async function loadState\(foreground = true, force = false\)[\s\S]*?\n  \}/)?.[0] ?? "";
-  assert.ok(stateLoader, "找不到 loadState");
-  assert.match(stateLoader, /if \(!force && cachedAt != null/, "状态缓存只应跳过非强制刷新");
-  assert.match(stateLoader, /succeeded === true[\s\S]*?saveTimestampCache\(stateCache, sid\)/, "状态仅在刷新成功后缓存");
-  assert.match(stateLoader, /else stateCache\.delete\(sid\)|catch \{[\s\S]*?stateCache\.delete\(sid\)/, "状态刷新失败时没有清除缓存");
-  const hp = ctxSrc.match(/async function refreshHistoryPreview\(foreground = true\)[\s\S]*?\n  \}/)?.[0] ?? "";
-  assert.ok(hp, "找不到 refreshHistoryPreview");
-  assert.ok(!/previewOn\(\)/.test(hp), "载荷 tab 仍受输入预览开关影响（打开载荷就该拉）");
-
-  // 换会话那条：enterSession 落地之后也要按当前 tab 补拉。
-  // ⚠ 从前这里用 `summaryMsgs.clear()` 当锚点 —— 它先命中的是 `startDraft`，等于一直在测草稿，
-  //    enterSession 根本没被钉住（2026-11-02 才发现）。直接取函数体。
-  const enter = app.match(/async function enterSession\(id[^)]*\)[\s\S]*?\n\}/)?.[0] ?? "";
-  assert.ok(enter, "找不到 enterSession");
-  assert.match(enter, /refreshContextLazy\(\)/, "换会话时没按当前 tab 补拉 —— 会一直显示上一条会话的账");
-  const draft = app.match(/async function startDraft\(\)[\s\S]*?\n\}/)?.[0] ?? "";
-  assert.ok(draft, "找不到 startDraft");
-  assert.match(draft, /refreshContextLazy\(\)/, "回草稿时没按当前 tab 补拉");
-});
 
 // 上下文工作区：**平铺，不是面板**（2026-10-29 用户定：「不需要面板…我们完全可以平铺，
 // 就像聊天界面的模型输出一样，不需要气泡框起来」）。
@@ -2573,8 +2535,7 @@ test("压缩载荷：「收起」按钮真的能收（不是给 computed 赋值�
   const script = bar.slice(0, bar.indexOf("</script>")).replace(/^\s*\/\/.*$/gm, "");
   const fn = script.match(/function closeCompactPayload\(\)[\s\S]*?\n\}/)?.[0] ?? "";
   assert.ok(fn, "找不到 closeCompactPayload");
-  // 改的必须是**来源**（compactInfo），不是那个 computed
-  assert.match(fn, /compactInfo\.value\s*=/, "closeCompactPayload 没清掉真正的来源 compactInfo");
+  assert.match(fn, /closedCompactInfo\.value = props\.compactInfo/, "收起没有隐藏当前预演结果");
 });
 
 // 压缩树每行要带一段原文预览（2026-10-29 用户定：「条目不是简单的 #3 你，而是
@@ -2652,7 +2613,7 @@ test("压缩：有一键折叠全部，树与分块一起收，且没有一键�
   // ③ 两堆一起收：树节点 + 压缩载荷分块
   const fn = script.match(/function collapseCompact\(\)[\s\S]*?\n\}/)?.[0] ?? "";
   assert.ok(fn, "找不到 collapseCompact");
-  assert.match(fn, /collapsibleSet\(tree\.value\)/, "没把有孩子的树节点加进折叠集合");
+  assert.match(fn, /collapsibleSet\(props\.tree\)/, "没把有孩子的树节点加进折叠集合");
   assert.match(fn, /cpNext\.set\(i, false\)|set\(i,\s*false\)/,
     "没把压缩载荷的分块显式设成 false —— 短块会自己弹开（载荷页踩过）");
   // ④ 禁用条件两堆一起算
@@ -2662,10 +2623,8 @@ test("压缩：有一键折叠全部，树与分块一起收，且没有一键�
   assert.match(all, /compactMessages/, "禁用条件没算压缩载荷那几块");
 
   // ⑤ 换树要**默认全部收起**（2026-11-03 用户定：压缩后的文本默认折叠，点开才看）
-  const setTree = script.match(/function setTree\([\s\S]*?\n\}/)?.[0] ?? "";
-  assert.ok(setTree, "找不到 setTree");
   assert.match(script, /function collapsibleSet\(nodes[^)]*\)/, "没有收集可折叠节点 id 的纯函数");
-  assert.match(setTree, /treeCollapsed\.value = collapsibleSet\(tree\.value\)/, "换树没默认全收起");
+  assert.match(script, /watch\(\(\) => props\.tree,[\s\S]*?treeCollapsed\.value = collapsibleSet\(nodes\)/, "换树没默认全收起");
   const treeTpl = tree.slice(tree.indexOf("<template>"));
   assert.match(treeTpl, /r\.n\.kind !== 'summary' \|\| !collapsed\.has\(r\.n\.id\)/,
     "折叠的摘要还显示压缩后的预览文本");
@@ -2745,8 +2704,7 @@ test("撤销压缩：树与摘要卡共用预览和提交", () => {
   // 撤销会让装配**变长**（那段回到原文）⇒ 三个视图都要重算，少一个就是数字不更新
   const fn = app.match(/async function undoSummary\([^)]*\)[\s\S]*?\n\}/)?.[0] ?? "";
   assert.match(fn, /reloadWindow\(\)/, "撤销后没重拉消息列（装配变长了）");
-  assert.match(fn, /refreshStateView\(/, "撤销后没刷新状态视图");
-  assert.match(fn, /refreshStatusline\(/, "撤销后没刷新上下文环");
+  assert.match(fn, /refreshContext\(sid\)/, "撤销后没刷新上下文快照");
   // 失败要把后端那句话原样给人看
   assert.match(fn, /errText\(err\)/, "撤销失败时没显示出后端给的说明");
   // 更早的压缩要先预览、带级联警告，再删
@@ -2832,25 +2790,6 @@ test("设置 → 外观改完，聊天壳上的活开关跟手（@prefs-saved �
   assert.match(app, /cmdMenu\.value = commandMenuOn\(\)/, "onPrefsSaved 没把命令菜单那颗 ☰ 换成新偏好");
 });
 
-// 生成轮询不许每拍刷全量（2026-11-01）。
-//
-// 从前 300ms 的循环每拍两次额外请求：GET /sessions（全量列表）+ GET /context
-// （O(n) 全量装配：列消息 + 现演状态 + 拼出站）。一条 30 秒的回复 ≈ 200 个请求。
-// 现在：相位每拍照推（纯本地），列表与占用等翻 idle 再刷。
-test("生成轮询不刷全量：withContext:false + 列表只在收尾刷", () => {
-  const app = readFileSync(join(SRC, "App.vue"), "utf8");
-  const turnSrc = readFileSync(join(SRC, "composables", "useTurnStream.ts"), "utf8");
-  assert.match(app, /function refreshStatusline\(phase[^)]*withContext = true/,
-    "refreshStatusline 没有 withContext 开关");
-
-  const start = turnSrc.indexOf("function applyTurnStream");
-  const end = turnSrc.indexOf("async function pollTurnEvents", start);
-  const loop = turnSrc.slice(start, end === -1 ? start + 4000 : end);
-  assert.match(loop, /refreshStatusline\(st\.phase, st\.elapsed_ms, \{ withContext: false \}\)/,
-    "轮询里还在按默认问 /context（每拍一次全量装配）");
-  const calls = (loop.match(/refreshSessionsBar\(\)/g) || []).length;
-  assert.ok(calls <= 1, `轮询里 refreshSessionsBar() 还在每拍刷（找到 ${calls} 处；只该在收尾那一次）`);
-});
 
 // ── markdown 逐类型开关（2026-11-01）────────────────────────────────
 //
@@ -3082,11 +3021,11 @@ test("回到前台会跟后端对齐（三条事件都接）", () => {
   //    等于把活人从屏幕上抹掉。
   assert.match(body, /st\.phase === "pending" \|\| st\.phase === "streaming"/,
     "resync 没区分'还在跑'");
-  const running = body.slice(body.indexOf('st.phase === "pending"'), body.indexOf('if (hasLivePoll() || pendingSends)'));
+  const running = body.slice(body.indexOf('st.phase === "pending"'), body.indexOf('const wasStreaming'));
   assert.ok(!/reloadWindow/.test(running), "还在跑的时候重拉了消息列 —— 会把正在流的回复抹掉");
 
   // ③ 已经落地 ⇒ 对齐（消息列 + 状态 + 占用 + 重摇）。
-  assert.match(body, /refreshContextLazy\(false\)/, "落地之后没在后台按当前工作区懒刷上下文");
+  assert.match(body, /refreshContext\(mySession\)/, "落地之后没更新当前会话的上下文");
   assert.ok(!/outgoingPreview\(sessionID/.test(body), "聊天界面的前台对齐还在无条件拉 /outgoing");
   assert.match(body, /refreshStatusline\(/, "落地之后没刷状态行（上下文占用就在那儿）");
 
@@ -3095,27 +3034,6 @@ test("回到前台会跟后端对齐（三条事件都接）", () => {
   assert.match(body, /resyncing \|\| now - lastResyncAt < 300/, "连发的三条事件没有合并");
 });
 
-// 轮询循环碰到偶发网络错**不许直接死掉**。
-//
-// 后台切回来那几拍请求本来就会失败；从前一抛出去循环就没了，而合成气泡还留在列表里
-// ⇒ 界面一直"在等待"。现在单拍失败继续下一拍，连着十拍不行才认栽。
-test("一轮的轮询：单拍失败继续，不判死刑", () => {
-  const api = readFileSync(join(SRC, "api", "client.ts"), "utf8");
-  assert.match(api, /turnPoll:\s*\(id[^)]*\)/, "API 客户端没有 turnPoll");
-  const turnSrc = readFileSync(join(SRC, "composables", "useTurnStream.ts"), "utf8");
-  const start = turnSrc.indexOf("async function pollTurnHTTP(sid:");
-  assert.ok(start > 0);
-  const body = turnSrc.slice(start, turnSrc.indexOf("async function pollTurn(sid:", start));
-  assert.match(body, /let misses = 0;/, "没有连续失败计数");
-  assert.match(body, /if \(\+\+misses > 10\) throw err;/, "失败没有上限（会死循环）或没有上限判断");
-  assert.match(body, /misses = 0;/, "成功之后没把计数清零");
-  const tryAt = body.indexOf("poll = await api.turnPoll(sid, cur.from, cur.thinkFrom);");
-  assert.ok(tryAt > 0, "api.turnPoll 不在容错的那层 try 里");
-  assert.ok(!/await api\.status\(sid\)/.test(body), "轮询还在额外发 status —— 两发串行又回来了");
-  assert.match(body, /delay = Math\.max\(80, 300 - \(performance\.now\(\) - requestAt\)\)/,
-    "没有按 RTT 自适应下一拍间隔");
-  assert.match(turnSrc, /st\.message_id !== turnID/, "迟到的旧连接没校验轮次 id");
-});
 
 // ── 域名部署：Host 闸门（2026-11-02）────────────────────────────
 //
@@ -3906,8 +3824,6 @@ test("思考档位：Session 字段 + 输入栏上方 Vuetify 菜单", () => {
   const app = readFileSync(join(SRC, "App.vue"), "utf8");
   assert.match(app, /:thinking="currentThinking"/, "Composer 没接思考档位");
   assert.match(app, /@select-thinking="setThinking"/, "Composer 没把档位变化接回来");
-  assert.match(app, /thinking_level: draftPrefs\.thinking_level/, "草稿预演没带思考档位");
-  assert.match(app, /if \(draftPrefs\.thinking_level\) body\.thinking_level = draftPrefs\.thinking_level/, "建会话没带思考档位");
 
   const top = readFileSync(join(SRC, "components", "ChatControls.vue"), "utf8");
   assert.ok(!/ThinkingMenu|thinking-options|select-thinking/.test(top), "顶栏里还留着思考菜单");

@@ -2,7 +2,7 @@
 //
 // 这一层只碰“候选与位次”：装配材料由后端现算，落库由 switch 接口完成。
 // 消息列的渲染仍由 App 拿这里的状态算（isLive / bubbleContent），避免把模板逻辑搬进 composable。
-import { onScopeDispose, ref } from "vue";
+import { computed, onScopeDispose, reactive, ref, shallowRef } from "vue";
 import type { Ref } from "vue";
 import type { RerollAccepted, RerollState, StreamSlice } from "../api/types.ts";
 import { mergeStreamSlice } from "../api/client.ts";
@@ -17,7 +17,7 @@ interface RerollApi {
   rerollSwitch(id: string, idx: number): Promise<RerollState>;
   rerollSummaryEnter(id: string, idx: number): Promise<RerollAccepted>;
   rerollSummarySwitch(id: string, idx: number): Promise<RerollState>;
-  turnText(id: string, from: number, thinkFrom: number): Promise<StreamSlice>;
+  turnText(id: string, from: number, thinkFrom: number, signal: AbortSignal): Promise<StreamSlice>;
   cancelTask(id: string): Promise<{ canceled: boolean }>;
   stop(id: string): Promise<{ stopped: boolean }>;
 }
@@ -27,6 +27,7 @@ export interface RerollDeps {
   toast: (text: string, kind?: string) => void;
   getSessionID: () => string | null;
   getEpoch: () => number;
+  generationBusy: () => boolean;
   canRerollMessage: () => boolean | Promise<boolean>;
   isWindowLoading: () => boolean;
   getLastMsgId: () => string | null;
@@ -35,17 +36,18 @@ export interface RerollDeps {
   setStreamTarget: (text: string, reasoning: string) => void;
   resetTypewriter: () => void;
   waitTypewriter: () => Promise<void>;
-  refreshStatusline: (phase: string, elapsedMs?: number | null, opts?: { withContext?: boolean }) => void;
+  refreshStatusline: (phase: string, elapsedMs?: number | null) => void;
   refreshTasks: () => void;
   reloadWindow: () => Promise<boolean>;
   onVersionWritten: (id: string) => void;
-  refreshStateView: (id?: string | null) => void;
+  onVersionApplied: (id: string) => void;
 }
 
 export interface Reroll {
   rerollState: Ref<RerollView>;
   summaryReroll: Ref<RerollView>;
-  rerollStarting: Ref<string | null>;
+  rerollStarting: Readonly<Ref<string | null>>;
+  rerollBlocksGeneration: Readonly<Ref<boolean>>;
   isLive: (m: AppRow) => boolean;
   bubbleContent: (m: AppRow) => string;
   bubbleReasoning: (m: AppRow) => string;
@@ -69,24 +71,32 @@ interface PendingCandidate {
 }
 
 export function useReroll({
-  api, toast, getSessionID, getEpoch, canRerollMessage, isWindowLoading, getLastMsgId, vueSegments, streamDisplay,
+  api, toast, getSessionID, getEpoch, generationBusy, canRerollMessage, isWindowLoading, getLastMsgId, vueSegments, streamDisplay,
   setStreamTarget, resetTypewriter, waitTypewriter, refreshStatusline, refreshTasks, reloadWindow,
-  onVersionWritten, refreshStateView,
+  onVersionWritten, onVersionApplied,
 }: RerollDeps): Reroll {
   const rerollState = ref<RerollView>(emptyReroll());
   const summaryReroll = ref<RerollView>(emptyReroll());
-  const rerollStarting = ref<string | null>(null);
+  const starting = shallowRef<{ kind: Family; target: string } | null>(null);
+  const rerollStarting = computed(() => starting.value?.kind === "message" ? starting.value.target : null);
 
   // 候选属于会话；前台观察者只属于当前这次进入。切走时不取消后台任务，也不在别处轮询。
   const pending = new Map<string, PendingCandidate>();
-  const switching = new Set<string>();
-  let observer: { epoch: number } | null = null;
+  const switching = reactive(new Set<string>());
+  const rerollBlocksGeneration = computed(() => !!starting.value || rerollState.value.running || summaryReroll.value.running
+    || switching.has(getSessionID() ?? ""));
+  let observer: { epoch: number; abort: AbortController } | null = null;
+
+  function stopObserving(): void {
+    observer?.abort.abort();
+    observer = null;
+  }
 
   function resetRerollView(): void {
-    observer = null;
+    stopObserving();
     rerollState.value = emptyReroll();
     summaryReroll.value = emptyReroll();
-    rerollStarting.value = null;
+    starting.value = null;
   }
   onScopeDispose(resetRerollView);
 
@@ -131,12 +141,12 @@ export function useReroll({
       pending.delete(sid);
       onVersionWritten(sid);
       if (getSessionID() !== sid || isWindowLoading()) return true;
+      onVersionApplied(sid);
       const epoch = getEpoch();
       const loaded = await reloadWindow();
       if (getEpoch() === epoch && getSessionID() === sid && loaded) {
         paintState(state);
-        rerollStarting.value = null;
-        refreshStateView(sid);
+        starting.value = null;
         refreshStatusline("idle");
       }
       return loaded;
@@ -151,14 +161,15 @@ export function useReroll({
   async function observeReroll(initial?: RerollState): Promise<void> {
     const sid = getSessionID();
     const epoch = getEpoch();
-    if (!sid || isWindowLoading() || observer?.epoch === epoch || switching.has(sid)) return;
+    if (!sid || generationBusy() || isWindowLoading() || observer?.epoch === epoch || switching.has(sid)) return;
     const known = pending.get(sid);
-    if (known?.kind === "message") rerollStarting.value = known.target;
+    if (known) starting.value = { kind: known.kind, target: known.target };
     if (known?.idx === null) return;
 
-    const watching = { epoch };
+    stopObserving();
+    const watching = { epoch, abort: new AbortController() };
     observer = watching;
-    const owns = () => observer === watching && getEpoch() === epoch && getSessionID() === sid;
+    const owns = () => observer === watching && getEpoch() === epoch && getSessionID() === sid && !generationBusy();
     let kind: Family = known?.kind ?? "message";
     try {
       let state = initial;
@@ -178,6 +189,7 @@ export function useReroll({
       let cur = { from: 0, thinkFrom: 0 };
       let text = { text: "", reasoning: "" };
       const read = kind === "message" ? api.rerollState : api.rerollSummaryState;
+      if (kind === "message" && state.running) resetTypewriter();
       while (state.active && targetOf(state) === target && state.running) {
         const idx = state.items.find((item) => item.pending)?.idx;
         if (idx !== undefined && target) {
@@ -187,16 +199,16 @@ export function useReroll({
         }
         paintState(state);
         if (kind === "message") {
-          const slice = await api.turnText(sid, cur.from, cur.thinkFrom).catch(() => null);
+          const slice = await api.turnText(sid, cur.from, cur.thinkFrom, watching.abort.signal).catch(() => null);
           if (!owns()) return;
           if (slice) {
             const merged = mergeStreamSlice(text, cur, slice);
             text = { text: merged.text, reasoning: merged.reasoning };
-            setStreamTarget(merged.text, merged.reasoning);
+            if (!merged.gap) setStreamTarget(merged.text, merged.reasoning);
             cur = merged.cur;
           }
         }
-        refreshStatusline(kind === "message" ? "重摇中" : "摘要刷新中", undefined, { withContext: false });
+        refreshStatusline(kind === "message" ? "重摇中" : "摘要刷新中");
         await new Promise((resolve) => setTimeout(resolve, 400));
         if (!owns()) return;
         state = await read(sid);
@@ -216,7 +228,7 @@ export function useReroll({
       }
       pending.delete(sid);
       paintState(state);
-      rerollStarting.value = null;
+      starting.value = null;
       if (intent) refreshStatusline("idle");
       if (state.error && intent) toast(`重摇失败：${state.error}`, "error");
     } catch (err) {
@@ -225,20 +237,18 @@ export function useReroll({
       resetRerollView();
       if (running) toast(`读取重摇进度失败：${err instanceof Error ? err.message : String(err)}`, "error");
     } finally {
-      if (observer === watching) observer = null;
+      if (observer === watching) stopObserving();
     }
   }
 
   async function begin(sid: string, kind: Family, target: string, accept: () => Promise<RerollAccepted>): Promise<void> {
-    if (switching.has(sid) || rerollState.value.running || summaryReroll.value.running) return;
+    if (generationBusy() || isWindowLoading() || rerollBlocksGeneration.value) return;
     if (pending.has(sid)) { await observeReroll(); return; }
-    observer = null;
+    stopObserving();
     const intent: PendingCandidate = { kind, target, idx: null };
     pending.set(sid, intent);
-    if (kind === "message") {
-      resetTypewriter();
-      rerollStarting.value = target;
-    }
+    starting.value = intent;
+    if (kind === "message") resetTypewriter();
     let response: RerollAccepted;
     try {
       intent.acceptance = accept();
@@ -246,7 +256,7 @@ export function useReroll({
     } catch (err) {
       pending.delete(sid);
       if (getSessionID() === sid) {
-        rerollStarting.value = null;
+        starting.value = null;
         toast(`重摇失败：${err instanceof Error ? err.message : String(err)}`, "error");
       }
       return;
@@ -297,7 +307,8 @@ export function useReroll({
   async function move(kind: Family, delta: number): Promise<void> {
     const sid = getSessionID();
     const state = (kind === "message" ? rerollState : summaryReroll).value;
-    if (!sid || !state.active || state.running || pending.has(sid) || switching.has(sid)) return;
+    if (!sid || generationBusy() || !state.active || state.running || pending.has(sid) || switching.has(sid)) return;
+    if (kind === "message" && state.target_message_id !== getLastMsgId()) return;
     const idx = state.current_idx + delta;
     if (idx < 1) { toast("已经是第一版了"); return; }
     if (idx > state.count) {
@@ -305,12 +316,12 @@ export function useReroll({
       else if (kind === "summary") await summaryRefresh(state.target_summary_id ?? "");
       return;
     }
-    observer = null;
+    stopObserving();
     await applyVersion(sid, kind, idx);
   }
 
   return {
-    rerollState, summaryReroll, rerollStarting,
+    rerollState, summaryReroll, rerollStarting, rerollBlocksGeneration,
     isLive, bubbleContent, bubbleReasoning, rowDuration,
     refreshRerolls: () => observeReroll(), resetRerollView,
     summaryRefresh, summaryVersion: (delta) => move("summary", delta),

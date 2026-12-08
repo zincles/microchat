@@ -406,12 +406,16 @@ func queryIndex(w http.ResponseWriter, query url.Values, name string) (value int
 // 消息 / 摘要 / agent 的 id 一律服务端铸，别拿这个口子去学。代价就是下面两条校验路：
 // 形状不对 ⇒ 400，撞车 ⇒ 409。
 type CreateSessionReq struct {
-	ID           *string `json:"id"`
+	sessionSeedReq
 	Title        *string `json:"title"`
-	Provider     *string `json:"provider"`
-	Model        *string `json:"model"`
-	AgentID      *string `json:"agent_id"`
 	SystemPrompt string  `json:"system_prompt"`
+}
+
+type sessionSeedReq struct {
+	ID       *string `json:"id"`
+	Provider *string `json:"provider"`
+	Model    *string `json:"model"`
+	AgentID  *string `json:"agent_id"`
 	// ThinkingLevel：统一七档（off/minimal/low/medium/high/xhigh/max）；空 = 跟随模型默认。
 	ThinkingLevel *string `json:"thinking_level"`
 	// NativeToolsDisabled：规则派生的 native tool 里手动关掉的 id；nil = 默认全开。
@@ -458,26 +462,46 @@ func normalizeUUIDv7(raw string) (string, bool) {
 // agent 空白 ⇒ `agents.json` 的 default_agent。
 // **建会话（createSession）与草稿预演（postDraftOutgoing）共用这一处** —— 否则
 // "预演说走 A 渠道、真建出来却是 B"这类漂移没有一处能对账。
-func (s *Server) newSessionSeed(id string, provider, modelID, agentID *string, agents config.AgentsConfig) (model.Session, error) {
+func (s *Server) newSessionSeed(w http.ResponseWriter, req sessionSeedReq, agents config.AgentsConfig) (model.Session, bool) {
+	var seed model.Session
+	if req.ID != nil && strings.TrimSpace(*req.ID) != "" {
+		id, ok := normalizeUUIDv7(strings.TrimSpace(*req.ID))
+		if !ok {
+			writeError(w, http.StatusBadRequest, "invalid", "id 要是 UUIDv7（草稿铸的那个）")
+			return model.Session{}, false
+		}
+		seed.ID = id
+	}
 	cfg, err := config.LoadConfig(s.paths)
 	if err != nil {
-		return model.Session{}, err
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return model.Session{}, false
 	}
-	p, m := cfg.Defaults.Provider, cfg.Defaults.Model
-	if provider != nil {
-		p = *provider
+	seed.Provider, seed.Model = cfg.Defaults.Provider, cfg.Defaults.Model
+	if req.Provider != nil {
+		seed.Provider = *req.Provider
 	}
-	if modelID != nil {
-		m = *modelID
+	if req.Model != nil {
+		seed.Model = *req.Model
 	}
-	a := ""
-	if agentID != nil {
-		a = strings.TrimSpace(*agentID)
+	if req.AgentID != nil {
+		seed.AgentID = strings.TrimSpace(*req.AgentID)
 	}
-	if a == "" {
-		a = config.EffectiveDefaultAgent(agents, cfg)
+	if seed.AgentID == "" {
+		seed.AgentID = config.EffectiveDefaultAgent(agents, cfg)
 	}
-	return model.Session{ID: id, Provider: p, Model: m, AgentID: a}, nil
+	if req.ThinkingLevel != nil {
+		level, ok := normalizeThinkingLevel(seed.Model, *req.ThinkingLevel)
+		if !ok {
+			writeError(w, http.StatusUnprocessableEntity, "invalid", thinkingError(seed.Model, *req.ThinkingLevel))
+			return model.Session{}, false
+		}
+		seed.ThinkingLevel = level
+	}
+	if req.NativeToolsDisabled != nil {
+		seed.NativeToolsDisabled = *req.NativeToolsDisabled
+	}
+	return seed, true
 }
 
 // normalizeThinkingLevel：统一档的唯一校验处。空串合法（跟随模型默认）；
@@ -527,36 +551,14 @@ func (s *Server) createSessionRecord(w http.ResponseWriter, req CreateSessionReq
 	if !ok {
 		return nil, false
 	}
-	id := ""
-	if req.ID != nil && strings.TrimSpace(*req.ID) != "" {
-		normalized, ok := normalizeUUIDv7(strings.TrimSpace(*req.ID))
-		if !ok {
-			writeError(w, http.StatusBadRequest, "invalid", "id 要是 UUIDv7（草稿铸的那个）")
-			return nil, false
-		}
-		id = normalized
-	}
-	// 缺省每次现读配置；与草稿预演使用同一套默认值。
-	seed, err := s.newSessionSeed(id, req.Provider, req.Model, req.AgentID, agents)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+	seed, ok := s.newSessionSeed(w, req.sessionSeedReq, agents)
+	if !ok {
 		return nil, false
-	}
-	if req.ThinkingLevel != nil {
-		level, ok := normalizeThinkingLevel(seed.Model, *req.ThinkingLevel)
-		if !ok {
-			writeError(w, http.StatusUnprocessableEntity, "invalid", thinkingError(seed.Model, *req.ThinkingLevel))
-			return nil, false
-		}
-		seed.ThinkingLevel = level
 	}
 	if req.Title != nil {
 		seed.Title = *req.Title
 	}
 	seed.SystemPrompt = req.SystemPrompt
-	if req.NativeToolsDisabled != nil {
-		seed.NativeToolsDisabled = *req.NativeToolsDisabled
-	}
 	session, err := s.store.CreateSessionWithGreeting(seed, agents.FirstMessageOf(seed.AgentID))
 	if err != nil {
 		writeStoreError(w, err)

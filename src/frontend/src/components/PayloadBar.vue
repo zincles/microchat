@@ -8,7 +8,7 @@
 // 于是这个组件不再是"栏"：外壳交给 `ContextWorkspace.vue`，它只交出一块能自适应的面板
 // （`.ws-panel` 只管阅读宽度与 flex，panes 管滚动）。开关与抽屉那套随之作废 —— 别再接回栏里。
 import { VBtn, VBtnToggle, VSwitch, VTab, VTabs, VTabsWindow, VTabsWindowItem, VTextField } from "vuetify/components";
-import { ref, computed, watch } from "vue";
+import { ref, shallowRef, computed, watch } from "vue";
 import CompactTree from "./CompactTree.vue";
 import AdvancedCompact from "./AdvancedCompact.vue";
 import CloseButton from "./CloseButton.vue";
@@ -20,20 +20,24 @@ import { parseWireMessages, previewBlock } from "../utils/payload.ts";
 import { depthText } from "../utils/format.ts";
 import type { ParsedWireMessage } from "../utils/payload.ts";
 import { payloadPreviewOn, savePayloadPreview, payloadVizOn, savePayloadViz } from "../utils/prefs.ts";
-import type { LastPayload, PayloadPreview } from "../api/types.ts";
+import type { PayloadPreview, LastPayload, StateView } from "../api/types.ts";
 
 const props = withDefaults(defineProps<{
   defaultBlocks?: number | null; // chat.compact_blocks（空输入框的默认，只用于提示）
   sessionId?: string;
   active: boolean;
   sessionLoading: boolean;
+  tab: string;
   wire: LastPayload | null;
   previewLoading: boolean;
   previewError: string;
+  stateTables: StateView["tables"];
   stateLoading: boolean;
   stateError: string;
+  tree: TreeNode[] | null;
   treeLoading: boolean;
   treeError: string;
+  compactInfo: PayloadPreview | null;
   compactPreviewLoading: boolean;
   compactStarting: boolean;
   undoLoadingId: string | null;
@@ -50,11 +54,11 @@ const emit = defineEmits<{
   "advanced-done": [];
 }>();
 
-const tab = ref("payload");
 // 压缩 tab 内的三个子 tab（2026-11-09 用户定）：预览 / 分段压缩 / 补齐空档。
 const compactTab = ref("preview");
-// 切 tab 报给 App：压缩树看着才拉全量账本（窗口化的内存账，见 App.refreshTree）。
-function selectTab(t: unknown): void { tab.value = String(t ?? ""); emit("tab", tab.value); }
+function selectTab(tab: unknown): void {
+  if (typeof tab === "string") emit("tab", tab);
+}
 const blocks = ref(""); // 压缩面板上的块数输入（空 = 用配置默认）
 const blockCount = computed(() => String(blocks.value).trim() ? Number(blocks.value) : null);
 const invalidBlocks = computed(() => blockCount.value !== null && (!Number.isSafeInteger(blockCount.value) || blockCount.value < 1));
@@ -104,15 +108,12 @@ function collapseAll(): void {
   messages.forEach((_, i) => next.set(i, false));
   openMap.value = next;
 }
-const tables = ref<Record<string, Record<string, string>>>({});
-const tree = ref<TreeNode[] | null>(null); // null = 还没数据（不发请求，显示空话）
 
 const payloadText = computed(() => props.wire ? JSON.stringify(props.wire, null, 2) : "");
-const tableNames = computed(() => Object.keys(tables.value ?? {}).sort());
-const stateVariableCount = computed(() => Object.values(tables.value).reduce((n, table) => n + Object.keys(table).length, 0));
-const totals = computed(() => (tree.value ? treeTotals(tree.value) : null));
+const tableNames = computed(() => Object.keys(props.stateTables).sort());
+const stateVariableCount = computed(() => Object.values(props.stateTables).reduce((n, table) => n + Object.keys(table).length, 0));
+const totals = computed(() => (props.tree ? treeTotals(props.tree) : null));
 
-function setTables(t?: Record<string, Record<string, string>> | null): void { tables.value = t ?? {}; }
 // 折叠集合：只收**有孩子的节点**（叶子折了没意义）。
 function collapsibleSet(nodes?: TreeNode[] | null): Set<string> {
   const out = new Set<string>();
@@ -125,18 +126,14 @@ function collapsibleSet(nodes?: TreeNode[] | null): Set<string> {
   walk(nodes);
   return out;
 }
-function setTree(t?: TreeNode[] | null): void {
-  tree.value = t ?? null;
-  // 换一棵树（换会话 / 重新拉全量）时**默认全部收起**（2026-11-03 用户定：
-  // 上下文面板里压缩后的文本默认折叠；点开才看这一段的摘要/原文）。
-  // 用 Set 而不是空 Set：空 = 全展开，正是要改掉的旧行为。
-  treeCollapsed.value = collapsibleSet(tree.value);
-}
 
 // —— 压缩页的「折叠全部」（2026-10-29 用户：「在"压缩"里，也请准备一键折叠的按钮吧」）——
 // 折叠状态**住在这一层**而不是 CompactTree 里：那个按钮要一次改到底，还要能算"已经全收了吗"
 // 来禁用自己 —— 状态留在子组件里，这两件事都得靠 ref + 约定去摸，难看且易错。
 const treeCollapsed = ref<Set<string>>(new Set());
+watch(() => props.tree, (nodes) => {
+  treeCollapsed.value = collapsibleSet(nodes);
+}, { immediate: true });
 // 可折叠的 = **有孩子的节点**（叶子折叠了没有意义，它本来就没有下文）。
 const collapsibleIds = computed<string[]>(() => {
   const ids: string[] = [];
@@ -146,7 +143,7 @@ const collapsibleIds = computed<string[]>(() => {
       walk(n.children);
     }
   };
-  walk(tree.value);
+  walk(props.tree);
   return ids;
 });
 // 「全收了吗」要连**压缩载荷那几块**一起算 —— 那个按钮说"全部"，就只该有一个含义：
@@ -157,7 +154,7 @@ const compactAllCollapsed = computed(() => {
   return treeDone && cpDone;
 });
 function collapseCompact(): void {
-  treeCollapsed.value = collapsibleSet(tree.value);
+  treeCollapsed.value = collapsibleSet(props.tree);
   // 压缩载荷那几块一起收。**显式全设 false**，不是 `= new Map()` ——
   // 那个类的默认值取决于块长短（短块默认展开），清空会让短块自己弹开（载荷页踩过同一个坑）。
   const cpNext = new Map<number, boolean>();
@@ -165,23 +162,21 @@ function collapseCompact(): void {
   cpOpenMap.value = cpNext;
 }
 
-// —— 压缩那发的载荷（2026-10-28）——
-// 用户问的是"能不能预览**即将被压缩的文本**"。答：能，而且给的是**整发请求** ——
-// 后端的 `POST .../compact/payload` 与真压走同一段拼装（同一个 `wireFor`），所以这里画出来的
-// 就是真会发出去的那一发（合同测试逐字节钉着）。App 拉回来经 `setCompactWire` 塞进来。
-const compactInfo = ref<Partial<PayloadPreview>>({});
-const compactWire = computed<LastPayload | null>(() => compactInfo.value.payload ?? null);
+const closedCompactInfo = shallowRef<PayloadPreview | null>(null);
+const compactInfo = computed(() => props.compactInfo === closedCompactInfo.value ? null : props.compactInfo);
+const compactWire = computed<LastPayload | null>(() => compactInfo.value?.payload ?? null);
 const compactViz = computed(() => (compactWire.value ? parseWireMessages(compactWire.value) : null));
 const compactMeta = computed(() => compactViz.value?.meta ?? { method: "", url: "", model: "", stream: false, tools: 0 });
 const compactMessages = computed(() => compactViz.value?.messages ?? []);
 const compactRange = computed(() => {
   const info = compactInfo.value;
-  if (!info.from_idx) return "";
+  if (!info?.from_idx) return "";
   return `${info.merged ? "并" : "压"}第 ${info.from_idx}–${info.to_idx} 条（${info.blocks} 块）`;
 });
 // 材料里附没附世界状态 —— 附了就不是"纯文本那么小"，值得说一声。
 const compactStateHint = computed(() => {
   const info = compactInfo.value;
+  if (!info) return "";
   if (info.state_before && info.state_after) return "附了段首+段末状态";
   if (info.state_after) return "附了段末状态";
   if (info.state_before) return "附了段首状态";
@@ -194,26 +189,20 @@ function cpOpen(_m: ParsedWireMessage, i: number): boolean {
   return cpOpenMap.value.has(i) ? cpOpenMap.value.get(i)! : false;
 }
 function cpToggle(m: ParsedWireMessage, i: number): void { cpOpenMap.value.set(i, !cpOpen(m, i)); }
-// 关掉"这一发压缩的载荷"那块预览。
-// ⚠ 从前模板里写的是 `@click="closeCompactPayload"` —— 而 `compactWire` 是 **computed（只读）**，
-// 那个赋值在浏览器里只会打一条 "computed value is readonly" 警告、什么都不发生
-// （按钮点下去毫无反应，还看不出是坏了）。要改的是它背后的来源 `compactInfo`。
 function closeCompactPayload(): void {
-  compactInfo.value = {};
+  closedCompactInfo.value = props.compactInfo;
   cpOpenMap.value = new Map();
 }
 watch(blockCount, closeCompactPayload);
-function setCompactWire(result?: PayloadPreview | null): void {
-  compactInfo.value = result ?? {};
-  cpOpenMap.value = new Map(); // 换一发 ⇒ 开合回到默认（长块默认折叠）
-}
+watch(() => props.compactInfo, () => {
+  closedCompactInfo.value = null;
+  cpOpenMap.value = new Map();
+});
 // previewCompact：把面板上那个块数（空 = 用配置默认）交给 App 去问后端。
 function previewCompact(): void {
   if (compactControlsLocked.value || invalidBlocks.value) return;
   emit("compact-payload", blockCount.value);
 }
-
-defineExpose({ setTables, setTree, setCompactWire });
 </script>
 
 <template>
@@ -232,7 +221,7 @@ defineExpose({ setTables, setTree, setCompactWire });
       <VTab value="tree">历史压缩</VTab>
       <VTab value="logs">日志</VTab>
     </VTabs>
-    <VTabsWindow v-model="tab" class="context-window">
+    <VTabsWindow :model-value="tab" class="context-window" @update:model-value="selectTab">
     <VTabsWindowItem value="payload">
     <div id="payload-pane">
       <p v-if="preview" class="workspace-intro">预览按当前对话和输入组装的请求，不调用模型。</p>
@@ -320,9 +309,9 @@ defineExpose({ setTables, setTree, setCompactWire });
         <p v-if="stateError" class="workspace-action-note" role="alert">{{ stateError }}</p>
         <div v-if="!stateVariableCount && !stateError" class="workspace-empty" role="status"><strong>暂无世界状态变量</strong><p>消息正文中的 &lt;state&gt; 块会更新这里的变量。</p></div>
         <section v-for="name in tableNames" :key="name" class="state-table">
-          <div class="state-table-head"><h3>{{ name }}</h3><span class="context-count">{{ Object.keys(tables[name] ?? {}).length }} 个变量</span></div>
-          <dl v-if="Object.keys(tables[name] ?? {}).length" class="state-values">
-            <div v-for="(v, k) in tables[name]" :key="k" class="state-row">
+          <div class="state-table-head"><h3>{{ name }}</h3><span class="context-count">{{ Object.keys(stateTables[name] ?? {}).length }} 个变量</span></div>
+          <dl v-if="Object.keys(stateTables[name] ?? {}).length" class="state-values">
+            <div v-for="(v, k) in stateTables[name]" :key="k" class="state-row">
               <dt class="k">{{ k }}</dt><dd class="v">{{ v }}</dd>
             </div>
           </dl>
@@ -375,7 +364,7 @@ defineExpose({ setTables, setTree, setCompactWire });
           <span class="pv-url" :title="compactMeta.url">{{ compactMeta.url }}</span>
           <span v-if="compactMeta.model" class="pv-chip">{{ compactMeta.model }}</span>
           <span v-if="compactRange" class="pv-chip">{{ compactRange }}</span>
-          <span v-if="compactInfo.material_chars" class="pv-chip">材料 {{ compactInfo.material_chars }} 字</span>
+          <span v-if="compactInfo?.material_chars" class="pv-chip">材料 {{ compactInfo.material_chars }} 字</span>
           <span v-if="compactStateHint" class="pv-chip">{{ compactStateHint }}</span>
         </div>
         <ol v-if="compactViz" class="pv-list">

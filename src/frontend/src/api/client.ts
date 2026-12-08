@@ -246,10 +246,24 @@ export function createApi({ base, token = "", fetchFn = fetch }: CreateApiOption
     } catch (err) {
       const aborted =
         typeof err === "object" && err !== null && "name" in err && err.name === "AbortError";
-      if (method !== "GET" || aborted) throw err;
+      if (method !== "GET" || aborted || init.signal?.aborted) throw err;
       await new Promise<void>((resolve) => setTimeout(resolve, 300));
+      if (init.signal?.aborted) throw init.signal.reason;
       return fetchFn(base + path, init);
     }
+  }
+
+  function readTurn<T>(path: string, signal?: AbortSignal): Promise<T> {
+    if (!signal) return call<T>("GET", path);
+    if (signal.aborted) return Promise.reject(signal.reason);
+    const controller = new AbortController();
+    const abort = () => controller.abort(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+    const timeout = setTimeout(() => controller.abort(new DOMException("读取生成进度超时", "TimeoutError")), GET_TIMEOUT_MS);
+    return call<T>("GET", path, undefined, { signal: controller.signal }).finally(() => {
+      clearTimeout(timeout);
+      signal.removeEventListener("abort", abort);
+    });
   }
 
   async function call<T = unknown>(
@@ -418,11 +432,11 @@ export function createApi({ base, token = "", fetchFn = fetch }: CreateApiOption
     },
     status: (id: string, captureRevision?: (revision: string | null) => void) =>
       call<SessionStatus>("GET", `/sessions/${enc(id)}/status`, undefined, {}, captureRevision),
-    turnText: (id: string, from: number, thinkFrom: number) =>
-      call<StreamSlice>("GET", `/sessions/${enc(id)}/turn/text?from=${from}&think_from=${thinkFrom}`),
+    turnText: (id: string, from: number, thinkFrom: number, signal?: AbortSignal) =>
+      readTurn<StreamSlice>(`/sessions/${enc(id)}/turn/text?from=${from}&think_from=${thinkFrom}`, signal),
     // turnPoll：status + 增量一发拿（2026-11-03，远程 500–1000ms 时少一个完整 RTT）。
-    turnPoll: (id: string, from: number, thinkFrom: number) =>
-      call<TurnPoll>("GET", `/sessions/${enc(id)}/turn/poll?from=${from}&think_from=${thinkFrom}`),
+    turnPoll: (id: string, from: number, thinkFrom: number, signal?: AbortSignal) =>
+      readTurn<TurnPoll>(`/sessions/${enc(id)}/turn/poll?from=${from}&think_from=${thinkFrom}`, signal),
     // turnEventsUrl：SSE 端点（原生 EventSource 用；不能带自定义头，所以这里是完整 URL）。
     turnEventsUrl: (id: string, from: number, thinkFrom: number) =>
       `${base}/sessions/${enc(id)}/turn/events?from=${from}&think_from=${thinkFrom}`,
@@ -434,8 +448,7 @@ export function createApi({ base, token = "", fetchFn = fetch }: CreateApiOption
     // 空会话空字 ⇒ 后端 400（与 resend 同错），调用方吞掉保持空话。
     outgoingPreview: (id: string, content?: string) =>
       call<LastPayload>("POST", `/sessions/${enc(id)}/outgoing`, { content: content ?? "" }),
-    // draftOutgoing：草稿预演（**还没有会话**）—— 临时会话，不落库；id 是客户端铸的
-    // 草稿会话 id（建会话时交给 POST /sessions 同一个值 ⇒ 预演头 = 真发头）。
+    // draftOutgoing：使用首发建会话的模型、Agent、思考档位、工具开关和草稿 id 计算预演，不落库。
     draftOutgoing: (body: DraftOutgoingRequest) => call<LastPayload>("POST", "/outgoing", body),
     compact: (id: string, blocks?: number) =>
       call<CompactStatus>("POST", `/sessions/${enc(id)}/compact`, blocks ? { blocks } : {}),

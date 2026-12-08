@@ -17,7 +17,6 @@ const BP = { leftDrawer: 700 };
 
 interface SidePanelOptions {
   isOverlayOpen: () => boolean;
-  onWorkspaceContext: () => void;
 }
 
 interface PanelDrag {
@@ -36,7 +35,7 @@ interface PanelDrag {
   watch: MutationObserver | null;  // 盯住它不被重渲染覆写（见 watchDrag）
 }
 
-export function useSidePanels({ isOverlayOpen, onWorkspaceContext }: SidePanelOptions) {
+export function useSidePanels({ isOverlayOpen }: SidePanelOptions) {
   // leftHidden：左栏收没收的**响应式镜像**（真实状态仍是 DOM 类 + 服务器偏好）。
   const leftHidden = ref(false);
   const workspace = ref<"chat" | "context">("chat");
@@ -71,7 +70,6 @@ export function useSidePanels({ isOverlayOpen, onWorkspaceContext }: SidePanelOp
   // 换会话也不重置：人正在对照两份上下文时，切会话不该把他弹出工作区。
   function selectWorkspace(next: string): void {
     workspace.value = next === "context" ? "context" : "chat";
-    if (workspace.value === "context") onWorkspaceContext();
   }
 
   function swipeBlocked(target: EventTarget | null): boolean {

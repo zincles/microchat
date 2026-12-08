@@ -23,6 +23,7 @@ function harness(canRerollMessage: (id: string) => boolean | Promise<boolean> = 
   let sid = "a", epoch = 0;
   let tail = "reply";
   let loading = false;
+  let generationBusy = false;
   let state: RerollState = emptyReroll();
   let archived = "原文";
   let output = deferred<void>();
@@ -47,11 +48,12 @@ function harness(canRerollMessage: (id: string) => boolean | Promise<boolean> = 
     },
     toast: (message) => assert.fail(message),
     getSessionID: () => sid, getEpoch: () => epoch, getLastMsgId: () => tail, canRerollMessage: () => canRerollMessage(sid), isWindowLoading: () => loading,
+    generationBusy: () => generationBusy,
     vueSegments: ref([]), streamDisplay,
     setStreamTarget: (text, reasoning) => { streamDisplay.value = { text, reasoning }; output.resolve(); },
     resetTypewriter: () => { streamDisplay.value = { text: "", reasoning: "" }; },
     waitTypewriter: async () => {}, refreshStatusline: () => {}, refreshTasks: () => {},
-    reloadWindow: async () => true, onVersionWritten: () => {}, refreshStateView: () => {},
+    reloadWindow: async () => true, onVersionWritten: () => {}, onVersionApplied: () => {},
   }))!;
   const changeView = (id: string) => {
     sid = id; epoch++; output = deferred<void>(); streamDisplay.value = { text: "", reasoning: "" }; view.resetRerollView();
@@ -63,6 +65,7 @@ function harness(canRerollMessage: (id: string) => boolean | Promise<boolean> = 
     setState: (s: RerollState) => { state = s; },
     setTail: (id: string) => { tail = id; },
     setLoading: () => { loading = true; },
+    setGenerationBusy: () => { generationBusy = true; },
     waitForText: () => output.promise, close: () => scope.stop(),
   };
 }
@@ -198,5 +201,15 @@ test("旧尾条候选列表的下一版按钮不会发给新尾条", async (t) =
   await h.view.refreshRerolls();
   h.setTail("new-reply");
   await h.view.rerollGo(1);
+  assert.deepEqual(h.messageEntries, []);
+});
+
+test("普通生成等待受理时，候选观察与手动重摇都让出流输出", async t => {
+  const h = harness();
+  t.after(h.close);
+  h.setGenerationBusy();
+  await h.view.refreshRerolls();
+  await h.view.rerollNow("reply");
+  assert.deepEqual(h.stateReads, []);
   assert.deepEqual(h.messageEntries, []);
 });

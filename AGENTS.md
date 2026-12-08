@@ -512,15 +512,12 @@ delete(AA)           # 删除
 Miuix 风格下，上下文、工作流和历史压缩页签各自共用胶囊轨道，单个选中指示器随切换滑动。工作区的胶囊轨道不显示水波纹，减少动态效果时指示器直接定位。MD3 风格使用下划线。
 悬浮切换控件在工作区内容之外；切页不会移除入口。选择不落盘，换会话也不重置。
 2026-10-29 第二轮（用户：「要不我们把右侧栏那个上下文给挪过来？」）：**右侧载荷栏整块搬进工作区** ——
-它那几 tab（载荷 / 状态 / 压缩；压缩内再分预览 / 分段压缩 / 补齐空档）一个不少地住进 `ContextWorkspace.vue`（由它渲染 `PayloadBar.vue`，
-并把 `setWire/setTables/setTree/setCompactWire` 四个 setter 透给 App）。
+请求预览、世界状态、压缩和日志由 `ContextWorkspace.vue` 渲染，世界状态、压缩树与预演结果通过 props 传给面板。
 **栏本身连同它的一切一起删了**：`#payload-bar`、`[◨]` 开关（`rightHidden` / `toggleRight`）、
 `#scrim-right`、≤1100 那段右抽屉规则、`mc_bar_right_hidden` 偏好、`barSide`/`scrimSide` 两个 helper。
 ⚠ **搬一半最糟**：面板在新地方、开关还在顶栏，点了没反应 —— 契约测试逐文件钉着"一处都不许剩"。
 ⚠ 判"有没有残留"要**先剥注释**（注释里写一句"`#scrim-right` 已经不存在了"是对的）。
-⚠ 面板是 `VTabsWindowItem` 常驻的（只切显示）⇒ tab 状态会留着（这是对的），但"看着压缩 tab"App 只在**切 tab 那一下**知道
-⇒ 切进工作区、以及在工作区里换会话时都要补喊一次 `refreshTree()`（它自己按 `treeVisible` 早退），
-否则树会一直空着、或者显示上一条会话的账。
+工作区页签选择跨会话保留。上下文按当前会话和可见页签取数，切换时作废原请求；归档变更后刷新环占用和正在查看的页签。
 聊天与上下文用同一个实测高度 `--chat-controls-h` 为上方控件留空。窄屏只收横向留白并截断长模型名，不把上方控件拆成两行。
 
 **平铺，不是面板**（2026-10-29 用户定：「不需要面板…我们完全可以平铺，就像聊天界面的模型输出一样，
@@ -764,7 +761,7 @@ Mermaid chunk 在首次渲染时向已通过 Cookie 校验的网页入口请求�
 | DELETE | `/sessions/{session_id}/messages/{message_id}` | `{"last_deleted_message_id"}` | `DeletionPlan` | 删**这条及之后的全部**（级联见 `DEFINE.md`）。核对字段不符 ⇒ **409**（重新预览）；缺字段 ⇒ 422 |
 | GET | `/sessions/{session_id}/state` | — | `StateView` | `session` / `effective` / `tables`，**每次现算**（状态只从**正文**来——提示词的块不算数）。`global` 是 **`tables` 里那张表**（不写表名的块落到它，且它**恒在**：空也回 `{}`）。查询参数 `?at_idx=N` ⇒ **截至第 N 条的现演**：正文只 fold 到第 N 条（含）、`0` ⇒ 空状态、越界 ⇒ 当作到最后一条（与 `/messages` 一个口径）、不给 ⇒ 当前状态；负 / 非整数 ⇒ **400** |
 | POST | `/sessions/{session_id}/outgoing` | `{"content":"…"}` | `LastPayload`（`method/url/headers/体` + `annotations`） | 预演待发消息的 SDK 请求，清理待发文本中的 `<state>` 块，与正式发送共用装配和请求准备。空输入预演续写使用的现有历史。只读，不联网、不落库。 |
-| POST | `/outgoing` | `{"id?","provider?","model?","agent_id?","thinking_level?","content"}` | `LastPayload` | **草稿预演**（2026-10-09 加，web 草稿态用）：**还没有会话**时的第一句 —— 临时种子会话（零行、无历史）走同一个 `chat.PreviewWire`，**一条会话都不建**。`id` = 客户端（草稿）铸的 UUIDv7 ⇒ 进请求头（`x-opencode-session` 那类）就是将来真会话要用的那个；省略 ⇒ 服务端现铸。`provider/model/agent_id` 省略 ⇒ 与 `POST /sessions` **同一处口径**（config defaults + `default_agent`）。空 `content` ⇒ **400**（草稿没有历史可续写）。**agent 配了 `first_message` 时把它模拟成一条 assistant 垫在用户句前**，顺序与建会话时一致 |
+| POST | `/outgoing` | `{"id?","provider?","model?","agent_id?","thinking_level?","native_tools_disabled?","content"}` | `LastPayload` | **草稿预演**使用与首条发送相同的会话配置和校验，包括思考档位、工具开关和默认智能体。传入草稿 UUIDv7 时沿用该会话 ID，省略时服务端现铸。空 `content` 返回 **400**。预演模拟智能体的开场白，只读，不联网、不落库。 |
 | GET | `/sessions/{session_id}/context` | — | `ContextUsage` | 只有数字：`used_tokens`（估算）/ `budget_tokens` / `trigger_tokens` / `remaining_tokens` / `ctx_len` / `max_output` / `ratio` / `estimated` / `last_prompt_tokens` / `over_budget` |
 | GET | `/sessions/{session_id}/prompt` | — | `{"text","type"}` | **生效的系统提示词**（三级解析的**结果**，与出站拼装读同一处）：`type` = `conversation`（会话自己写了 `sessions.system_prompt`）/ `agent`（`agents.json` 里那个 agent 的）/ `builtin`（两级都没有 ⇒ 代码里的内置默认）。**永不给空**：解析全落空（典型：会话的 `agent_id` 软引用**悬空**）也退内置那句、`type` 报 `builtin`。**回拼装后的结果**（base + 追加段，见 agents.json 的 `segments`）|
 | GET | `/sessions/{session_id}/macros` | — | `{macros:[{name,aliases,description,value}], usage:[{name,count,known}], total}` | **已注册宏面板**（2026-11-10）：`macros` = 可用宏 + 当前值；`usage` = **生效系统提示词 + 全部消息正文**里每个 `{{…}}` 的出现次数（未知宏保留在统计里，`known:false`）。只读，不改任何东西 |

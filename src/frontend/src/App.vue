@@ -84,7 +84,6 @@ applyFonts();
 // —— 组件 refs（直调实例方法，替代桥） ——
 const toastRef = ref<InstanceType<typeof Toast> | null>(null);
 const contextRingRef = ref<InstanceType<typeof ContextRing> | null>(null);
-const payloadbarRef = ref<InstanceType<typeof ContextWorkspace> | null>(null);
 const composerRef = ref<InstanceType<typeof Composer> | null>(null);
 const overlaysRef = ref<InstanceType<typeof Overlays> | null>(null);
 const settingsModalRef = useTemplateRef<InstanceType<typeof SettingsModal>>("settingsModal");
@@ -130,7 +129,6 @@ const {
   uninstall: uninstallSidePanels,
 } = useSidePanels({
   isOverlayOpen: () => !!(activeChatMenu.value || overlaysRef.value?.isPaletteOpen() || overlaysRef.value?.isPickerOpen()),
-  onWorkspaceContext: () => refreshContextLazy(),
 });
 
 const { settingsOpen, settingsOnly, openSettings, openManage, closeSettings, backToChat } = useSettingsView({ closeLeftDrawer });
@@ -261,9 +259,6 @@ const SESSIONS_FRESH_MS = 10_000;
 // localRev：本地的"消息列已经变了"计数（乐观发送 / 编辑 / 删除…）。
 // 后台对账在落屏前比一次：期间人动过 ⇒ 这一发作废，别拿旧快照覆盖刚画上去的字。
 let localRev = 0;
-// pendingSends：正在等 202 的发送数。乐观气泡已经上屏、但服务端还没落库 ——
-// 这时候落到屏上的窗口快照可能**还没有**那句，必须把它判成"旧"。
-let pendingSends = 0;
 // 会话世代：进会话/回草稿就 +1。所有会话域的异步续写都在 await 后核对本世代，对不上就丢 ——
 // 没有这道闸，快速切会话时迟到的 A 续写会覆掉已切到的 B 的抬头与消息列（实测复现过：
 // 顶栏 A、高亮 B、气泡 A —— 界面被撕成三份）。
@@ -293,21 +288,31 @@ const sessionInfo = computed<SessionInfo>(() => {
 });
 watch(() => sessionInfo.value.title, (title) => { document.title = title ? `${title} - MicroChat` : "MicroChat"; });
 const sessionDrafts = createSessionDrafts();
-const pendingDraftSubmission = shallowRef<string | null>(null);
+const inputPreviewEnabled = computed(() => brandPrefs.value.preview ?? previewOn());
 
-// 出站预演只有一处：载荷、草稿第一句、压缩载荷。App 只把结果交给右栏。
-const { inputPreview, compactPreviewLoading, resetPreviews, previewPayload, refreshPreview, previewCompactPayload } = usePreview({
+function draftSessionRequest(id: string): CreateSessionRequest {
+  return {
+    id,
+    provider: draftPrefs.provider || undefined,
+    model: draftPrefs.model || undefined,
+    agent_id: draftPrefs.agent || undefined,
+    thinking_level: draftPrefs.thinking_level || undefined,
+    native_tools_disabled: draftPrefs.native_tools_disabled.length ? draftPrefs.native_tools_disabled : undefined,
+  };
+}
+
+const { inputPreview, compactInfo, compactPreviewLoading, resetPreviews, previewPayload, refreshPreview, previewCompactPayload } = usePreview({
   api,
   toast,
   getEpoch: () => epoch,
   getSessionID: () => sessionID.value,
   isDraft: () => draft.value,
   getDraftId: () => draftId,
-  draftPrefs,
+  getDraftSessionRequest: draftSessionRequest,
   getText: () => sessionDrafts.get(composerKey.value),
-  payloadbarRef,
-  previewOn,
+  previewOn: () => inputPreviewEnabled.value,
 });
+watch(inputPreviewEnabled, (enabled) => { if (enabled) refreshPreview(); });
 
 const { vueAgents, vueModels, modelGroups, fillModelSelect, fillAgentSelect, agentLabelOf, refreshAgents } = useModelsAgents({
   api, agentsLibrary, toast,
@@ -328,8 +333,7 @@ watch(persistedSession, (next, previous) => {
       next.system_prompt === previous.system_prompt && next.thinking_level === previous.thinking_level &&
       JSON.stringify(next.native_tools_disabled) === JSON.stringify(previous.native_tools_disabled) &&
       JSON.stringify(next.request_overrides) === JSON.stringify(previous.request_overrides)) return;
-  void refreshContextUsage(next.id);
-  refreshContextLazy(false);
+  refreshContext(next.id);
   refreshPreview();
   void refreshFlowCalls();
 });
@@ -476,9 +480,8 @@ const {
   getEpoch: () => epoch,
   getLocalRev: () => localRev,
   isDraft: () => draft.value,
-  canReconcile: () => pendingSends === 0,
+  canReconcile: () => !submitting.value,
   pane: messagesPane,
-  onWindowLoaded: () => { if (treeVisible.value) refreshTree(false); },
 });
 // 模型能力变化时清除不再支持的档位；会话加载期间只展示服务端快照。
 watch([selectedModel, () => thinkingLevels.value.join(" "), loadingSession], ([, , loading]) => {
@@ -653,24 +656,20 @@ async function onTurnFinished(sid: string, st: TurnStatus): Promise<void> {
   // 终帧到达时后端已写完：存档读取与显字收尾并行，只延后落屏。
   const windowReady = reloadWindowKeepingScroll({ beforeApply: waitTypewriter() });
   void refreshSessionsBar();
-  void refreshContextUsage(sid);
-  void refreshStateView(sid);
+  refreshContext(sid);
   if (!await windowReady || my !== epoch) return;
   resetTypewriter();
   if (st.phase === "error") {
     showTurnFailure(st);
     toast(`失败：${st.error || "未知"}`, "error");
   }
-  refreshStatusline(st.phase, st.elapsed_ms, { withContext: false });
-  refreshRerolls();
-  if (previewOn()) void refreshHistoryPreview(false);
+  refreshStatusline(st.phase, st.elapsed_ms);
 }
-// 一轮生成的流（发送/SSE/轮询/step）在 composable；落库后的刷新仍在本文件。
-const {
-  startSendingBubble, send, resend, pollTurn, hasLivePoll,
-} = useTurnStream({
+const { submit: submitTurn, submitting, turnRunning, pollTurn, resetTurnView } = useTurnStream({
   api,
   getSessionID: () => sessionID.value,
+  getComposerKey: () => composerKey.value,
+  canSubmit: () => !loadingSession.value && !rerollBlocksGeneration.value,
   getEpoch: () => epoch,
   vueMessages,
   vueStream,
@@ -678,48 +677,33 @@ const {
   settleOptimisticUser,
   dropOptimistic,
   tmpKey,
-  composerRef,
   resetTypewriter,
   setStreamTarget,
   refreshStatusline,
   refreshTasks,
   bumpLocalRev: () => { localRev++; },
-  beginPending: () => { pendingSends++; },
-  endPending: () => { pendingSends--; },
+  onAccepted: resetPreviews,
+  onObserve: () => resetRerollView(),
+  onDisplaced: (sid) => queueResync(sid),
   onTurnFinished,
 });
-// FlowAgent 的「重新生成」：不是候选列表，而是用当前历史重跑图并原地换尾条。
-// 用户消息可能已被上一轮 output.user 改写；这里是历史事实，不能也不用“还原”。
+async function resend(): Promise<void> {
+  const sid = sessionID.value;
+  if (sid && canContinue.value) await submitTurn({ request: () => api.resend(sid) });
+}
+
+// Flow 重跑当前历史，原地替换尾条。普通生成和重跑共用受理与存档收尾。
 async function regenerateNow(expectedId?: string | null): Promise<void> {
   const sid = sessionID.value;
   const openedAt = epoch;
-  if (!sid || !currentAgentIsFlow.value || loadingSession.value) return;
+  if (!sid || !currentAgentIsFlow.value || loadingSession.value || submitting.value || turnRunning.value) return;
   const row = vueMessages.value.at(-1);
   if (row?.role !== "assistant" || !row.messageId || row.stream || (expectedId && row.messageId !== expectedId)) {
     toast("会话末尾已变化，无法重新生成原回复", "error");
     return;
   }
-  row.stream = true;
-  row.phase = "waiting";
-  row.content = "";
-  row.reasoning = "";
-  row.reasoningMs = null;
-  row.tool = null;
-  row.sources = [];
-  localRev++;
-  try {
-    const accepted = await api.regenerate(sid);
-    refreshTasks();
-    if (openedAt !== epoch) return;
-    await pollTurn(sid, accepted.turn.message_id, row);
-  } catch (err) {
-    if (openedAt !== epoch) return;
-    row.stream = false;
-    row.phase = "";
-    localRev++;
-    toast(`重新生成失败：${errText(err)}`, "error");
-    await reloadWindow();
-  }
+  try { await submitTurn({ replace: row, request: () => api.regenerate(sid) }); }
+  catch (err) { if (openedAt === epoch) toast(`重新生成失败：${errText(err)}`, "error"); }
 }
 
 // 打开消息编辑器（新窗口，2026-11-02 用户定）：不再在气泡里就地换 textarea。
@@ -738,38 +722,22 @@ function openMessageEditor(message: AppRow, startWithReasoning = false): void {
     rerollTargetId,
   };
 }
-const stateLoading = shallowRef(false);
-const stateError = shallowRef("");
 const compactStarting = shallowRef(false);
-const contextUsageLoading = shallowRef(false);
-const contextUsageError = shallowRef("");
-let contextUsageLoaded = false;
-let contextUsageSeq = 0;
 const undoSummaryAction = shallowRef<{ id: string; loading: boolean } | null>(null);
 const summaryCandidateAction = shallowRef<{ id: string; action: "refresh" | "previous" | "next" } | null>(null);
-let stateSeq = 0;
 const {
-  treeVisible, onPayloadTab, onPayloadPreview, onAdvancedDone,
-  historyWire, historyLoading, historyError, treeLoading, treeError, macrosLoading, macrosError,
-  resetContextRequests, refreshTree, refreshHistoryPreview, refreshMacros, refreshContextLazy,
+  payloadTab, onPayloadTab, onPayloadPreview, onAdvancedDone,
+  historyWire, historyLoading, historyError, stateTables, stateLoading, stateError, tree, treeLoading, treeError,
+  contextUsage, contextUsageLoading, contextUsageError, macroReport, macrosLoading, macrosError,
+  resetContextRequests, refreshContext, refreshMacros, openMacros,
 } = useContextWorkspace({
   api,
   toast,
   getSessionID: () => sessionID.value,
   getEpoch: () => epoch,
   isDraft: () => draft.value,
-  workspace,
   isFlow: () => currentAgentIsFlow.value,
-  payloadbarRef,
-  setMacros: (report) => contextRingRef.value?.setMacros(report),
   isVisible: () => chatVisible.value && workspace.value === "context",
-  refreshStateView: async (id, foreground) => {
-    const sid = id ?? sessionID.value;
-    const my = epoch;
-    await refreshStateView(sid, foreground);
-    return my === epoch && sid === sessionID.value && !stateError.value;
-  },
-  getStateError: () => stateError.value,
   reloadWindow: () => reloadWindow(),
   payloadPreviewOn,
 });
@@ -778,31 +746,24 @@ const outgoingLoading = computed(() => inputPreview.value ? inputPreview.value.l
 const outgoingError = computed(() => inputPreview.value ? inputPreview.value.error : historyError.value);
 
 function resetSessionRequests(): void {
+  resetTurnView();
+  resetRerollView();
   messageEditTarget.value = null;
   summaryEditTarget.value = null;
   sessionSettingsId.value = null;
   resetWindowRequests();
   resetContextRequests();
   resetPreviews();
-  stateLoading.value = false;
-  stateError.value = "";
   compactStarting.value = false;
   undoSummaryAction.value = null;
   summaryCandidateAction.value = null;
-  payloadbarRef.value?.setTables({});
-  payloadbarRef.value?.setTree(null);
-  payloadbarRef.value?.setCompactWire(null);
-  contextUsageLoading.value = false;
-  contextUsageError.value = "";
-  contextUsageLoaded = false;
-  contextRingRef.value?.setContext(null);
 }
 const lastMsgId = computed(() => vueMessages.value.at(-1)?.messageId ?? null);
 // 最新 AI 回复对应的用户输入（A-B-C-D-E-F ⇒ E）——“编辑最新 Prompt”的入口目标。
 const latestPromptId = computed(() => latestPromptFor(vueMessages.value));
 // 重摇两族（消息 / 摘要）在 composable；模板只读它给出的状态与纯函数。
 const {
-  rerollState, summaryReroll, rerollStarting,
+  rerollState, summaryReroll, rerollStarting, rerollBlocksGeneration,
   isLive, bubbleContent, bubbleReasoning, rowDuration,
   refreshRerolls, resetRerollView,
   summaryRefresh, summaryVersion, rerollNow, rerollGo, stopReroll,
@@ -811,6 +772,7 @@ const {
   toast,
   getSessionID: () => sessionID.value,
   getEpoch: () => epoch,
+  generationBusy: () => submitting.value || turnRunning.value,
   canRerollMessage: () => currentAgent.value
     ? !currentAgentIsFlow.value
     // 冷进入时助手列表和消息窗口并行；类型未明不能当作传统助手。
@@ -829,8 +791,9 @@ const {
     forgetWindow(windowCache, id);
     if (sessionID.value === id) localRev++;
   },
-  refreshStateView,
+  onVersionApplied: refreshContext,
 });
+
 
 async function runSummaryCandidate(id: string, delta?: number): Promise<void> {
   if (summaryCandidateAction.value) return;
@@ -941,8 +904,8 @@ const chatRows = computed(() => {
   });
 });
 const emptyDraft = computed(() => workspace.value === "chat" && sessionInfo.value.id === "" && !loadingSession.value && !chatRows.value.length);
-const canContinue = computed(() => !!sessionInfo.value.id && !loadingSession.value && !rerollingId.value &&
-  !summaryReroll.value.running && !vueMessages.value.some(row => row.stream) &&
+const canContinue = computed(() => !!sessionInfo.value.id && !loadingSession.value &&
+  !rerollBlocksGeneration.value && !submitting.value && !turnRunning.value && !vueMessages.value.some(row => row.stream) &&
   chatRows.value.some(row => row.kind === "summary" || row.msg.messageId));
 const olderSegments = computed(() => olderCount(vueSegments.value, windowFrom.value));
 function onBubbleEdit(mid: string | null | undefined): void {
@@ -987,7 +950,7 @@ async function deleteMessagesFlow(sid: string, mid: string, confirmTextFor: Conf
         }
       }
       if (my === epoch) {
-        refreshStateView(sid);
+        refreshContext(sid);
         refreshRerolls();
       }
       return;
@@ -1038,7 +1001,7 @@ async function onSummaryEdited(result: { sessionId: string; summaryId: string })
   localRev++;
   const loaded = await reloadWindowKeepingScroll({ onlyIfUnchanged: true }).catch(() => false);
   if (target.openedAt !== epoch) return;
-  if (loaded && treeVisible.value) void refreshTree();
+  refreshContext(target.sessionId);
   toast(loaded ? "摘要已改" : "摘要已保存，但未能刷新历史", loaded ? "ok" : "error");
 }
 async function onMessageEdited(result: { sessionId: string; messageId: string; message?: Message; reroll: boolean }): Promise<void> {
@@ -1061,8 +1024,8 @@ async function onMessageEdited(result: { sessionId: string; messageId: string; m
   }
   const loaded = await reloadWindowKeepingScroll({ onlyIfUnchanged: true }).catch(() => false);
   if (target.openedAt !== epoch || sessionID.value !== sid) return;
+  refreshContext(sid);
   if (!loaded) { toast("消息已保存，但未能刷新历史", "error"); return; }
-  void refreshStateView(sid);
   if (result.reroll && target.rerollTargetId) {
     if (editRerollTarget(vueMessages.value, result.messageId) !== target.rerollTargetId) {
       toast("消息已保存，会话末尾已变化，未重新生成", "error");
@@ -1127,9 +1090,7 @@ async function undoSummary(summaryID: string): Promise<void> {
       if (my === epoch) toast(`已撤销，但刷新历史失败：${errText(err)}`, "error");
     }
     if (my !== epoch) return;
-    refreshStateView(sid);
-    refreshStatusline("idle");
-    if (treeVisible.value) refreshTree(false);
+    refreshContext(sid);
   } catch (err) {
     if (my === epoch) toast(`撤销失败：${errText(err)}`, "error");
   } finally {
@@ -1159,7 +1120,7 @@ async function pollCompact(sid: string, atMS: number | undefined): Promise<void>
     const span = c.from_idx ? `第 ${c.from_idx}–${c.to_idx} 条` : "";
     toast(`压缩完成${span ? `：${span}` : ""}${c.merged ? "（合并）" : ""}`, "ok");
     await reloadWindow();
-    refreshStateView(sid);
+    refreshContext(sid);
     return;
   }
 }
@@ -1200,12 +1161,6 @@ function queueResync(sessionId?: string): void {
   }, 320);
 }
 
-// dropStreamBubbles：摘掉本地那些"正在流"的合成气泡（循环已经不在了，它们就是僵住的假象）。
-function dropStreamBubbles() {
-  if (!vueMessages.value.some((m) => m.stream)) return;
-  vueMessages.value = vueMessages.value.filter((m) => !m.stream);
-}
-
 async function resyncOnForeground(expectedSessionId?: string, refreshList = true) {
   if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
   if (expectedSessionId && sessionID.value !== expectedSessionId) return;
@@ -1228,30 +1183,23 @@ async function resyncOnForeground(expectedSessionId?: string, refreshList = true
     refreshTasks();
     if (!mySession) return;
     const st = await api.status(mySession).catch(() => null);
-    if (my !== epoch || sessionID.value !== mySession || !st) return;
+    if (my !== epoch || sessionID.value !== mySession || !st || submitting.value || turnRunning.value) return;
 
     if (st.phase === "pending" || st.phase === "streaming") {
-      // ① 还在跑：只把轮询接回来，**不动消息列**。
-      refreshStatusline(st.phase, st.elapsed_ms);
-      if (!hasLivePoll()) {
-        dropStreamBubbles();
-        pollTurn(mySession, st.message_id).catch(() => {});
-      }
-      // 重摇是另一条活（同一把闸，不可能与一轮同时在跑），但它的轮询也可能一起断了。
+      // 服务端仍在生成时只恢复订阅，保留现有阅读窗口。
+      void pollTurn(mySession, st).catch(() => {});
       return;
     }
 
-    // 仍有归档请求或最后一批显字时，保存窗口前保留当前正文。
-    if (hasLivePoll() || pendingSends) return;
     const wasStreaming = vueMessages.value.some((row) => row.stream);
-    if (!hasHistoryRevision(st.history_revision) || wasStreaming) {
+    const historyChanged = !hasHistoryRevision(st.history_revision) || wasStreaming;
+    if (historyChanged) {
       if (!await reloadWindowKeepingScroll({ onlyIfUnchanged: true, beforeApply: wasStreaming ? waitTypewriter() : undefined })) return;
     }
     if (my !== epoch) return;
     showTurnFailure(st);
     refreshStatusline(st.phase, st.elapsed_ms);
-    // 上下文三 tab 只在**真的在看工作区**时才刷；聊天界面不白拉 /state 与 /outgoing。
-    refreshContextLazy(false);
+    if (historyChanged || !expectedSessionId) refreshContext(mySession);
     void refreshRerolls();
     if (st.phase === "error" && st.error) toast(`上一轮失败了：${st.error}`, "error");
   } finally {
@@ -1265,10 +1213,8 @@ async function startDraft() {
   rememberReadingPosition();
   const my = ++epoch;
   resetSessionRequests();
-  resetRerollView();
   resetReadingTail();
   saveLastSession("");
-  composerRef.value?.setRunning(false);
   if (!draftId) {
     draftId = uuidv7();
     Object.assign(draftPrefs, { provider: "", model: "", modelSelected: false, agent: "", thinking_level: "", native_tools_disabled: [] });
@@ -1297,9 +1243,6 @@ async function startDraft() {
   refreshStatusline("idle");
   void refreshFlowCalls();
   refreshRerolls();
-  // 人可能正站在上下文工作区里换会话（左栏点一下就换）⇒ 当前 tab 要跟着换上新的，
-  // 否则那块地方会一直显示上一条会话的账本（静默的错，看不出来）。
-  refreshContextLazy();
   refreshPreview();
 }
 function newSession() {
@@ -1345,13 +1288,11 @@ async function enterSession(id: string, preloaded: SessionView[] | null = null, 
   rememberReadingPosition();
   const my = ++epoch;
   resetSessionRequests();
-  resetRerollView();
   resetReadingTail();
   resetChrome();
   loadingSession.value = true;
   try {
     selection.value = { kind: "session", id };
-    composerRef.value?.setRunning(false);
     saveLastSession(id);
     vueMessages.value = [];
     vueSegments.value = [];
@@ -1379,22 +1320,23 @@ async function enterSession(id: string, preloaded: SessionView[] | null = null, 
     const windowReady = cached ? null : loadWindow({ resume: true, scroll: false });
     if (cached) loadingSession.value = false;
     refreshStatusline("idle");
-    refreshContextLazy();
     if (windowReady && (!await windowReady || my !== epoch)) return;
     loadingSession.value = false;
     restoreReadingPosition();
-    refreshRerolls();
     // 状态请求与窗口并行；接流等存档落屏后再做，迟到的窗口不会覆盖正在增长的气泡。
     void status.then(async (st) => {
-      if (my !== epoch || entryRev !== localRev || !st || hasLivePoll()) return;
-      if (st.phase === "pending" || st.phase === "streaming") {
-        dropStreamBubbles();
-        void pollTurn(id, st.message_id).catch(() => {});
-        // 轮询收尾会重新读取存档，不和它并发对账。
+      if (my !== epoch || entryRev !== localRev || submitting.value || turnRunning.value) return;
+      if (st?.phase === "pending" || st?.phase === "streaming") {
+        void pollTurn(id, st).catch(() => {});
         return;
       }
+      void refreshRerolls();
+      if (!st) return;
       // 空闲时才检查归档版本；不覆盖等待期间的新发送或编辑。
-      if (!hasHistoryRevision(st.history_revision)) await reloadWindowKeepingScroll({ onlyIfUnchanged: true });
+      if (!hasHistoryRevision(st.history_revision)) {
+        refreshContext(id);
+        await reloadWindowKeepingScroll({ onlyIfUnchanged: true });
+      }
       if (my === epoch) showTurnFailure(st);
     }).catch(() => {});
   } finally {
@@ -1476,63 +1418,10 @@ let displayedElapsed: number | null = null;
 function paintStatusline(): void {
   contextRingRef.value?.setStatus({ conn: connText, agent: statusAgent.value, phase: displayedPhase, elapsedMs: displayedElapsed });
 }
-// refreshStatusline：连接 / 助手 / 相位 / 上下文 —— 全都喂给右上角那枚环（2026-10-28 用户定）。
-//
-// 这四样从前是一行小字（"已连接 v0.1.0｜上下文 344/1.04M｜默认助手｜idle"），紧贴着对话；
-// 现在共用一处落点：环里是占比，点开的浮板里是明细（含连接与相位）。
-// ⚠ 别再造第二条"显示状态行"的路 —— 同一个数字住两处，只会让两处都可能过期。
-// withContext：这一拍要不要**真去问** `/context`（它是 O(n) 的全量装配：列消息 + 现演状态 + 拼出站）。
-// 生成 / 重摇 / 摘要刷新这些轮询每秒要问好几次，而占用在一轮落地前根本不变 ⇒ 轮询里传 false，
-// 只在翻 idle 那一拍（以及进会话/换模型这些"事情真的变了"的时刻）按默认 true 问一次。
-// 少掉的是请求与装配，不是显示：环在轮询期间保持上一拍的数（那正是此刻真实的占用）。
-function refreshStatusline(phase: string = "idle", elapsedMs: number | null = null, { withContext = true }: { withContext?: boolean } = {}): void {
-  // 连接 + 助手 + 相位：草稿态也要报（"没连上"跟有没有会话无关）。
+function refreshStatusline(phase = "idle", elapsedMs: number | null = null): void {
   displayedPhase = phase;
   displayedElapsed = elapsedMs;
   paintStatusline();
-  if (draft.value || !sessionID.value) {
-    // 草稿：没有会话可问占用 ⇒ 环清空（没有会话就没有"占了多少"这回事）。
-    contextRingRef.value?.setContext(null);
-    return;
-  }
-  if (withContext) void refreshContextUsage(sessionID.value);
-}
-
-async function refreshContextUsage(sid: string): Promise<void> {
-  const my = epoch;
-  const seq = ++contextUsageSeq;
-  const current = () => my === epoch && seq === contextUsageSeq;
-  if (!contextUsageLoaded && !contextUsageError.value) contextUsageLoading.value = true;
-  void refreshMacros();
-  try {
-    const ctx = await api.context(sid);
-    if (!current()) return;
-    contextUsageError.value = "";
-    contextUsageLoaded = true;
-    contextRingRef.value?.setContext(ctx);
-  } catch (err: unknown) {
-    if (current() && !contextUsageLoaded) contextUsageError.value = `上下文占用读取失败：${errText(err)}`;
-  } finally {
-    if (current()) contextUsageLoading.value = false;
-  }
-}
-async function refreshStateView(id: string | null = null, foreground = false): Promise<void> {
-  const sid = id ?? sessionID.value;
-  if (draft.value || !sid || sid !== sessionID.value) return;
-  const my = epoch;
-  const seq = ++stateSeq;
-  const current = () => my === epoch && seq === stateSeq;
-  if (foreground) stateLoading.value = true;
-  try {
-    const result = await api.sessionState(sid);
-    if (!current()) return;
-    payloadbarRef.value?.setTables(result?.tables);
-    stateError.value = "";
-  } catch (err: unknown) {
-    if (current() && (foreground || stateLoading.value)) stateError.value = `世界状态读取失败：${errText(err)}`;
-  } finally {
-    if (current()) stateLoading.value = false;
-  }
 }
 // 命令执行器：键表在 utils/commands.ts，动作与前置条件收在 composable。
 const { runCommand } = useCommands({
@@ -1573,13 +1462,9 @@ function onComposerInput(v: string): void {
   clearTimeout(previewTimer);
   const my = epoch;
   previewTimer = window.setTimeout(() => {
-    if (my !== epoch || !previewOn() || sessionDrafts.get(composerKey.value) !== v) return;
-    if (v.startsWith("/") || (!draft.value && !sessionID.value)) {
-      refreshStatusline("idle");
-      return;
+    if (my === epoch && inputPreviewEnabled.value && sessionDrafts.get(composerKey.value) === v && v.trim() && !v.startsWith("/")) {
+      void previewPayload(v);
     }
-    if (draft.value && !v.trim()) return;
-    previewPayload(v);
   }, 300);
 }
 function onComposerKeydown(e: KeyboardEvent, value: string): void {
@@ -1627,51 +1512,24 @@ function onComposerKeydown(e: KeyboardEvent, value: string): void {
     }
   }
 }
-// sendFromDraft：一个请求创建草稿会话并受理第一句，避免等待两个跨境 RTT。
-// 受理失败时服务端不保留这条临时会话；流式断开不回滚（消息已经存档）。
-async function sendFromDraft(text: string, receipt: DraftReceipt): Promise<void> {
+function sendFromDraft(text: string, receipt: DraftReceipt): Promise<void> {
   const id = composerKey.value;
   const my = epoch;
-  const body: CreateSessionRequest = { id };
-  if (draftPrefs.provider) body.provider = draftPrefs.provider;
-  if (draftPrefs.model) body.model = draftPrefs.model;
-  if (draftPrefs.agent) body.agent_id = draftPrefs.agent;
-  if (draftPrefs.thinking_level) body.thinking_level = draftPrefs.thinking_level;
-  if (Array.isArray(draftPrefs.native_tools_disabled) && draftPrefs.native_tools_disabled.length) {
-    body.native_tools_disabled = draftPrefs.native_tools_disabled;
-  }
-  const optimistic = addMessage("你", text, "user");
-  const live = startSendingBubble();
-  localRev++;
-  pendingDraftSubmission.value = id;
-  pendingSends++;
-  let response: Awaited<ReturnType<typeof api.startSession>>;
-  try {
-    response = await api.startSession(body, text);
-  } catch (err) {
-    receipt.reject();
-    dropOptimistic(optimistic);
-    dropOptimistic(live);
-    throw err;
-  } finally {
-    if (pendingDraftSubmission.value === id) pendingDraftSubmission.value = null;
-    pendingSends--;
-  }
-  receipt.accept();
-  const { session: s, accepted } = response;
-  if (draftId === id) draftId = null;
-  sessionIndex.remember({ ...s, messages: accepted.user ? 1 : 0, turn: accepted.turn });
-  refreshTasks();
-  refreshSessionsBar();
-  if (composerKey.value !== id) return; // 受理成功，但人已经在读别的会话。
-  if (my !== epoch) { await enterSession(s.id); return; }
-  selection.value = { kind: "session", id: s.id };
-  saveLastSession(s.id);
-  settleOptimisticUser(optimistic, accepted.user);
-  live.run_id = accepted.turn.run_id;
-  live.phase = "waiting";
-  localRev++;
-  await pollTurn(s.id, accepted.turn.message_id, live);
+  return submitTurn({ text, receipt, request: async () => {
+    const { session, accepted } = await api.startSession(draftSessionRequest(id), text);
+    if (draftId === id) draftId = null;
+    sessionIndex.remember({ ...session, messages: accepted.user ? 1 : 0, turn: accepted.turn });
+    void refreshSessionsBar();
+    if (composerKey.value === id) {
+      if (my === epoch) {
+        selection.value = { kind: "session", id: session.id };
+        saveLastSession(session.id);
+      } else {
+        void enterSession(session.id).catch((err) => toast(`打开会话失败：${errText(err)}`, "error"));
+      }
+    }
+    return accepted;
+  } });
 }
 async function stopCurrent(): Promise<void> {
   const sid = sessionID.value;
@@ -1680,6 +1538,7 @@ async function stopCurrent(): Promise<void> {
     try {
       if (rerollingId.value && await stopReroll(sid)) return;
       await api.stop(sid);
+      if (sessionID.value === sid) queueResync(sid);
     } catch (err) {
       toast(`停止失败：${errText(err)}`, "error");
     }
@@ -1687,14 +1546,13 @@ async function stopCurrent(): Promise<void> {
 }
 function onComposerSubmit(text: string): void {
   if (!text) {
-    if (canContinue.value && !hasLivePoll()) {
+    if (canContinue.value) {
       void resend().catch((err) => toast(`续写失败：${errText(err)}`, "error"));
     }
     return;
   }
   liftOverlays();
   overlaysRef.value?.hidePalette();
-  if (draft.value && pendingDraftSubmission.value === composerKey.value) { toast("首条消息正在发送"); return; }
   clearTimeout(previewTimer);
   const receipt = sessionDrafts.take(composerKey.value);
   const cmd = parseCommand(text);
@@ -1707,7 +1565,9 @@ function onComposerSubmit(text: string): void {
     sendFromDraft(text, receipt).catch((err) => toast(`发送失败：${errText(err)}`, "error"));
     return;
   }
-  send(text, receipt).catch((err) => toast(`发送失败：${errText(err)}`, "error"));
+  const sid = sessionID.value;
+  if (!sid) { receipt.reject(); return; }
+  submitTurn({ text, receipt, request: () => api.sendMessage(sid, text) }).catch((err) => toast(`发送失败：${errText(err)}`, "error"));
 }
 
 // —— 滚动隐藏上下栏（触屏；2026-10-17 用户定，默认开）——
@@ -1787,7 +1647,10 @@ const { onlineClients } = useLiveSync({
   onSessionChanged: (event: LiveSessionEvent) => {
     sessionIndex.invalidate();
     if (sessionID.value === event.session_id) void resyncOnForeground(event.session_id);
-    else scheduleNonCurrentSidebarRefresh();
+    else {
+      refreshContext(event.session_id);
+      scheduleNonCurrentSidebarRefresh();
+    }
   },
   onSessionDeleted: (event: LiveSessionEvent) => {
     forgetConversation(event.session_id);
@@ -1866,6 +1729,7 @@ onUnmounted(() => {
   uninstallViewportFit?.();
   uninstallViewportFit = null;
 
+  clearTimeout(previewTimer);
   stopTasksPolling();
   if (flowCallsTimer !== null) { clearInterval(flowCallsTimer); flowCallsTimer = null; }
   uninstallOverlayLayout();
@@ -2074,7 +1938,8 @@ onUnmounted(() => {
       ref="composerRef"
       :menu-on="cmdMenu"
       :disabled="loadingSession"
-      :submitting="draft && pendingDraftSubmission === composerKey"
+      :submitting="submitting || (rerollBlocksGeneration && !rerollingId)"
+      :turn-running="turnRunning"
       :model-value="sessionDrafts.get(composerKey)"
       @update:model-value="(value) => sessionDrafts.set(composerKey, value)"
       :thinking="currentThinking"
@@ -2112,6 +1977,8 @@ onUnmounted(() => {
           :flow-active-nodes="flowActiveNodes"
           :session-id="loadingSession ? '' : sessionInfo.id"
           :request-overrides="sessionInfo.request_overrides"
+          :context-usage="contextUsage"
+          :macro-report="macroReport"
           :macros-loading="macrosLoading"
           :macros-error="macrosError"
           :saving-overrides="!!sessionInfo.id && savingRequestOverrides.has(sessionInfo.id)"
@@ -2122,7 +1989,7 @@ onUnmounted(() => {
           @save-overrides="saveRequestOverrides"
           @cancel-queue="cancelQueue"
           @cancel-task="cancelTask"
-          @refresh-macros="refreshMacros"
+          @refresh-macros="openMacros"
         />
       </template>
     </Composer>
@@ -2133,7 +2000,10 @@ onUnmounted(() => {
     <VTabsWindowItem value="context">
     <div class="workspace-pane">
     <ContextWorkspace
-      ref="payloadbarRef"
+      :tab="payloadTab"
+      :state-tables="stateTables"
+      :tree="tree"
+      :compact-info="compactInfo"
       :active="chatVisible && workspace === 'context'"
       :has-session="!!sessionInfo.id"
       :session-id="loadingSession ? '' : sessionInfo.id"

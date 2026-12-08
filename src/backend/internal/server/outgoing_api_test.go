@@ -112,9 +112,17 @@ func TestOutgoingWireMatchesSentRequest(t *testing.T) {
 	}}}); err != nil {
 		t.Fatal(err)
 	}
+	cfg := config.DefaultConfig()
+	cfg.Defaults.Provider, cfg.Defaults.Model = "fixture", "fixture-model"
+	tools := []string{"web_search"}
+	cfg.ModelDefineRules = []config.ModelDefineRule{{ID: "fixture-tools", MatchContains: "fixture-model", ServerTools: &tools}}
+	if err := config.SaveJSON(paths.Config("config.json"), cfg); err != nil {
+		t.Fatal(err)
+	}
 	const greeting = "开场。\n<state>\nHP = 12\n</state>"
 	if err := config.SaveJSON(paths.Config("agents.json"), map[string]any{
-		"agents": []map[string]string{{"id": "fixture", "first_message": greeting}},
+		"default_agent": "fixture",
+		"agents":        []map[string]string{{"id": "fixture", "first_message": greeting}},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -124,13 +132,15 @@ func TestOutgoingWireMatchesSentRequest(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	const id = "0198ba3c-1234-7abc-8def-0123456789ab"
+	const defaultID = "0198ba3c-1234-7abc-8def-0123456789ac"
 	server := newTestServer(t, st, paths)
 	server.chat.Titles = nil
 	box := &dummySandbox{server: server, store: st, sessionID: id, path: "/api/v1/sessions/" + id}
-	const selection = `"id":"` + id + `","provider":"fixture","model":"fixture-model","agent_id":"fixture"`
+	const selection = `"id":"` + id + `","provider":"fixture","model":"fixture-model","agent_id":"fixture",` +
+		`"thinking_level":" LOW ","native_tools_disabled":["web_search"]`
 	const content = "继续前进。\n<state>\nHP = 700\n</state>"
 	pending := `{"content":` + mustQuote(t, content) + `}`
-	previewThenSend := func(t *testing.T, path, body string, wantMessages int, send func()) {
+	previewThenSend := func(t *testing.T, sessionID, path, body string, wantMessages int, send func()) {
 		t.Helper()
 		previewResponse := call(server, http.MethodPost, path, body)
 		if previewResponse.Code != http.StatusOK {
@@ -140,18 +150,18 @@ func TestOutgoingWireMatchesSentRequest(t *testing.T) {
 		if err := json.Unmarshal(previewResponse.Body.Bytes(), &preview); err != nil {
 			t.Fatal(err)
 		}
-		messages, err := st.ListMessages(id)
+		messages, err := st.ListMessages(sessionID)
 		if err != nil || len(requests) != 0 || len(messages) != wantMessages {
 			t.Fatal("预演触发上游或写入消息")
 		}
-		if session, err := st.GetSession(id); err != nil || (session != nil) != (wantMessages > 0) {
+		if session, err := st.GetSession(sessionID); err != nil || (session != nil) != (wantMessages > 0) {
 			t.Fatalf("预演改变了会话：%+v，%v", session, err)
 		}
 		if got := string(preview.Body); !strings.Contains(got, "HP = 12") || strings.Contains(got, "700") {
 			t.Fatalf("预演应只采用已存档开场白的状态：%s", got)
 		}
 		send()
-		if status := box.waitPhase(t, id, "idle", "error"); status.Phase != "idle" {
+		if status := box.waitPhase(t, sessionID, "idle", "error"); status.Phase != "idle" {
 			t.Fatalf("发送失败：%+v", status)
 		}
 		if len(requests) != 1 {
@@ -162,25 +172,36 @@ func TestOutgoingWireMatchesSentRequest(t *testing.T) {
 		if err := json.Unmarshal(preview.Body, &previewBody); err != nil {
 			t.Fatal(err)
 		}
-		if preview.Method != sent.method || preview.URL != upstream.URL+sent.path || sent.session != id || sent.auth != "Bearer fixture-key" ||
+		if preview.Method != sent.method || preview.URL != upstream.URL+sent.path || sent.session != sessionID || sent.auth != "Bearer fixture-key" ||
 			preview.Headers[http.CanonicalHeaderKey("x-opencode-session")] != sent.session || !reflect.DeepEqual(previewBody, sent.body) {
 			t.Fatalf("预演与上游收到的请求不同\n预演：%+v\n实发：%+v", previewBody, sent)
 		}
-	}
-	t.Run("草稿与开场白", func(t *testing.T) {
-		previewThenSend(t, "/api/v1/outgoing", `{"content":`+mustQuote(t, content)+`,`+selection+`}`, 0, func() {
-			created := call(server, http.MethodPost, "/api/v1/sessions", `{`+selection+`}`)
-			if created.Code != http.StatusCreated {
-				t.Fatalf("建会话 HTTP %d：%s", created.Code, created.Body.String())
+		if sessionID == defaultID {
+			if !reflect.DeepEqual(previewBody["tools"], []any{map[string]any{"type": "web_search"}}) {
+				t.Fatalf("省略工具开关时应声明 web_search：%v", previewBody["tools"])
 			}
-			box.send(t, content)
+		} else if previewBody["tools"] != nil || previewBody["reasoning_effort"] != "low" {
+			t.Fatalf("预期禁用 web_search 且使用 low 档：%v", previewBody)
+		}
+	}
+	for _, tc := range []struct{ name, sessionID, selection string }{
+		{"草稿使用缺省设置和工具", defaultID, `"id":"` + defaultID + `"`},
+		{"草稿禁用工具并选择思考档位", id, selection},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			previewThenSend(t, tc.sessionID, "/api/v1/outgoing", `{"content":`+mustQuote(t, content)+`,`+tc.selection+`}`, 0, func() {
+				started := call(server, "POST", "/api/v1/sessions/start", `{"session":{`+tc.selection+`},"content":`+mustQuote(t, content)+`}`)
+				if started.Code != http.StatusAccepted {
+					t.Fatalf("首发 HTTP %d：%s", started.Code, started.Body.String())
+				}
+			})
 		})
-	})
+	}
 	t.Run("已有会话", func(t *testing.T) {
-		previewThenSend(t, box.path+"/outgoing", pending, 3, func() { box.send(t, content) })
+		previewThenSend(t, id, box.path+"/outgoing", pending, 3, func() { box.send(t, content) })
 	})
 	t.Run("空输入续写", func(t *testing.T) {
-		previewThenSend(t, box.path+"/outgoing", `{"content":"  "}`, 5, func() {
+		previewThenSend(t, id, box.path+"/outgoing", `{"content":"  "}`, 5, func() {
 			resend := call(server, http.MethodPost, box.path+"/resend", "")
 			if resend.Code != http.StatusAccepted {
 				t.Fatalf("续写 HTTP %d：%s", resend.Code, resend.Body.String())
@@ -331,7 +352,7 @@ func TestDraftOutgoingDoesNotCreateSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	recorder := call(box.server, "POST", "/api/v1/outgoing", `{"content":"草稿第一句","provider":"dummy","model":"dummy"}`)
+	recorder := call(box.server, "POST", "/api/v1/outgoing", `{"content":"草稿第一句"}`)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("草稿预演该 200，得到 %d：%s", recorder.Code, recorder.Body.String())
 	}
@@ -408,5 +429,23 @@ func TestDraftOutgoingIDReachesHeaderAndSession(t *testing.T) {
 	// 空 content：草稿没有历史，空白不是"续写"。
 	if blank := call(server, "POST", "/api/v1/outgoing", `{"content":"  "}`); blank.Code != http.StatusBadRequest {
 		t.Fatalf("空白 content 该 400，得到 %d：%s", blank.Code, blank.Body.String())
+	}
+}
+
+func TestDraftOutgoingUsesCreateSessionValidation(t *testing.T) {
+	box := newDummySandbox(t)
+	for _, tc := range []struct {
+		fields string
+		status int
+	}{
+		{`"model":"gemini-3-pro","thinking_level":"max"`, http.StatusUnprocessableEntity},
+		{`"native_tools_disabled":"web_search"`, http.StatusBadRequest},
+	} {
+		preview := call(box.server, "POST", "/api/v1/outgoing", `{"content":"你好",`+tc.fields+`}`)
+		create := call(box.server, "POST", "/api/v1/sessions", `{`+tc.fields+`}`)
+		if preview.Code != tc.status || create.Code != tc.status {
+			t.Errorf("配置 %s 应返回 %d，预演返回 %d：%s，建会话返回 %d：%s",
+				tc.fields, tc.status, preview.Code, preview.Body.String(), create.Code, create.Body.String())
+		}
 	}
 }
