@@ -130,14 +130,78 @@ function appendStreamRange(prefix: string, chunk: string, start: number, cursor:
   return prefix + chunk.slice(index);
 }
 
-// readJson：2xx/错误体都当 JSON 读；读不出来（如框架 405 的 text/plain）不炸成 SyntaxError ——
-// 错误面给 null（由 httpError 回退 `HTTP <status>`），成功面照旧原样抛（成功体必是 JSON，不许瞒）。
-async function readJson(res: Response): Promise<unknown> {
+const GET_TIMEOUT_MS = 20000;
+const GET_RETRY_DELAY_MS = 300;
+
+interface RequestPolicy {
+  timeout?: number | null;
+  timeoutMessage?: string;
+  retryNetwork?: boolean;
+  acceptNotModified?: boolean;
+  captureHistoryRevision?: (revision: string | null) => void;
+}
+
+function isCancellation(error: unknown): boolean {
+  return typeof error === "object" && error !== null && "name" in error
+    && (error.name === "AbortError" || error.name === "TimeoutError");
+}
+
+function retryDelay(signal?: AbortSignal | null): Promise<void> {
+  return new Promise((resolve) => {
+    const finish = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, GET_RETRY_DELAY_MS);
+    signal?.addEventListener("abort", finish, { once: true });
+  });
+}
+
+async function request<T>(
+  fetchFn: FetchLike,
+  url: string,
+  init: RequestInit,
+  read: (res: Response) => T | Promise<T>,
+  policy: RequestPolicy = {},
+): Promise<T> {
+  const isGet = (init.method ?? "GET").toUpperCase() === "GET";
+  const timeout = policy.timeout === undefined && isGet ? GET_TIMEOUT_MS : policy.timeout;
+  const callerSignal = init.signal;
+  callerSignal?.throwIfAborted();
+  const controller = timeout == null ? undefined : new AbortController();
+  const signal = controller?.signal ?? callerSignal;
+  const requestInit = controller ? { ...init, signal } : init;
+  const abort = () => controller?.abort(callerSignal?.reason);
+  if (controller) callerSignal?.addEventListener("abort", abort, { once: true });
+  const timer = timeout == null ? undefined : setTimeout(() => {
+    controller?.abort(new DOMException(policy.timeoutMessage ?? "请求超时", "TimeoutError"));
+  }, timeout);
+
   try {
-    return await res.json();
-  } catch (e) {
-    if (res.ok) throw e;
-    return null;
+    let res: Response;
+    try {
+      res = await fetchFn(url, requestInit);
+    } catch (error) {
+      signal?.throwIfAborted();
+      // fetch 的网络失败以 TypeError 拒绝。收到响应后不重发，重试也共用首次请求的时限。
+      if (!isGet || policy.retryNetwork === false || !(error instanceof TypeError) || isCancellation(error)) throw error;
+      await retryDelay(signal);
+      signal?.throwIfAborted();
+      res = await fetchFn(url, requestInit);
+    }
+    signal?.throwIfAborted();
+    policy.captureHistoryRevision?.(res.headers.get("X-Microchat-History-Revision"));
+    if (!res.ok && !(res.status === 304 && policy.acceptNotModified)) throw await readHttpError(res);
+    const data = await read(res);
+    signal?.throwIfAborted();
+    return data;
+  } catch (error) {
+    signal?.throwIfAborted();
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    if (controller) callerSignal?.removeEventListener("abort", abort);
   }
 }
 
@@ -160,33 +224,29 @@ export async function probeHealth(
   base: string,
   { fetchFn = fetch, timeout = 8000 }: { fetchFn?: FetchLike; timeout?: number } = {},
 ): Promise<HealthResponse> {
-  // 8 秒上限：黑洞地址（DROP / 路由不可达）上 fetch 可能挂很久，启动不该被它按住。
-  const opts: RequestInit = {};
-  if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
-    opts.signal = AbortSignal.timeout(timeout);
-  }
-  const res = await fetchFn(`${normalizeApiBase(base)}/health`, opts);
-  let data: unknown = null;
-  try {
-    data = await res.json();
-  } catch {
-    /* 非 JSON 体 */
-  }
-  if (!res.ok) throw httpError(data, res);
-  if (
-    data === null ||
-    typeof data !== "object" ||
-    !("status" in data) ||
-    data.status !== "ok"
-  ) {
-    throw new Error("目标回的不是 microchat 后端（/health 没有 status:ok）");
-  }
-  return data as unknown as HealthResponse; // {status, version}
+  // 启动探活每个候选只尝试一次。
+  return request(fetchFn, `${normalizeApiBase(base)}/health`, { method: "GET" }, async (res) => {
+    let data: unknown;
+    try {
+      data = await res.json();
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+    }
+    if (!data || typeof data !== "object" || !("status" in data) || data.status !== "ok") {
+      throw new Error("目标回的不是 microchat 后端（/health 没有 status:ok）");
+    }
+    return data as HealthResponse;
+  }, { timeout, retryNetwork: false });
 }
 
-// httpError：非 2xx 的统一定形 —— message = 后端文案，**code 原样带上**（调用方按 code 分支，
-// 别猜文案；没错误体时 code=null、message 回退 `HTTP <status>`）。
-function httpError(data: unknown, res: Response): ApiError {
+// 错误体保留后端错误码和文案，缺少结构化错误体时回退到 HTTP 状态。
+async function readHttpError(res: Response): Promise<ApiError> {
+  let data: unknown;
+  try {
+    data = await res.json();
+  } catch (error) {
+    if (isCancellation(error)) throw error;
+  }
   const record: Record<string, unknown> =
     data !== null && typeof data === "object" ? (data as Record<string, unknown>) : {};
   const rawError = record.error;
@@ -208,62 +268,26 @@ export interface CreateApiOptions {
 }
 
 export function createApi({ base, token = "", fetchFn = fetch }: CreateApiOptions) {
-  // GET 的超时与一次网络重试（2026-11-05，高延迟/弱网）：
-  //   · 本地/反代都可能在链路上"挂住"而不是报错 —— 不设上限时，进会话会永远停在骨架；
-  //   · GET 是幂等的，网络层失败（不是超时）重试一次很划算；超时**不**重试（那等于把等待翻倍）。
-  // POST/其它方法可能触发上游长活（刷新模型、导入），不套这个上限。
-  const GET_TIMEOUT_MS = 20000;
+  const contentHeaders = (contentType: string) => ({
+    "Content-Type": contentType,
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  });
 
   function callInit(method: string, body: unknown, opts: RequestInit): RequestInit {
     return {
       method,
-      headers: {
-        "Content-Type": "application/json",
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
+      headers: contentHeaders("application/json"),
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       ...opts,
     };
   }
 
-  async function fetchResponse(
-    method: string,
-    path: string,
-    body?: unknown,
-    opts: RequestInit = {},
-  ): Promise<Response> {
-    const init = callInit(method, body, opts);
-    if (
-      method === "GET" &&
-      !init.signal &&
-      typeof AbortSignal !== "undefined" &&
-      typeof AbortSignal.timeout === "function"
-    ) {
-      init.signal = AbortSignal.timeout(GET_TIMEOUT_MS);
-    }
-    try {
-      return await fetchFn(base + path, init);
-    } catch (err) {
-      const aborted =
-        typeof err === "object" && err !== null && "name" in err && err.name === "AbortError";
-      if (method !== "GET" || aborted || init.signal?.aborted) throw err;
-      await new Promise<void>((resolve) => setTimeout(resolve, 300));
-      if (init.signal?.aborted) throw init.signal.reason;
-      return fetchFn(base + path, init);
-    }
+  function callJson<T>(path: string, init: RequestInit, policy?: RequestPolicy): Promise<T> {
+    return request<T>(fetchFn, base + path, init, (res) => res.status === 204 ? null as T : res.json(), policy);
   }
 
   function readTurn<T>(path: string, signal?: AbortSignal): Promise<T> {
-    if (!signal) return call<T>("GET", path);
-    if (signal.aborted) return Promise.reject(signal.reason);
-    const controller = new AbortController();
-    const abort = () => controller.abort(signal.reason);
-    signal.addEventListener("abort", abort, { once: true });
-    const timeout = setTimeout(() => controller.abort(new DOMException("读取生成进度超时", "TimeoutError")), GET_TIMEOUT_MS);
-    return call<T>("GET", path, undefined, { signal: controller.signal }).finally(() => {
-      clearTimeout(timeout);
-      signal.removeEventListener("abort", abort);
-    });
+    return callJson<T>(path, callInit("GET", undefined, { signal }), { timeoutMessage: "读取生成进度超时" });
   }
 
   async function call<T = unknown>(
@@ -273,70 +297,47 @@ export function createApi({ base, token = "", fetchFn = fetch }: CreateApiOption
     opts: RequestInit = {},
     captureHistoryRevision?: (revision: string | null) => void,
   ): Promise<T> {
-    const res = await fetchResponse(method, path, body, opts);
-    if (captureHistoryRevision) {
-      captureHistoryRevision(res.headers.get("X-Microchat-History-Revision"));
-    }
-    if (res.status === 204) return null as T;
-    const data = await readJson(res);
-    if (!res.ok) throw httpError(data, res);
-    return data as T;
+    return callJson<T>(path, callInit(method, body, opts), { captureHistoryRevision });
   }
 
-  async function agentsSnapshot(etag?: string): Promise<{ data: AgentsConfig; etag: string | null } | null> {
-    const headers: Record<string, string> = {
-      "Content-Type": "application/json",
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  function agentsSnapshot(etag?: string): Promise<{ data: AgentsConfig; etag: string | null } | null> {
+    const headers = {
+      ...contentHeaders("application/json"),
       ...(etag ? { "If-None-Match": etag } : {}),
     };
-    const res = await fetchResponse("GET", "/agents", undefined, { cache: "no-store", headers });
-    if (res.status === 304) return null;
-    const data = await readJson(res);
-    if (!res.ok) throw httpError(data, res);
-    return { data: data as AgentsConfig, etag: res.headers.get("ETag") };
+    const init = { method: "GET", cache: "no-store", headers } as const;
+    return request(fetchFn, `${base}/agents`, init, async (res) => {
+      if (res.status === 304) return null;
+      return { data: await res.json() as AgentsConfig, etag: res.headers.get("ETag") };
+    }, { acceptNotModified: true });
   }
 
-  // callBytes：**原始字节** PUT（背景图专用）—— 体是一张图的字节流，
-  // 走 JSON.stringify 会把它毁掉。`Content-Type` 交给浏览器按 blob 的类型给。
-  async function callBytes<T>(method: string, path: string, blob: Blob): Promise<T> {
-    const res = await fetchFn(base + path, {
+  // 背景图和酒馆预设原样上传，保留 Blob 的字节和媒体类型。
+  function callBytes<T>(method: string, path: string, blob: Blob): Promise<T> {
+    return callJson<T>(path, {
       method,
       headers: { "Content-Type": blob.type || "application/octet-stream" },
       body: blob,
     });
-    if (res.status === 204) return null as T;
-    const data = await readJson(res);
-    if (!res.ok) throw httpError(data, res);
-    return data as T;
-  }
-
-  // callText：原文 POST（JSONL 导入口：体不是 JSON，不能走 JSON.stringify）。
-  async function callText<T>(method: string, path: string, text: string): Promise<T> {
-    const res = await fetchFn(base + path, {
-      method,
-      headers: {
-        "Content-Type": "text/plain",
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-      body: text,
-    });
-    const data = await readJson(res);
-    if (!res.ok) throw httpError(data, res);
-    return data as T;
   }
 
   const enc = encodeURIComponent;
   const runnerConversationPath = (runnerId: string) => `/runners/${enc(runnerId)}/conversation`;
-  const runnerOptions = (signal: AbortSignal): RequestInit => ({
-    signal,
-    cache: "no-store",
-    redirect: "error",
-    mode: "same-origin",
-  });
+  // Runner 列表、会话命令和服务器采样由调用方提供各自的时限。
+  const callerDeadline = { timeout: null };
+  function callRunner<T>(method: string, path: string, body: unknown, signal: AbortSignal): Promise<T> {
+    return callJson<T>(path, callInit(method, body, {
+      signal,
+      cache: "no-store",
+      redirect: "error",
+      mode: "same-origin",
+    }), callerDeadline);
+  }
   return {
     get base() { return base; },
     call,
-    getServerStatus: (signal: AbortSignal) => call<ServerStatus>("GET", "/system/status", undefined, { signal }),
+    getServerStatus: (signal: AbortSignal) =>
+      callJson<ServerStatus>("/system/status", callInit("GET", undefined, { signal }), callerDeadline),
     // 版本更新：当前提交 / 拉取并请求重启（2026-11-09）。
     // 拉取走 POST；它可能跑一会儿（git 网络），后端自己 90s 超时。
     getUpdateStatus: () => call<UpdateStatus>("GET", "/update"),
@@ -347,15 +348,16 @@ export function createApi({ base, token = "", fetchFn = fetch }: CreateApiOption
     liveHeartbeat: (clientId: string) =>
       call<LiveHeartbeatResponse>("POST", "/live/heartbeat", { client_id: clientId }),
     liveEventsUrl: () => `${base}/live/events`,
-    listRunners: (signal: AbortSignal) => call<RunnerDevice[]>("GET", "/runners", undefined, { signal, cache: "no-store" }),
+    listRunners: (signal: AbortSignal) =>
+      callJson<RunnerDevice[]>("/runners", callInit("GET", undefined, { signal, cache: "no-store" }), callerDeadline),
     startRunnerConversation: (runnerId: string, body: RunnerConversationRequest, signal: AbortSignal) =>
-      call<{ id: string }>("POST", runnerConversationPath(runnerId), body, runnerOptions(signal)),
+      callRunner<{ id: string }>("POST", runnerConversationPath(runnerId), body, signal),
     getRunnerConversation: (runnerId: string, jobId: string, signal: AbortSignal, from?: number) => {
       const cursor = from === undefined ? "" : `?from=${from}`;
-      return call<RunnerConversationJob>("GET", `${runnerConversationPath(runnerId)}/${enc(jobId)}${cursor}`, undefined, runnerOptions(signal));
+      return callRunner<RunnerConversationJob>("GET", `${runnerConversationPath(runnerId)}/${enc(jobId)}${cursor}`, undefined, signal);
     },
     answerRunnerApproval: (runnerId: string, jobId: string, id: string, optionId: string, signal: AbortSignal) =>
-      call<null>("POST", `${runnerConversationPath(runnerId)}/${enc(jobId)}/approval`, { id, option_id: optionId }, runnerOptions(signal)),
+      callRunner<null>("POST", `${runnerConversationPath(runnerId)}/${enc(jobId)}/approval`, { id, option_id: optionId }, signal),
     createSession: (body: CreateSessionRequest = {}) => call<Session>("POST", "/sessions", body),
     // 草稿首句：创建会话、落用户消息并受理生成，一次网络往返完成。
     startSession: (session: CreateSessionRequest, content: string) =>
@@ -422,14 +424,8 @@ export function createApi({ base, token = "", fetchFn = fetch }: CreateApiOption
     // "keep" 明确保留；省略且有导入段 ⇒ 后端 409（让界面先问人）。
     deleteTavernPreset: (id: string, segments?: "delete" | "keep") =>
       call<null>("DELETE", `/tavern/presets/${enc(id)}${segments ? `?segments=${segments}` : ""}`),
-    downloadTavernPreset: async (id: string): Promise<Blob> => {
-      const res = await fetchFn(`${base}/tavern/presets/${enc(id)}`);
-      if (!res.ok) {
-        const data = await readJson(res);
-        throw httpError(data, res);
-      }
-      return res.blob();
-    },
+    downloadTavernPreset: (id: string, signal?: AbortSignal): Promise<Blob> =>
+      request(fetchFn, `${base}/tavern/presets/${enc(id)}`, { method: "GET", signal }, (res) => res.blob()),
     status: (id: string, captureRevision?: (revision: string | null) => void) =>
       call<SessionStatus>("GET", `/sessions/${enc(id)}/status`, undefined, {}, captureRevision),
     turnText: (id: string, from: number, thinkFrom: number, signal?: AbortSignal) =>
@@ -485,7 +481,7 @@ export function createApi({ base, token = "", fetchFn = fetch }: CreateApiOption
         last_deleted_message_id: lastDeletedMessageID,
       }),
     // tasks：进程内任务面板（后台有多少在跑、都是什么）。
-    tasks: () => call<TaskBoard>("GET", "/tasks"),
+    tasks: (signal?: AbortSignal) => call<TaskBoard>("GET", "/tasks", undefined, { signal }),
     // enqueueQueue：把一串原子任务排成**一个队列**（2026-11-01）—— 串行跑，一步失败整个结束。
     // body 两种形状二选一：`{steps:[{session_id,blocks}…]}` 或 `{session_id,blocks,times}`。
     enqueueQueue: (body: EnqueueQueueRequest) => call<Queue>("POST", "/tasks/queues", body),
@@ -542,7 +538,8 @@ export function createApi({ base, token = "", fetchFn = fetch }: CreateApiOption
     testFlow: (id: string, message: string) =>
       call<FlowTestResult>("POST", `/agents/${enc(id)}/flow/test`, { message }),
     // flowRun：FlowAgent 最近一次图执行（节点请求/输出/用量）；普通 Agent 没有这份 404。
-    flowRun: (id: string) => call<FlowRunTrace>("GET", `/sessions/${enc(id)}/flow/run`),
+    flowRun: (id: string, signal?: AbortSignal) =>
+      call<FlowRunTrace>("GET", `/sessions/${enc(id)}/flow/run`, undefined, { signal }),
     patchAgent: (id: string, body: UpdateAgentRequest) =>
       call<Agent>("PATCH", `/agents/${enc(id)}`, body),
     deleteAgent: (id: string) => call<null>("DELETE", `/agents/${enc(id)}`),
@@ -552,13 +549,13 @@ export function createApi({ base, token = "", fetchFn = fetch }: CreateApiOption
     providers: () => call<ProviderView[]>("GET", "/providers"),
     getProviderAPIKey: (id: string) =>
       call<{ api_key: string }>("GET", `/providers/${enc(id)}/api-key`, undefined, { cache: "no-store" }),
-    // importSt：ST JSONL 原文导入（体不是 JSON，走 callText；title 走 ?title=）。
+    // ST JSONL 按原文导入，标题走 query。
     importSt: (text: string, title?: string) =>
-      callText<ImportStResult>(
-        "POST",
-        `/sessions/import-st${title ? `?title=${enc(title)}` : ""}`,
-        text,
-      ),
+      request<ImportStResult>(fetchFn, `${base}/sessions/import-st${title ? `?title=${enc(title)}` : ""}`, {
+        method: "POST",
+        headers: contentHeaders("text/plain"),
+        body: text,
+      }, (res) => res.json()),
     providerPresets: () => call<PresetInfo[]>("GET", "/providers/presets"),
     createProvider: (body: CreateProviderRequest) =>
       call<ProviderView>("POST", "/providers", body),

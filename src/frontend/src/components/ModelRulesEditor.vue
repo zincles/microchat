@@ -7,7 +7,8 @@ import { sharedApi } from "../utils/prefs.ts";
 import { THINKING_LEVELS, thinkingLabel } from "../utils/thinking.ts";
 import { MODEL_ICON_OPTIONS } from "../utils/modelIcons.ts";
 import type { BuiltinModelRule, ModelDefineRule, ModelRule } from "../api/types.ts";
-type Location = { groupId: string | null; index: number };
+import { modelRuleIdentity, type RuleLocation as Location } from "../utils/modelRuleIdentity.ts";
+const identity = modelRuleIdentity();
 type Group = Extract<ModelRule, { kind: "group" }>;
 type BuiltinRule = Extract<BuiltinModelRule, { kind?: never }>;
 type ListEntry = { kind: "group"; group: Group; topIndex: number } | { kind: "rule"; rule: ModelDefineRule; location: Location; number: number };
@@ -21,7 +22,7 @@ const hint = computed(() => isProvider.value ? "只作用于当前渠道；应�
 const rules = ref<ModelRule[]>(cloneRules(props.rules));
 const builtinRules = ref<BuiltinModelRule[]>([]);
 const disabledBuiltin = ref<string[]>([]);
-const editing = ref<Location | "new" | null>(null);
+const editing = ref<number | "new" | null>(null);
 const expanded = ref(new Set<string>());
 const selectedGroup = ref("");
 type Draft = { id: string; match_contains: string; match_exact: string; match_provider: string; match_protocol: string; match_all: boolean; is_final: boolean; brand: string; icon: string; server_tools: string[]; local_tools_text: string; replay_mode: "" | "always" | "never" | "tools" | "tools-never" };
@@ -67,7 +68,7 @@ function cloneBuiltinRule(rule: BuiltinModelRule): BuiltinModelRule {
 function cloneBuiltin(source: BuiltinModelRule[]): BuiltinModelRule[] { return source.map(cloneBuiltinRule); }
 function resetDraft(): void { Object.assign(draft, { id: "", match_contains: "", match_exact: "", match_provider: "", match_protocol: "", match_all: false, is_final: false, brand: "", icon: "", server_tools: [], local_tools_text: "", replay_mode: "" }); thinkingOn.value = false; levels.value = []; selectedGroup.value = ""; }
 async function load(source: "initial" | "reload"): Promise<void> {
-  if (busy.value) return; editing.value = null; status.value = "";
+  if (busy.value) return; editing.value = null; cancelGroup(); status.value = "";
   if (isProvider.value) { rules.value = cloneRules(props.rules); return; }
   action.value = source;
   try { const result = await api.modelRules(); rules.value = cloneRules(result.model_define_rules ?? []); builtinRules.value = cloneBuiltin(result.builtin_model_rules ?? []); disabledBuiltin.value = [...(result.disabled_builtin_model_rules ?? [])]; loaded.value = true; }
@@ -86,9 +87,16 @@ function openEdit(location: Location): void {
   draft.replay_mode = rule.replay_reasoning_with_tools !== undefined
     ? rule.replay_reasoning_with_tools ? "tools" : "tools-never"
     : rule.replay_reasoning === true ? "always" : rule.replay_reasoning === false ? "never" : "";
-  thinkingOn.value = Array.isArray(rule.thinking_levels); levels.value = [...(rule.thinking_levels ?? [])]; selectedGroup.value = location.groupId ?? ""; editing.value = location; status.value = "";
+  thinkingOn.value = Array.isArray(rule.thinking_levels); levels.value = [...(rule.thinking_levels ?? [])]; selectedGroup.value = location.groupId ?? ""; editing.value = identity.id(rule); status.value = "";
 }
 function cancelEdit(): void { editing.value = null; status.value = ""; }
+function cancelPendingEdit(): boolean {
+  if (busy.value) return true;
+  if (addingGroup.value) { cancelGroup(); return true; }
+  if (editing.value !== null) { cancelEdit(); return true; }
+  return false;
+}
+defineExpose({ cancelPendingEdit });
 function buildRule(): ModelDefineRule | null {
   const matchContains = draft.match_contains.trim(), matchExact = draft.match_exact.trim(), matchProvider = draft.match_provider.trim();
   if (!draft.match_all && !matchContains && !matchExact && !matchProvider) { status.value = "至少填一个匹配条件，或选择匹配所有模型"; return null; }
@@ -108,7 +116,11 @@ function saveDraft(): void {
     if (selectedGroup.value) { const group = rules.value.find((item) => item.kind === "group" && item.id === selectedGroup.value); if (group?.kind === "group") group.rules.push(rule); }
     else rules.value.push(rule);
   } else if (editing.value) {
-    const old = editing.value;
+    const old = identity.locate(rules.value, editing.value);
+    if (!old) { cancelEdit(); return; }
+    const original = locate(old);
+    if (!original) { cancelEdit(); return; }
+    identity.replace(original, rule);
     if (old.groupId === (selectedGroup.value || null)) {
       if (old.groupId) { const group = rules.value.find((item) => item.kind === "group" && item.id === old.groupId); if (group?.kind === "group") group.rules.splice(old.index, 1, rule); }
       else rules.value.splice(old.index, 1, rule);
@@ -119,7 +131,16 @@ function saveDraft(): void {
   }
   editing.value = null; status.value = "已修改；点下面的保存按钮写回";
 }
-function deleteRule(location: Location): void { if (location.groupId) { const group = rules.value.find((item) => item.kind === "group" && item.id === location.groupId); if (group?.kind === "group") group.rules.splice(location.index, 1); } else rules.value.splice(location.index, 1); editing.value = null; status.value = "已删除；点下面的保存按钮写回"; }
+function deleteRule(location: Location): void {
+  const rule = locate(location);
+  if (!rule) return;
+  if (identity.id(rule) === editing.value) cancelEdit();
+  if (location.groupId) {
+    const group = rules.value.find((item) => item.kind === "group" && item.id === location.groupId);
+    if (group?.kind === "group") group.rules.splice(location.index, 1);
+  } else rules.value.splice(location.index, 1);
+  status.value = "已删除；点下面的保存按钮写回";
+}
 function canMoveRule(location: Location, delta: number): boolean {
   const target = location.index + delta;
   if (location.groupId === null) return target >= 0 && target < rules.value.length;
@@ -148,7 +169,14 @@ function moveGroup(index: number, delta: number): void { const target = index + 
 function addGroup(): void { groupName.value = ""; addingGroup.value = true; }
 function saveGroup(): void { const name = groupName.value.trim(); if (!name) return; const id = globalThis.crypto.randomUUID(); rules.value.push({ kind: "group", id, name, rules: [] }); expanded.value.add(id); addingGroup.value = false; status.value = "已新增分组；点下面的保存按钮写回"; }
 function cancelGroup(): void { addingGroup.value = false; groupName.value = ""; }
-function deleteGroup(id: string): void { const index = rules.value.findIndex((item) => item.kind === "group" && item.id === id); const group = rules.value[index]; if (index >= 0 && group?.kind === "group") rules.value.splice(index, 1, ...group.rules); expanded.value.delete(id); status.value = "已移除分组，组内规则已移至未分组列表；点下面的保存按钮写回"; }
+function deleteGroup(id: string): void {
+  const index = rules.value.findIndex((item) => item.kind === "group" && item.id === id);
+  const group = rules.value[index];
+  if (index >= 0 && group?.kind === "group") rules.value.splice(index, 1, ...group.rules);
+  if (selectedGroup.value === id) selectedGroup.value = "";
+  expanded.value.delete(id);
+  status.value = "已移除分组，组内规则已移至未分组列表；点下面的保存按钮写回";
+}
 function toggleGroup(id: string): void { const next = new Set(expanded.value); if (next.has(id)) next.delete(id); else next.add(id); expanded.value = next; }
 function builtinDisabled(id: string | undefined): boolean { return !!id && disabledBuiltin.value.includes(id); }
 function setBuiltinEnabled(id: string | undefined, on: boolean): void { if (!id) return; const next = new Set(disabledBuiltin.value); if (on) next.delete(id); else next.add(id); disabledBuiltin.value = [...next]; status.value = "已修改；点下面的保存按钮写回"; }
@@ -201,7 +229,7 @@ onMounted(() => { if (!isProvider.value) void load("initial"); });
         <div class="rules-subhead"><h4>用户规则</h4><span class="hint">在内置规则之后应用，可覆盖同名字段。</span></div>
       </template>
       <div v-if="rules.length" class="rule-list">
-        <template v-for="(entry, index) in entries" :key="entry.kind === 'group' ? entry.group.id : `${entry.location.groupId ?? 'root'}-${entry.rule.id ?? entry.location.index}`">
+        <template v-for="entry in entries" :key="entry.kind === 'group' ? `group-${entry.group.id}` : identity.id(entry.rule)">
           <div v-if="entry.kind === 'group'" class="group-heading">
             <VBtn class="group-toggle" variant="text" size="small" type="button" :aria-expanded="expanded.has(entry.group.id)" @click="toggleGroup(entry.group.id)">{{ expanded.has(entry.group.id) ? '▾' : '▸' }} {{ entry.group.name }} <span>({{ entry.group.rules.length }})</span></VBtn>
             <div class="rule-ops"><VBtn variant="text" size="small" type="button" :disabled="busy || entry.topIndex === 0" @click="moveGroup(entry.topIndex, -1)">上移组</VBtn><VBtn variant="text" size="small" type="button" :disabled="busy || entry.topIndex === rules.length - 1" @click="moveGroup(entry.topIndex, 1)">下移组</VBtn><VBtn color="error" variant="text" size="small" type="button" :disabled="busy" @click="deleteGroup(entry.group.id)">删除组</VBtn></div>

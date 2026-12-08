@@ -3,7 +3,7 @@
 // 无渠道快照时新建。编辑时单独读取已保存的密钥，保存只发改动字段。
 // 内置刷新模型列表 + 刷路由（编辑时直接点，不用退回一级）。
 import { VBtn, VSwitch, VTextField, VSelect, VTable, VTab, VTabs, VTabsWindow, VTabsWindowItem } from "vuetify/components";
-import { ref, shallowRef, computed, onMounted, onUnmounted, useId } from "vue";
+import { ref, shallowRef, computed, watch, onMounted, onUnmounted, useId, useTemplateRef } from "vue";
 import { sharedApi } from "../utils/prefs.ts";
 import { formatTokens, providerIdForNextVendor } from "../utils/format.ts";
 import HelpTip from "./HelpTip.vue";
@@ -26,8 +26,9 @@ import type {
 
 const props = withDefaults(defineProps<{
   provider?: ProviderView | null;
+  visible?: boolean;
   ask?: ((text: string, options?: ConfirmOptions) => Promise<boolean>) | null;
-}>(), { provider: null, ask: null });
+}>(), { provider: null, ask: null, visible: true });
 const emit = defineEmits<{ close: []; saved: [id: string]; "model-saved": [] }>();
 
 const api = sharedApi();
@@ -63,6 +64,9 @@ const baseFilter = ref("");
 // 模型列表：能看见"这次刷新导入了什么"，点每行可编辑该模型的用户列。
 const models = ref<ModelView[]>([]);
 const editingModel = ref<ModelView | null>(null);
+watch(() => props.visible, (visible) => {
+  if (!visible) editingModel.value = null;
+});
 // 当前渠道自己的规则；全局规则在「设置 → 渠道 → 全局模型规则」那一页。
 const customRules = ref<ModelRule[]>([]);
 const baseCustomRules = ref("[]");
@@ -355,22 +359,25 @@ async function clearKey(): Promise<void> {
     savedKey.value = "";
     key.value = "";
     status.value = "密钥已清";
+    if (active) emit("saved", savedProvider.id);
   } catch (e: unknown) { status.value = `清密钥失败：${e instanceof Error ? e.message : String(e)}`; }
   finally { action.value = null; }
 }
 
 onMounted(() => {
   void load();
-  document.addEventListener("keydown", onKey);
 });
 onUnmounted(() => {
   active = false;
-  document.removeEventListener("keydown", onKey);
 });
-function onKey(e: KeyboardEvent): void {
-  // 模型编辑弹窗开着时，Esc 只关弹窗；别一下退到渠道列表（两层一起关）。
-  if (e.key === "Escape" && !editingModel.value && !action.value && !document.querySelector(".confirm-dialog.v-overlay--active")) emit("close");
+const rulesEditor = useTemplateRef<InstanceType<typeof ModelRulesEditor>>("rulesEditor");
+function requestBack(): void {
+  if (editingModel.value) { editingModel.value = null; return; }
+  if (action.value) return;
+  if (tab.value === "models" && rulesEditor.value?.cancelPendingEdit()) return;
+  emit("close");
 }
+defineExpose({ requestBack });
 function onModelSaved(updated: ModelView): void {
   models.value = models.value.map((item) => item.upstream_id === updated.upstream_id ? updated : item);
   editingModel.value = null;
@@ -475,7 +482,7 @@ function onCustomRulesSaved(rules: ModelRule[]): void {
         </tr></tbody>
       </VTable>
     </div>
-    <ModelRulesEditor scope="provider" :rules="customRules" :blocked="blocked" :applying="action === 'apply-rules'" @save="onCustomRulesSaved" />
+    <ModelRulesEditor scope="provider" ref="rulesEditor" :rules="customRules" :blocked="blocked" :applying="action === 'apply-rules'" @save="onCustomRulesSaved" />
     <p v-if="statusTab === 'models' && status" class="status" role="status">{{ status }}</p>
     <ModelEditor
       v-if="editingModel"

@@ -7,6 +7,7 @@
 // 保存一行留在页签**外面**（哪一页都能保存；翻页不丢已填的东西，状态都在 ref 里）。
 import { ref, shallowRef, computed, watch, onMounted, onUnmounted } from "vue";
 import { sharedApi } from "../utils/prefs.ts";
+import { modelsLibrary } from "../composables/modelsLibrary.ts";
 import { ABILITY_IDS, ABILITY_LABELS, ABILITY_TEMPLATE_SEGMENTS, buildAbilitiesPatch, modelKey, parseModelKey, modelLabel } from "../utils/format.ts";
 import type { AbilityRow } from "../utils/format.ts";
 import { assemblePrompt, abilityPrompt } from "../utils/prompt.ts";
@@ -53,7 +54,6 @@ const props = withDefaults(defineProps<{
   presets?: TavernPreset[];
 	conflict?: boolean;
 	ask?: ((text: string) => Promise<boolean>) | null;
-	escBlocked?: boolean;
 	segmentRename?: { oldId: string; newId: string; revision: number } | null;
 }>(), {
   agent: null,
@@ -63,13 +63,13 @@ const props = withDefaults(defineProps<{
   segments: () => [],
   presets: () => [],
   ask: null,
-  escBlocked: false,
   conflict: false,
   segmentRename: null,
 });
 const emit = defineEmits<{ close: []; saved: []; reload: []; "edit-segment": [id: string] }>();
 
 const api = sharedApi();
+const modelLibrary = modelsLibrary(api);
 const isNew = !props.agent;
 const agentKind = computed<"prompt" | "flow">(() => (props.agent?.kind === "flow" ? "flow" : props.agent ? "prompt" : props.kind));
 // 页签：FlowAgent 是「流程 → 基本 → 能力」；传统 Agent 是「基本 → 系统提示词 → 能力」。
@@ -108,10 +108,13 @@ const presetId = ref(props.agent?.preset_id ?? "");
 const flowGraph = ref<FlowGraph>(normalizeFlowGraph(props.agent?.flow ?? emptyFlowGraph()));
 const assembled = computed(() => assemblePrompt(prompt.value, segs.value, props.segments));
 const latestPromptAssembled = computed(() => assemblePrompt("", latestPromptSegs.value, props.segments));
-const modelOptions = ref<ModelOption[]>([]);
+const modelOptions = computed<ModelOption[]>(() => (modelLibrary.snapshot.value ?? []).map((m) => ({
+  value: modelKey(m.provider, m.upstream_id),
+  label: `${m.provider}/${modelLabel(m)}`,
+})));
 const status = ref("");
 const loadingModels = shallowRef(false);
-const modelsReady = shallowRef(false);
+const modelsReady = computed(() => modelLibrary.snapshot.value !== null);
 const modelLoadError = shallowRef("");
 const action = shallowRef<"save" | "default" | "confirm-delete" | "delete" | null>(null);
 let active = true;
@@ -307,13 +310,8 @@ async function loadModels(): Promise<void> {
   if (loadingModels.value) return;
   loadingModels.value = true;
   try {
-    const models = await api.models();
+    await modelLibrary.refresh();
     if (!active) return;
-    modelOptions.value = (models ?? []).map((m) => ({
-      value: modelKey(m.provider, m.upstream_id),
-      label: `${m.provider}/${modelLabel(m)}`,
-    }));
-    modelsReady.value = true;
     modelLoadError.value = "";
   } catch (e: unknown) {
     if (active) modelLoadError.value = `读取模型列表失败：${e instanceof Error ? e.message : String(e)}`;
@@ -324,15 +322,14 @@ async function loadModels(): Promise<void> {
 
 onMounted(() => {
   if (agentKind.value !== "flow") void loadModels();
-  document.addEventListener("keydown", onKey);
 });
 onUnmounted(() => {
   active = false;
-  document.removeEventListener("keydown", onKey);
 });
-function onKey(e: KeyboardEvent): void {
-  if (e.key === "Escape" && !action.value && !props.escBlocked) emit("close");
+function requestBack(): void {
+  if (!action.value) emit("close");
 }
+defineExpose({ requestBack });
 </script>
 
 <template>

@@ -21,10 +21,11 @@ import CloseButton from "./CloseButton.vue";
 import RequestLoading from "./RequestLoading.vue";
 import { ICONS } from "../assets/icons.ts";
 import { sharedApi } from "../utils/prefs.ts";
+import { modelsLibrary } from "../composables/modelsLibrary.ts";
 import FlowNode from "./FlowNode.vue";
 import { FLOW_NODE_TYPES, emptyFlowGraph, flowDebugSteps, flowIssues, flowSourceType, flowTargetType, formatDebugPayload, formatFlowText, normalizeFlowGraph, type FlowNodeType } from "../utils/flow.ts";
 import { FLOW_NODE_SPECS, nodeBadgeFor, nodeDefaults, nodeLabelFor } from "../utils/flowSpecs.ts";
-import type { FlowCanvasData, FlowEdge, FlowGraph, FlowNode as FlowNodeGraph, FlowTestStep, ModelListItem } from "../api/types.ts";
+import type { FlowCanvasData, FlowEdge, FlowGraph, FlowNode as FlowNodeGraph, FlowTestStep } from "../api/types.ts";
 
 type CanvasNode = Omit<FlowNodeGraph, "data"> & { data: FlowCanvasData };
 type CanvasEdge = Omit<FlowEdge, "sourceHandle" | "targetHandle"> & {
@@ -110,7 +111,8 @@ const testMessage = ref("");
 const testStatus = ref("");
 const testing = ref(false);
 const locked = computed(() => props.running);
-const models = ref<ModelListItem[]>([]);
+const modelCatalog = modelsLibrary(api);
+const models = computed(() => modelCatalog.snapshot.value ?? []);
 const hasModelPicker = computed(() => !props.readonly && nodes.value.some((node) => node.type === "llm"));
 const loadingModels = shallowRef(false);
 const modelLoadError = shallowRef("");
@@ -177,10 +179,8 @@ async function loadModels(): Promise<void> {
   if (loadingModels.value) return;
   loadingModels.value = true;
   try {
-    const result = await api.models();
-    if (!active) return;
-    models.value = result;
-    modelLoadError.value = "";
+    await modelCatalog.refresh();
+    if (active) modelLoadError.value = "";
   } catch (e: unknown) {
     if (active) modelLoadError.value = `读取模型列表失败：${e instanceof Error ? e.message : String(e)}`;
   } finally {
@@ -189,7 +189,7 @@ async function loadModels(): Promise<void> {
 }
 onMounted(() => {
   fitAfterResize();
-  void loadModels();
+  if (!props.readonly) void loadModels();
 });
 onUnmounted(() => { active = false; });
 const inputExists = computed(() => nodes.value.some((n) => n.type === "input"));

@@ -19,24 +19,34 @@ export function createAgentsLibraryResource(api: AgentsSnapshotApi): AgentsLibra
 
   function refresh(): Promise<void> {
     if (inflight) return inflight;
-    const requestedGeneration = generation;
-    let request: Promise<void>;
-	request = api.agentsSnapshot(etag).then((result) => {
-		if (requestedGeneration !== generation || result === null) return;
-		value.value = result.data;
-		etag = result.etag ?? undefined;
-	}).finally(async () => {
-		if (inflight === request) inflight = null;
-		if (requestedGeneration !== generation) await refresh();
-	});
-	inflight = request;
-	return request;
-}
+    async function load(): Promise<void> {
+      try {
+        for (;;) {
+          const requested = generation;
+          try {
+            const result = await api.agentsSnapshot(etag);
+            if (requested !== generation) continue;
+            if (result !== null) {
+              etag = result.etag ?? undefined;
+              value.value = result.data;
+            }
+            if (requested === generation) return;
+          } catch (error) {
+            if (requested === generation) throw error;
+          }
+        }
+      } finally {
+        inflight = null;
+      }
+    }
+    inflight = Promise.resolve().then(load);
+    return inflight;
+  }
 
-function invalidate(): void {
-	generation++;
-	if (!inflight) void refresh().catch(() => {});
-}
+  function invalidate(): void {
+    generation++;
+    if (!inflight) void refresh().catch(() => {});
+  }
 
   return { snapshot: readonly(value) as Readonly<ShallowRef<AgentsConfig | null>>, refresh, invalidate };
 }

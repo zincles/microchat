@@ -23,13 +23,16 @@ import { sharedApi } from "../utils/prefs.ts";
 import { groupModelsByProvider, modelOption, providerChoices, modelChoicesFor, modelKey, parseModelKey, providerDisplayName, sessionTitle } from "../utils/format.ts";
 import type { ModelGroup } from "../utils/format.ts";
 import { SETTINGS_SECTIONS, type SettingsLocation } from "../utils/settingsCatalog.ts";
+import { settingsBackTarget } from "../utils/settingsNavigation.ts";
 import { downloadJSON, downloadBlob } from "../utils/download.ts";
 import { cartridgeAgent } from "../utils/cartridge.ts";
 import { previewBlock } from "../utils/payload.ts";
 import type { AgentsLibraryResource } from "../composables/agentsLibrary.ts";
 import { useDefaultSettings } from "../composables/useDefaultSettings.ts";
+import { useSettingsReads, settingsReadKeys, requiredSettingsReads } from "../composables/useSettingsReads.ts";
+import { modelsLibrary } from "../composables/modelsLibrary.ts";
 import type { ConfirmOptions, QuickProvider } from "../types/app.ts";
-import type { Agent, ChatConfig, CreateAgentRequest, ProviderView, Segment, SessionView, TavernPreset } from "../api/types.ts";
+import type { Agent, AgentsConfig, ChatConfig, CreateAgentRequest, ProviderView, Segment, SessionView, TavernPreset } from "../api/types.ts";
 
 interface ChatForm {
   title_chars: string | number;
@@ -61,6 +64,7 @@ const props = withDefaults(defineProps<{
 	only?: "" | "agent" | "update" | "provider";
 	quickProvider?: QuickProvider;
 	agentsLibrary: AgentsLibraryResource;
+	loadSessions: () => Promise<SessionView[]>;
 	focusAgentId?: string;
  }>(), {
   ask: null,
@@ -70,36 +74,10 @@ const props = withDefaults(defineProps<{
 });
 
 const api = sharedApi();
+const modelLibrary = modelsLibrary(api);
 const errMsg = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
-function readState() {
-  return { pending: true, ready: false, error: "", request: 0 };
-}
-const reads = reactive({
-  chat: readState(), defaults: readState(), agents: readState(), providers: readState(),
-  models: readState(), sessions: readState(), tavern: readState(),
-});
-async function readSetting<T>(
-  key: keyof typeof reads, load: () => Promise<T>, apply: (data: T) => void, failure: string,
-): Promise<void> {
-  const state = reads[key];
-  const request = ++state.request;
-  state.pending = true;
-  state.error = "";
-  try {
-    const data = await load();
-    if (state.request !== request) return;
-    apply(data);
-    state.ready = true;
-  } catch (e) {
-    if (state.request === request) state.error = `${failure}：${errMsg(e)}`;
-  } finally {
-    if (state.request === request) state.pending = false;
-  }
-}
-function awaitingFirstRead(key: keyof typeof reads): boolean {
-  return reads[key].pending && !reads[key].ready;
-}
+const { reads, readSetting, ensureRead, awaitingFirstRead } = useSettingsReads(settingsReadKeys);
 const formReads = {
   defaults: ["defaults", "providers", "models", "agents"],
   context: ["chat"],
@@ -125,19 +103,26 @@ const activeTitle = computed(() => {
   if (tab.value === "home") return "设置";
   return SETTINGS_SECTIONS.find((s) => s.id === tab.value)?.label ?? "设置";
 });
-watch(() => props.only, (v) => {
-  tab.value = v || "home";
-  visited.clear();
-  visited.add(tab.value);
-  if (v === "provider") void openRequestedProvider();
-  else if (v !== "update") loadSettings();
-  if (v === "agent") focusRequestedAgent();
+watch([() => props.only, () => props.quickProvider], ([mode, request], [oldMode, oldRequest]) => {
+  if (mode !== oldMode) {
+    tab.value = mode || "home";
+    visited.add(tab.value);
+  }
+  if (mode === "provider" && (mode !== oldMode || request !== oldRequest)) void openRequestedProvider();
+  if (mode === "agent") focusRequestedAgent();
 });
 const chat = ref<ChatForm>({ title_chars: "", title_model: "", model_context_tokens: "", history_window: "", compact_blocks: "", compact_trigger_tokens: "", auto_compact: true });
 const chatStatus = ref({ context: "", generation: "" });
 const savingChat = shallowRef<"context" | "generation" | null>(null);
-const agents = ref<Agent[]>([]);
-const segmentsLib = ref<Segment[]>([]); // 提示词段库（随 GET /agents 一起给）
+const optimisticAgentRemaps = shallowRef<{ snapshot: AgentsConfig; renames: { oldId: string; newId: string }[] } | null>(null);
+const agents = computed(() => {
+  const snapshot = props.agentsLibrary.snapshot.value;
+  const source = snapshot?.agents ?? [];
+  const pending = optimisticAgentRemaps.value;
+  if (!pending || pending.snapshot !== snapshot) return source;
+  return source.map((agent) => pending.renames.reduce((current, rename) => remapSegmentReferences(current, rename.oldId, rename.newId), agent));
+});
+const segmentsLib = computed(() => props.agentsLibrary.snapshot.value?.segments ?? []);
 const editAgent = ref<Agent | "new" | null>(null);
 const agentTemplate = ref<AgentTemplate | null>(null);
 const editorReloadKey = ref(0);
@@ -166,8 +151,8 @@ const agentConflict = computed(() => {
 });
 watch(props.agentsLibrary.snapshot, (data) => {
 	if (!data) return;
-	agents.value = data.agents ?? [];
-	segmentsLib.value = data.segments ?? [];
+	if (!reads.agents.ready && !reads.agents.pending) return;
+	optimisticAgentRemaps.value = null;
 	reads.agents.ready = true;
 	reads.agents.pending = false;
 	reads.agents.error = "";
@@ -181,7 +166,7 @@ const agentFlowOpen = computed(() => {
   const editingFlow = editAgent.value === "new"
     ? newAgentKind.value === "flow"
     : editAgent.value?.kind === "flow";
-  return !!editingFlow && (props.only === "agent" || tab.value === "agent");
+  return !!editingFlow && tab.value === "agent";
 });
 function focusRequestedAgent(): void {
   if (!pendingAgentFocus || tab.value !== "agent") return;
@@ -194,7 +179,7 @@ watch(() => props.focusAgentId, (id) => {
   pendingAgentFocus = id;
   focusRequestedAgent();
 });
-const newAgentKind = ref<"prompt" | "flow">("prompt"); // 新建时的两种类型
+const newAgentKind = ref<"prompt" | "flow">("prompt");
 function startNewAgent(kind: "prompt" | "flow"): void {
   newAgentKind.value = kind;
   agentTemplate.value = null;
@@ -342,7 +327,7 @@ const segmentRows = computed(() => {
 		const returnToAgent = returnToAgentAfterSegment.value && !!editAgent.value;
 		returnToAgentAfterSegment.value = false;
 		editSeg.value = null;
-		if (returnToAgent) tab.value = "agent";
+		if (returnToAgent && tab.value === "prompt") tab.value = "agent";
 	}
 function reloadSegmentEditor(): void {
 	if (remoteEditedSegment.value) {
@@ -369,7 +354,12 @@ function remapSegmentReferences<T extends AgentSegmentRefs>(source: T, oldID: st
 function onPromptSegmentSaved(rename?: { oldId: string; newId: string }): void {
 	if (rename) {
 		segmentRename.value = { ...rename, revision: ++segmentRenameRevision };
-		agents.value = agents.value.map((agent) => remapSegmentReferences(agent, rename.oldId, rename.newId));
+		const snapshot = props.agentsLibrary.snapshot.value;
+		if (snapshot) {
+			const pending = optimisticAgentRemaps.value;
+			const renames = pending?.snapshot === snapshot ? [...pending.renames, rename] : [rename];
+			optimisticAgentRemaps.value = { snapshot, renames };
+		}
 		if (editAgent.value === "new") {
 			if (agentTemplate.value) agentTemplate.value = remapSegmentReferences(agentTemplate.value, rename.oldId, rename.newId);
 		} else if (editAgent.value) {
@@ -395,7 +385,10 @@ function agentTypeTitle(a: Agent): string {
 }
 const providers = ref<ProviderView[]>([]);
 // 顶栏/会话设置用的是同一份 `GET /models`（跨渠道拍平那一条）：默认值那两格的下拉也从它取。
-const modelGroups = ref<ModelGroup[]>([]);
+const modelGroups = computed<ModelGroup[]>(() => groupModelsByProvider(modelLibrary.snapshot.value ?? []).map((g) => ({
+  provider: g.provider,
+  items: g.items.map(modelOption),
+})));
 const {
   defaults, currentAgent: curDefault, status: defStatus, saving: savingDefaults,
   applyModelDefaults, pickProvider: pickDefaultProvider, pickModel: pickDefaultModel,
@@ -405,7 +398,13 @@ const {
 const titleModelOptions = computed<Array<{ value: string; label: string }>>(() => modelGroups.value.flatMap((g) =>
   (g.items ?? []).map((item) => ({ value: item.value, label: `${g.provider} / ${item.label}` }))));
 const editProvider = ref<ProviderView | "new" | null>(null); // null | 'new' | provider（二级编辑器）
+const providerEditorKey = shallowRef(0);
+function startProviderEdit(provider: ProviderView | "new"): void {
+  providerEditorKey.value++;
+  editProvider.value = provider;
+}
 // 渠道页本身也分两页：列表 / 全局模型规则（后者与列表同级，不塞进单个渠道的详情）。
+const globalRulesVisited = shallowRef(false);
 const providerTab = ref<"list" | "global">("list");
 const quickProviderMissing = shallowRef(false);
 
@@ -415,13 +414,14 @@ async function openRequestedProvider(): Promise<void> {
   quickProviderMissing.value = false;
   providerTab.value = "list";
   if (request.kind === "new") {
-    editProvider.value = "new";
+    startProviderEdit("new");
     return;
   }
+  editProvider.value = null;
   await readProviderList();
   if (props.only !== "provider" || props.quickProvider !== request) return;
   const target = providers.value.find((p) => p.id === request.id);
-  if (target) editProvider.value = target;
+  if (target) startProviderEdit(target);
   else quickProviderMissing.value = reads.providers.ready && !reads.providers.error;
 }
 
@@ -436,6 +436,7 @@ const pendingAnchor = shallowRef<string>();
 watch(tab, (page) => {
   visited.add(page);
   pendingAnchor.value = undefined;
+  if (page !== "tavern") inspectingPreset.value = null;
 });
 watch(formWaiting, () => {
   const anchor = pendingAnchor.value;
@@ -454,7 +455,6 @@ function focusSettingAnchor(anchor?: string): boolean {
 async function openSetting({ page, anchor }: SettingsLocation): Promise<void> {
   pendingAnchor.value = undefined;
   if (anchor === "global-model-rules") {
-    editProvider.value = null;
     providerTab.value = "global";
   }
   tab.value = page;
@@ -603,8 +603,8 @@ async function importJSONFile(event: Event): Promise<void> {
       bits.push(`⚠ 智能体「${doc?.agent_name || doc?.agent_id || "?"}」本机没有：已按名称绑上，人设会回落内置默认；要人设请从「智能体」导入它的文件`);
     }
     jsonStatus.value = bits.join(" · ");
-    await loadSessions();
     emit("sessions-changed");
+    await loadSessions();
   } catch (e) { jsonStatus.value = `导入失败：${errMsg(e)}`; }
   finally {
     input.value = "";
@@ -628,8 +628,8 @@ async function importSTFile(event: Event): Promise<void> {
     const text = await file.text();
     const out = await api.importSt(text, importTitle.value.trim() || undefined);
     importStatus.value = `已导入 ${out.messages} 条（跳过 ${out.skipped} 行）`;
-    await loadSessions();
     emit("sessions-changed");
+    if (reads.sessions.ready || reads.sessions.pending) await loadSessions();
   } catch (e) { importStatus.value = `导入失败：${errMsg(e)}`; }
   finally {
     input.value = "";
@@ -729,9 +729,7 @@ function loadAgents(): Promise<void> {
 		const data = props.agentsLibrary.snapshot.value;
 		if (!data) throw new Error("尚无可用的智能体快照");
 		return data;
-	}, (data) => {
-		agents.value = data.agents ?? [];
-		segmentsLib.value = data.segments ?? [];
+	}, () => {
 		focusRequestedAgent();
 	}, "读取智能体和提示词片段失败");
 }
@@ -750,6 +748,7 @@ function presetNew(value?: unknown): void {
   if (!kind) return;
   // 名字清空等你起；其余（提示词/prepend/能力）照模板带。
   const src = kind === "rp" ? rpPreset : assistantPreset;
+  newAgentKind.value = "prompt";
   agentTemplate.value = { ...src, name: "" };
   editAgent.value = "new";
 }
@@ -775,17 +774,15 @@ function readProviderList(): Promise<void> {
   return readSetting("providers", () => api.providers(), (data) => { providers.value = data ?? []; }, "渠道列表失败");
 }
 
-async function loadProviders(): Promise<void> {
-  await readProviderList();
-  // 模型清单另一个读口（`/models` 跨渠道拍平）：拉失败不该拖垮渠道列表 ⇒ 单独 catch。
-  await readSetting("models", () => api.models(), (models) => {
-    modelGroups.value = groupModelsByProvider(models).map((g) => ({
-      provider: g.provider,
-      items: g.items.map(modelOption),
-    }));
-  }, "读取模型列表失败");
+function loadModels(): Promise<void> {
+  return readSetting("models", () => modelLibrary.refresh(), null, "读取模型列表失败");
 }
 
+function onModelRulesSaved(): void {
+  emit("models-changed");
+  if (reads.models.ready || reads.models.pending) void loadModels();
+  if (reads.providers.ready || reads.providers.pending) void readProviderList();
+}
 // onProviderSaved：保存回执带 id —— **改名之后必须换成新对象**。
 // 旧 props 的 id 已经不存在了，编辑器留在原地的话下一次保存（哪怕是清密钥）必 404。
 // 顶栏的模型下拉也吃 `/models`（按渠道分组），改名后分组名要跟着换 ⇒ 通知 App 重拉。
@@ -794,10 +791,9 @@ async function onProviderSaved(id: string): Promise<void> {
   emit("models-changed");
   providerRefreshes.value++;
   try {
-    if (props.only === "provider") {
-      if (editor === "new") return;
-      await readProviderList();
-    } else await loadProviders();
+    if (props.only === "provider" && editor === "new") return;
+    await readProviderList();
+    if (reads.models.ready || reads.models.pending) void loadModels();
     const current = editProvider.value;
     if (id && editor && editor !== "new" && current && current !== "new"
       && (current.id === editor.id || current.id === id)) {
@@ -816,11 +812,12 @@ async function askDeleteProvider(id: string): Promise<void> {
   try {
     await api.deleteProvider(id);
     if (editProvider.value && editProvider.value !== "new" && editProvider.value.id === id) editProvider.value = null;
-    const refreshing = loadProviders();
+    const refreshing = readProviderList();
     // 顶栏"渠道 / 模型"下拉吃的是 `/models`（另一个读口），得让它也重拉一次。
     // ⚠ `sessions-changed` 是**会话左栏**的刷新（App 里只挂到 refreshSessionsBar）——
     // 别拿它冒充"模型列表已刷新"，那是两件事（我一开始就这么写错了，核过 App 才发现）。
     emit("models-changed");
+    if (reads.models.ready || reads.models.pending) void loadModels();
     await refreshing;
   } catch (e) { routesStatus.value = `删除失败：${errMsg(e)}`; }
   finally { pendingProviderDeletes.delete(id); }
@@ -828,7 +825,7 @@ async function askDeleteProvider(id: string): Promise<void> {
 
 // 会话 tab 动作：进会话关设置面板（App 切；删除也要先确认 —— 与左栏同一个口）。
 function loadSessions(): Promise<void> {
-  return readSetting("sessions", () => api.listSessions(), (data) => { sessions.value = data; }, "拉列表失败");
+  return readSetting("sessions", props.loadSessions, (data) => { sessions.value = data; }, "拉列表失败");
 }
 function gotoSession(id: string): void {
   emit("goto-session", id);
@@ -839,48 +836,56 @@ async function askDropSession(id: string, title: string): Promise<void> {
   pendingSessionDeletes.add(id);
   try {
     await api.deleteSession(id);
-    await loadSessions();
     emit("sessions-changed", id);
+    await loadSessions();
   } catch (e) { sessionMgrStatus.value = `删除失败：${errMsg(e)}`; }
   finally { pendingSessionDeletes.delete(id); }
 }
 
-let settingsStarted = false;
-function loadSettings(): void {
-  if (settingsStarted) return;
-  settingsStarted = true;
-  void loadChat();
-  void loadDefaults();
-  void loadAgents();
-  void loadProviders();
-  void loadSessions();
-  void loadTavernPresets();
-}
+// 只在进入对应页面或编辑器时读取其依赖；离开后保留结果及草稿。
+watch([tab, providerTab, agentNeedsPresets, () => props.only, editProvider], ([page, channelTab, needsPresets, only, editor]) => {
+  const listVisible = channelTab === "list" && !editor && (only !== "provider" || !props.quickProvider);
+  const loads = { chat: loadChat, defaults: loadDefaults, agents: loadAgents, providers: readProviderList,
+    models: loadModels, sessions: loadSessions, tavern: loadTavernPresets };
+  for (const key of requiredSettingsReads(page, listVisible, needsPresets)) ensureRead(key, loads[key]);
+  if (page === "provider" && channelTab === "global") globalRulesVisited.value = true;
+}, { immediate: true });
 onMounted(() => {
   document.addEventListener("keydown", onKey);
-  // 直达编辑器只读渠道；更新页自带自己的请求。
   if (props.only === "provider") void openRequestedProvider();
-  else if (props.only !== "update") loadSettings();
 });
 onUnmounted(() => document.removeEventListener("keydown", onKey));
 function onKey(e: KeyboardEvent): void {
-  if (e.key !== "Escape" || document.querySelector(".confirm-dialog.v-overlay--active")) return;
-  if (tab.value === "agent" && agentNeedsPresets.value && !reads.tavern.ready && !props.escBlocked) {
-    closeAgentEditor();
-    return;
-  }
-  // 二级页（Agent/渠道详情）或外面临时弹窗开着 ⇒ Esc 归它们；一次按键只关一层（踩过：双关）。
-  if (editAgent.value || editSeg.value || editProvider.value || props.escBlocked) return;
-  emit("close");
+  if (e.key !== "Escape" || e.repeat || e.defaultPrevented || props.escBlocked || document.querySelector(".v-overlay.v-overlay--active")) return;
+  handleAppBack();
 }
 
+const agentEditor = useTemplateRef<InstanceType<typeof AgentEditor>>("agentEditor");
+const segmentEditor = useTemplateRef<InstanceType<typeof SegmentEditor>>("segmentEditor");
+const providerEditor = useTemplateRef<InstanceType<typeof ProviderEditor>>("providerEditor");
+const globalRules = useTemplateRef<InstanceType<typeof ModelRulesEditor>>("globalRules");
 function handleAppBack(): void {
-  if (inspectingPreset.value) { inspectingPreset.value = null; return; }
-  if (editProvider.value) { closeProviderEditor(); return; }
-  if (editSeg.value) { closeSegmentEditor(); return; }
-  if (editAgent.value) { closeAgentEditor(); return; }
-  if (tab.value !== "home" && !props.only) { void backToDirectory(); return; }
-  emit("close");
+  const target = settingsBackTarget({
+    page: tab.value, direct: !!props.only, inspector: !!inspectingPreset.value,
+    agentEditor: !!editAgent.value, segmentEditor: !!editSeg.value,
+    providerEditor: !!editProvider.value, providerTab: providerTab.value,
+  });
+  switch (target) {
+    case "inspector": inspectingPreset.value = null; return;
+    case "provider": providerEditor.value?.requestBack(); return;
+    case "segment": segmentEditor.value?.requestBack(); return;
+    case "agent":
+      if (agentEditor.value) agentEditor.value.requestBack();
+      else closeAgentEditor();
+      return;
+    case "rules":
+      if (globalRules.value?.cancelPendingEdit()) return;
+      if (props.only) emit("close");
+      else void backToDirectory();
+      return;
+    case "directory": void backToDirectory(); return;
+    case "close": emit("close");
+  }
 }
 defineExpose({ handleAppBack });
 </script>
@@ -896,8 +901,8 @@ defineExpose({ handleAppBack });
 
     <div ref="settingsBody" class="settings-body">
       <div class="settings-box">
-        <div class="settings-cols" :key="props.only">
-        <SettingsHome v-if="!only && visited.has('home')" v-show="tab === 'home'" ref="settingsHome" @select="openSetting" />
+        <div class="settings-cols">
+        <SettingsHome v-if="visited.has('home')" v-show="!only && tab === 'home'" ref="settingsHome" @select="openSetting" />
         <section v-if="visited.has('chat')" v-show="tab === 'chat'" id="panel-chat" class="panel">
           <RequestLoading v-if="formWaiting.defaults" label="读取新会话默认设置…" />
           <p v-else-if="formError('defaults')" class="status" role="alert">{{ formError('defaults') }}</p>
@@ -987,8 +992,8 @@ defineExpose({ handleAppBack });
           </template>
         </section>
         <section v-if="visited.has('provider')" v-show="tab === 'provider'" id="panel-provider" class="panel">
-          <RequestLoading v-if="providerRefreshes && (editProvider || providerTab === 'list') && !awaitingFirstRead('providers')" label="刷新渠道列表…" />
-          <template v-if="!editProvider">
+          <RequestLoading v-if="providerRefreshes && providerTab === 'list' && !awaitingFirstRead('providers')" label="刷新渠道列表…" />
+          <div v-show="!editProvider || providerTab === 'global'">
             <VTabs v-model="providerTab" class="agent-tabs" density="compact" align-tabs="start">
               <VTab value="list">渠道列表</VTab>
               <VTab value="global">全局模型规则</VTab>
@@ -998,11 +1003,11 @@ defineExpose({ handleAppBack });
             <RequestLoading v-if="awaitingFirstRead('providers')" label="读取渠道列表…" />
             <div v-else class="panel-head">
               <h3>渠道<template v-if="reads.providers.ready">（{{ providers.length }}）</template></h3>
-              <VBtn color="primary" variant="flat" size="small" type="button" @click="editProvider = 'new'">新建渠道</VBtn>
+              <VBtn color="primary" variant="flat" size="small" type="button" @click="startProviderEdit('new')">新建渠道</VBtn>
             </div>
             <ul v-if="providers.length" id="provider-list" class="settings-list" aria-label="渠道">
               <li v-for="p in providers" :key="p.id" class="settings-list-row">
-                <VBtn type="button" variant="text" class="settings-list-entry manage-entry" @click="editProvider = p">
+                <VBtn type="button" variant="text" class="settings-list-entry manage-entry" @click="startProviderEdit(p)">
                   <span class="settings-list-copy">
                     <span class="manage-meta manage-name">
                       <strong>{{ providerDisplayName(p) }}</strong>
@@ -1031,20 +1036,24 @@ defineExpose({ handleAppBack });
             <p v-else-if="quickProviderMissing" class="status" role="alert">所选渠道已不存在，可以从列表选择其他渠道。</p>
             <p v-if="routesStatus" class="status" role="status">{{ routesStatus }}</p>
             </VTabsWindowItem>
-            <VTabsWindowItem value="global">
-              <div id="setting-global-model-rules" tabindex="-1"><ModelRulesEditor @saved="emit('models-changed')" /></div>
+            <VTabsWindowItem value="global" eager>
+              <div v-if="globalRulesVisited" id="setting-global-model-rules" tabindex="-1"><ModelRulesEditor ref="globalRules" @saved="onModelRulesSaved" /></div>
             </VTabsWindowItem>
             </VTabsWindow>
-          </template>
+          </div>
           <ProviderEditor
-            v-else
+            ref="providerEditor"
+            v-if="editProvider"
+            v-show="providerTab === 'list'"
+            :key="providerEditorKey"
+            :visible="tab === 'provider' && providerTab === 'list'"
             :provider="editProvider === 'new' ? null : editProvider"
             :ask="ask"
             @close="closeProviderEditor"
             @saved="onProviderSaved"
-            @model-saved="emit('models-changed')"
+            @model-saved="onModelRulesSaved"
           />
-          <p v-if="editProvider && reads.providers.error" class="status" role="alert">{{ reads.providers.error }}</p>
+          <p v-if="editProvider && providerTab === 'list' && reads.providers.error" class="status" role="alert">{{ reads.providers.error }}</p>
         </section>
         <section v-if="visited.has('agent')" v-show="tab === 'agent'" id="panel-agent" class="panel">
           <p v-if="reads.agents.error" class="status" role="alert">{{ reads.agents.error }}</p>
@@ -1102,6 +1111,7 @@ defineExpose({ handleAppBack });
           </template>
           <AgentEditor
             v-else-if="editAgent"
+            ref="agentEditor"
 			:key="editAgent === 'new' ? `new-${editorReloadKey}` : `${editAgent.id}-${editorReloadKey}`"
             :agent="editAgent === 'new' ? null : editAgent"
 			:conflict="agentConflict"
@@ -1111,7 +1121,6 @@ defineExpose({ handleAppBack });
             :presets="tavernPresets"
             :is-default="editAgent !== 'new' && editAgent?.id === curDefault"
             :ask="ask"
-			:esc-blocked="!!editSeg"
 			:segment-rename="segmentRename"
 			@edit-segment="editAgentSegment"
 			@close="closeAgentEditor"
@@ -1158,6 +1167,8 @@ defineExpose({ handleAppBack });
             <p v-else class="manage-empty">还没有片段，点击「新建片段」创建。</p>
           </template>
           <SegmentEditor
+            ref="segmentEditor"
+            v-else-if="editSeg"
 			:key="segmentEditorKey"
 			:segment="editSeg === 'new' ? null : editSeg"
 			:agents="agents"
@@ -1269,7 +1280,7 @@ defineExpose({ handleAppBack });
       </div>
     </div>
     <TavernInspector
-      v-if="inspectingPreset"
+      v-if="tab === 'tavern' && inspectingPreset"
       :key="inspectingPreset.id"
       :preset="inspectingPreset"
       :segments="segmentsLib"

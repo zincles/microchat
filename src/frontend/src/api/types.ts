@@ -749,6 +749,7 @@ export interface PresetInfo {
 
 export interface ProviderView {
   id: string;
+  local_tool_provider?: string;
   disabled: boolean;
   // 显示别名（空 = 沿用 name / id 的旧回退）。id 才是唯一标识，别名不参与匹配。
   alias: string;
@@ -1096,6 +1097,7 @@ export interface DraftOutgoingRequest extends Pick<CreateSessionRequest,
 
 export interface CreateProviderRequest {
   id: string;
+  local_tool_provider?: string;
   disabled?: boolean;
   name?: string;
   alias?: string;
@@ -1111,6 +1113,7 @@ export interface CreateProviderRequest {
 }
 
 export interface UpdateProviderRequest {
+  local_tool_provider?: string;
   disabled?: boolean;
   new_id?: string;
   name?: string;

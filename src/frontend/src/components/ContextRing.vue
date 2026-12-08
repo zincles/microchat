@@ -26,6 +26,7 @@ const props = defineProps<{
   requestOverrides?: Record<string, unknown> | null;
   contextUsage: ContextUsage | null;
   macroReport: MacroReport | null;
+  taskBoard: TaskBoard | null;
   macrosLoading?: boolean;
   macrosError?: string;
   savingOverrides?: boolean;
@@ -142,7 +143,7 @@ function macroLabel(name: string): string { return `{{${name}}}`; }
 // ⚠ 这格是 `/tasks` 的**唯一**落点（从前输入框上方那行小字**已经删掉**）：同一个数字住两处，
 //   只会让两处都可能过期 —— 那是 2026-10-28 状态行搬进环的浮板时定下的规矩，别再犯。
 // ⚠ 0 个时环心不显示数字（2026-11-02 用户定），环本身仍在、不转；有任务才出现数字。
-const tasks = ref<TaskBoard | null>(null);
+const tasks = computed(() => props.taskBoard);
 const taskRunning = computed(() => tasks.value?.running ?? 0);
 // 浮板只列**正在跑**的（2026-11-02 用户定：这个 tab 是「正在运行的任务」）。
 // 后端已把跑着的排前面；最多 12 条，避免面板被历史记录撑长。
@@ -228,8 +229,6 @@ const taskGroups = computed<Array<{ key: string; label: string; items: TaskRow[]
   return [...buckets.values()].sort((a, b) => (a.key === "llm" ? 0 : 1) - (b.key === "llm" ? 0 : 1));
 });
 
-// setTasks：App 轮询 `/tasks` 喂进来（取不到就传 null ⇒ 帽子归 0、浮板说"读不到"）。
-function setTasks(board?: TaskBoard | null): void { tasks.value = board ?? null; }
 
 // —— 连接 / 助手 / 相位（2026-10-28 用户定："已连接 v0.1.0｜默认助手｜idle 这个也塞那个环的面板里"）——
 // 从前它是输入框上方那行小字。搬进面板之后**分三行**给（而不是拼成一句话）：
@@ -256,7 +255,7 @@ function openWorkflow(): void {
   ctxOpen.value = false;
   emit("open-workflow");
 }
-defineExpose({ setStatus, setTasks, setOverridesSaved });
+defineExpose({ setStatus, setOverridesSaved });
 </script>
 
 <template>

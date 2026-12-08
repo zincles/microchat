@@ -27,6 +27,7 @@ test("agents library coalesces reads and leaves snapshots intact on 304", async 
 	});
 	const a = resource.refresh();
 	const b = resource.refresh();
+	await Promise.resolve();
 	assert.equal(calls, 1);
 	first.resolve({ data: snapshot("first"), etag: "tag-1" });
 	await Promise.all([a, b]);
@@ -52,6 +53,7 @@ test("invalidation during a read queues a request and discards the pre-change re
 		},
 	});
 	const initial = resource.refresh();
+	await Promise.resolve();
 	resource.invalidate();
 	before.resolve({ data: snapshot("stale"), etag: "old-tag" });
 	await secondRequest.promise;
@@ -96,4 +98,23 @@ test("failed reads retain the cache and a later refresh retries", async () => {
 	await resource.refresh();
 	assert.equal(calls, 3);
 	assert.equal(resource.snapshot.value?.agents[0]?.id, "updated");
+});
+
+test("已失效的请求报错时，打开设置仍等待新快照", async () => {
+  const before = Promise.withResolvers<{ data: AgentsConfig; etag: string | null }>();
+  let reads = 0;
+  const library = createAgentsLibraryResource({
+    async agentsSnapshot() {
+      if (++reads === 1) return before.promise;
+      return { data: snapshot("updated"), etag: "updated-tag" };
+    },
+  });
+  const opened = library.refresh();
+  await Promise.resolve();
+  library.invalidate();
+  const settings = library.refresh();
+  before.reject(new Error("旧请求失败"));
+  await Promise.all([opened, settings]);
+  assert.equal(reads, 2);
+  assert.equal(library.snapshot.value?.agents[0].id, "updated");
 });

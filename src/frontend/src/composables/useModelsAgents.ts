@@ -1,37 +1,31 @@
-import { computed, shallowRef } from "vue";
-import type { ModelListItem } from "../api/types.ts";
+import { computed } from "vue";
+import type { ModelsLibrary } from "./modelsLibrary.ts";
 import { groupModelsByProvider, modelOption } from "../utils/format.ts";
 import type { AgentsLibraryResource } from "./agentsLibrary.ts";
 
 interface UseModelsAgentsOptions {
-  api: { models(): Promise<ModelListItem[]> };
+  models: ModelsLibrary;
   agentsLibrary: AgentsLibraryResource;
   toast: (text: string, kind?: string) => void;
 }
 
-export function useModelsAgents({ api, agentsLibrary, toast }: UseModelsAgentsOptions) {
+export function useModelsAgents({ models, agentsLibrary, toast }: UseModelsAgentsOptions) {
   const vueAgents = computed(() => agentsLibrary.snapshot.value?.agents ?? []);
-  const vueModels = shallowRef<ModelListItem[]>([]);
+  const vueModels = computed(() => models.snapshot.value ?? []);
   const modelGroups = computed(() => groupModelsByProvider(vueModels.value).map((group) => ({
     provider: group.provider,
     items: group.items.map(modelOption),
   })));
-  let modelsLoaded = false;
-  let modelsInflight: Promise<ModelListItem[]> | null = null;
+  let observing: Promise<void> | null = null;
 
   function fillModelSelect(force = false): void {
-    if (modelsInflight && !force) return;
-    const request = api.models();
-    modelsInflight = request;
-    void request.then((models) => {
-      if (modelsInflight !== request) return;
-      vueModels.value = models;
-      modelsLoaded = true;
-    }).catch((err: unknown) => {
-      if (modelsInflight === request && (!modelsLoaded || force)) {
+    if (observing && !force) return;
+    const request = models.refresh(force).then(() => {}).catch((err: unknown) => {
+      if (observing === request && (models.snapshot.value === null || force)) {
         toast(`模型列表失败：${err instanceof Error ? err.message : String(err)}`, "error");
       }
-    }).finally(() => { if (modelsInflight === request) modelsInflight = null; });
+    }).finally(() => { if (observing === request) observing = null; });
+    observing = request;
   }
 
   function fillAgentSelect(): void {

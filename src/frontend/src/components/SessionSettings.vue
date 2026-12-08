@@ -5,19 +5,22 @@
 import { ref, computed, watch } from "vue";
 import { VBtn, VTextField, VSelect, VTextarea } from "vuetify/components";
 import { sharedApi } from "../utils/prefs.ts";
+import type { AgentsLibraryResource } from "../composables/agentsLibrary.ts";
+import { modelsLibrary } from "../composables/modelsLibrary.ts";
 import { groupModelsByProvider, modelKey, parseModelKey, modelOption, agentOption } from "../utils/format.ts";
 import ModalShell from "./ModalShell.vue";
 import RequestLoading from "./RequestLoading.vue";
-import type { ModelChoice } from "../utils/format.ts";
 import type { Session, UpdateSessionRequest } from "../api/types.ts";
 
 const props = defineProps<{
   sessionId: string;
+  agentsLibrary: AgentsLibraryResource;
+  loadSession: (id: string) => Promise<Session>;
   saveSession: (id: string, body: UpdateSessionRequest) => Promise<Session>;
 }>();
 const emit = defineEmits<{ close: []; renamed: [session: Session] }>();
 
-const api = sharedApi();
+const models = modelsLibrary(sharedApi());
 
 const info = ref<Session | null>(null);
 const title = ref("");
@@ -25,19 +28,17 @@ const modelValue = ref("");
 const agentValue = ref("");
 const sysPrompt = ref("");
 const sysPromptPh = ref("");
-const modelGroups = ref<Array<{ provider: string; items: ModelChoice[] }>>([]);
-const agents = ref<Array<{ id: string; label: string; kind?: string }>>([]);
 const status = ref("");
 const loading = ref(true);
 const loadError = ref("");
 const saving = ref(false);
 let loadSeq = 0;
-const modelChoices = computed(() => modelGroups.value.flatMap((g) => g.items.map((m) => ({
-  label: `${g.provider} / ${m.label}`,
-  value: m.value,
-}))));
-const agentChoices = computed(() => agents.value
-  .map((a) => ({ label: a.label, value: a.id })));
+const modelChoices = computed(() => groupModelsByProvider(models.snapshot.value ?? []).flatMap((g) => g.items.map((item) => {
+  const option = modelOption(item);
+  return { label: `${g.provider} / ${option.label}`, value: option.value };
+})));
+const agentChoices = computed(() => (props.agentsLibrary.snapshot.value?.agents ?? []).map(agentOption)
+  .map((agent) => ({ label: agent.label, value: agent.id })));
 
 async function load(): Promise<void> {
   const sid = props.sessionId;
@@ -48,17 +49,13 @@ async function load(): Promise<void> {
   status.value = "";
   info.value = null;
   try {
-    const [sessions, models, data] = await Promise.all([api.listSessions(), api.models(), api.agents()]);
+    const [found] = await Promise.all([props.loadSession(sid), models.refresh(), props.agentsLibrary.refresh()]);
     if (current !== loadSeq || sid !== props.sessionId) return;
-    const found = sessions.find((s) => s.id === sid);
-    if (!found) throw new Error("找不到这条会话");
     title.value = found.title;
     modelValue.value = found.provider && found.model ? modelKey(found.provider, found.model) : "";
     agentValue.value = found.agent_id ?? "";
     sysPrompt.value = found.system_prompt ?? "";
     sysPromptPh.value = found.system_prompt ? "" : "留空 = 使用智能体的设置";
-    modelGroups.value = groupModelsByProvider(models).map((g) => ({ provider: g.provider, items: g.items.map((m) => modelOption(m)) }));
-    agents.value = (data.agents ?? []).map((a) => ({ ...agentOption(a), kind: a.kind }));
     info.value = found;
   } catch (e: unknown) {
     if (current === loadSeq) loadError.value = `载入失败：${e instanceof Error ? e.message : String(e)}`;

@@ -47,6 +47,8 @@ import { useOverlayLayout } from "./composables/useOverlayLayout.ts";
 import { useSettingsView } from "./composables/useSettingsView.ts";
 import { provideChatMenus } from "./composables/useChatMenu.ts";
 import { useModelsAgents } from "./composables/useModelsAgents.ts";
+import { modelsLibrary } from "./composables/modelsLibrary.ts";
+import { useFlowTrace } from "./composables/useFlowTrace.ts";
 import { createAgentsLibraryResource } from "./composables/agentsLibrary.ts";
 import { useAppUpdate } from "./composables/useAppUpdate.ts";
 import { useSessionWindow } from "./composables/useSessionWindow.ts";
@@ -62,7 +64,7 @@ import type { LiveSessionEvent } from "./api/types.ts";
 import { useSessionActions } from "./composables/useSessionActions.ts";
 import { useSessionIndex } from "./composables/useSessionIndex.ts";
 import type {
-  CreateImageRequest, CreateSessionRequest, DeletionPlan, FlowActiveNode, FlowRunTrace, Message,
+  CreateImageRequest, CreateSessionRequest, DeletionPlan, FlowRunTrace, Message,
   RunnerConversationTarget, RunnerConversationView, RunnerProjectAction, SessionStatus, SessionView, TurnStatus,
   Session, UpdateSessionRequest,
 } from "./api/types.ts";
@@ -104,6 +106,7 @@ const toast = (t: string, k = "") => toastRef.value?.push(t, k);
 provide("toast", toast);
 // 任务面板轮询：busyIds 给左栏，快照给输入栏圆环；取消时对齐两族重摇。
 const {
+  taskBoard,
   busyIds,
   cancelingTasks,
   refreshTasks,
@@ -114,7 +117,6 @@ const {
 } = useTasks({
   api,
   toast,
-  contextRingRef,
   onCanceled: () => { void refreshRerolls(); },
 });
 
@@ -315,7 +317,7 @@ const { inputPreview, compactInfo, compactPreviewLoading, resetPreviews, preview
 watch(inputPreviewEnabled, (enabled) => { if (enabled) refreshPreview(); });
 
 const { vueAgents, vueModels, modelGroups, fillModelSelect, fillAgentSelect, agentLabelOf, refreshAgents } = useModelsAgents({
-  api, agentsLibrary, toast,
+  models: modelsLibrary(api), agentsLibrary, toast,
 });
 const selectedModel = computed(() => {
   const { provider, model } = sessionInfo.value;
@@ -335,7 +337,6 @@ watch(persistedSession, (next, previous) => {
       JSON.stringify(next.request_overrides) === JSON.stringify(previous.request_overrides)) return;
   refreshContext(next.id);
   refreshPreview();
-  void refreshFlowCalls();
 });
 
 async function selectSessionModel(value: string): Promise<void> {
@@ -818,22 +819,27 @@ const agentGreeting = computed(() => {
 // FlowAgent 暂不共用普通 Agent 的上下文面板；新的节点面板另行设计。
 const currentAgent = computed(() => vueAgents.value.find((x) => x.id === sessionInfo.value.agent_id) ?? null);
 const currentAgentIsFlow = computed(() => currentAgent.value?.kind === "flow");
-const flowCalls = ref(0);
-const flowActiveNodes = ref<FlowActiveNode[]>([]);
-let flowCallsTimer: number | null = null;
-let flowCallsPollEpoch: number | null = null;
-// 调试打印节点的 Toast 在 App 层轮询，不依赖用户先打开「工作流」页。
-let flowDebugSession = "";
+const flowSessionId = computed(() => currentAgentIsFlow.value ? sessionID.value : null);
+const { state: flowExecution, refresh: refreshFlowTrace } = useFlowTrace(() => flowSessionId.value, api.flowRun);
+const flowCalls = computed(() => flowExecution.value.trace?.active_llm_calls ?? (flowExecution.value.trace?.active_node_id ? 1 : 0));
+const flowActiveNodes = computed(() => flowExecution.value.trace?.active_nodes ?? []);
+// 调试输出与画布和输入栏来自同一份执行快照。
 let flowDebugRun = -1;
 let flowDebugOpenedAt = 0;
 let flowDebugReady = false;
-let seenFlowDebug = new Set<string>();
+const seenFlowDebug = new Set<string>();
+watch(flowSessionId, () => {
+  flowDebugRun = -1;
+  flowDebugOpenedAt = Date.now();
+  flowDebugReady = false;
+  seenFlowDebug.clear();
+}, { flush: "sync" });
 function notifyFlowDebug(trace: FlowRunTrace | null): void {
   if (!trace) return;
   const startedAt = Number(trace.started_at ?? 0);
   if (startedAt !== flowDebugRun) {
     flowDebugRun = startedAt;
-    seenFlowDebug = new Set<string>();
+    seenFlowDebug.clear();
   }
   for (const step of trace.steps ?? []) {
     if (step.type !== "debug" || step.debug === undefined) continue;
@@ -848,36 +854,7 @@ function notifyFlowDebug(trace: FlowRunTrace | null): void {
   }
   flowDebugReady = true;
 }
-async function refreshFlowCalls(): Promise<void> {
-  if (draft.value || !sessionID.value || !currentAgentIsFlow.value) {
-    flowCalls.value = 0; flowActiveNodes.value = [];
-    flowDebugSession = ""; flowDebugRun = -1; flowDebugReady = false; seenFlowDebug = new Set<string>();
-    return;
-  }
-  const sid = sessionID.value;
-  const my = epoch;
-  if (flowCallsPollEpoch === my) return;
-  flowCallsPollEpoch = my;
-  if (sid !== flowDebugSession) {
-    flowDebugSession = sid;
-    flowDebugRun = -1;
-    flowDebugOpenedAt = Date.now();
-    flowDebugReady = false;
-    seenFlowDebug = new Set<string>();
-  }
-  try {
-    const trace = await api.flowRun(sid);
-    if (my === epoch && currentAgentIsFlow.value) {
-      flowCalls.value = Number(trace?.active_llm_calls ?? (trace?.active_node_id ? 1 : 0));
-      flowActiveNodes.value = trace?.active_nodes ?? [];
-      notifyFlowDebug(trace);
-    }
-  } catch {
-    if (my === epoch && currentAgentIsFlow.value) { flowCalls.value = 0; flowActiveNodes.value = []; }
-  } finally {
-    if (flowCallsPollEpoch === my) flowCallsPollEpoch = null;
-  }
-}
+watch(flowExecution, ({ trace }) => notifyFlowDebug(trace));
 const draftAgentName = computed(() => agentLabelOf(sessionInfo.value.agent_id) || "默认助手");
 const macroValues = computed(() => {
   macroRev.value; // 依赖：prefs/agent 变化时重算
@@ -1241,7 +1218,6 @@ async function startDraft() {
   }
   if (d) fallbackDraftAgent.value = d.agent ?? "";
   refreshStatusline("idle");
-  void refreshFlowCalls();
   refreshRerolls();
   refreshPreview();
 }
@@ -1282,6 +1258,16 @@ async function refreshSessionsBar(): Promise<SessionView[] | null> {
 async function patchSession(id: string, body: UpdateSessionRequest, optimistic?: Partial<Session>): Promise<Session> {
   try { return await sessionIndex.patch(id, body, optimistic); }
   finally { void refreshSessionsBar(); }
+}
+
+async function loadSettingsSessions(): Promise<SessionView[]> {
+  return await sessionIndex.refresh() ?? sessionIndex.persisted.value;
+}
+
+async function loadSettingsSession(id: string): Promise<Session> {
+  const found = (await loadSettingsSessions()).find((item) => item.id === id);
+  if (!found) throw new Error("找不到这条会话");
+  return found;
 }
 async function enterSession(id: string, preloaded: SessionView[] | null = null, preloadedStatus?: Promise<SessionStatus | null>): Promise<void> {
   activeChatMenu.value = null;
@@ -1435,7 +1421,12 @@ const { runCommand } = useCommands({
   vueMessages,
   startDraft,
   enterSession,
-  fillModelSelect,
+  listSessions: loadSettingsSessions,
+  fillModelSelect: () => fillModelSelect(true),
+  listAgents: async () => {
+    await refreshAgents();
+    return vueAgents.value;
+  },
   compactNow,
   rerollNow: () => currentAgentIsFlow.value ? regenerateNow() : rerollNow(),
   askDeleteSession,
@@ -1664,6 +1655,8 @@ const { onlineClients } = useLiveSync({
   onForeground: (hadHiddenChanges: boolean) => {
     runnersRevision.value++;
     void agentsLibrary.refresh().catch(() => {});
+    fillModelSelect();
+    void refreshFlowTrace();
     if (hadHiddenChanges) sessionIndex.invalidate();
     void resyncOnForeground();
   },
@@ -1707,8 +1700,6 @@ function returnWithinApp(): void {
 onMounted(() => {
   installSidePanels();
   startTasksPolling();
-  flowCallsTimer = window.setInterval(() => { void refreshFlowCalls(); }, 700);
-  void refreshFlowCalls();
   // 键盘缩小视觉视口时，消息窗口只在本来贴尾的情况下继续跟随。
   uninstallViewportFit = installViewportFit();
   installOverlayLayout();
@@ -1731,7 +1722,6 @@ onUnmounted(() => {
 
   clearTimeout(previewTimer);
   stopTasksPolling();
-  if (flowCallsTimer !== null) { clearInterval(flowCallsTimer); flowCallsTimer = null; }
   uninstallOverlayLayout();
   uninstallSidePanels();
   liveSyncDisposed = true;
@@ -1975,6 +1965,7 @@ onUnmounted(() => {
           :flow="currentAgentIsFlow"
           :flow-calls="flowCalls"
           :flow-active-nodes="flowActiveNodes"
+          :task-board="taskBoard"
           :session-id="loadingSession ? '' : sessionInfo.id"
           :request-overrides="sessionInfo.request_overrides"
           :context-usage="contextUsage"
@@ -2011,6 +2002,7 @@ onUnmounted(() => {
       :default-blocks="compactDefault"
       :flow="currentAgentIsFlow"
       :agent="currentAgent"
+      :flow-execution="flowExecution"
       :wire="outgoingWire"
       :preview-loading="loadingSession || outgoingLoading"
       :preview-error="outgoingError"
@@ -2021,7 +2013,6 @@ onUnmounted(() => {
       :compact-preview-loading="compactPreviewLoading"
       :compact-starting="compactStarting"
       :undo-loading-id="undoSummaryAction?.loading ? undoSummaryAction.id : null"
-      @flow-saved="refreshAgents"
       @edit-flow-agent="openAgentFlow"
       @compact="(n) => compactNow(n ?? undefined)"
       @compact-payload="previewCompactPayload"
@@ -2042,6 +2033,7 @@ onUnmounted(() => {
         :ask="askConfirm"
         :esc-blocked="!!sessionSettingsId"
         :agents-library="agentsLibrary"
+        :load-sessions="loadSettingsSessions"
         @close="closeSettings"
         @sessions-changed="onManagedSessionsChanged"
         @models-changed="onModelsChanged"
@@ -2082,6 +2074,8 @@ onUnmounted(() => {
     <SessionSettings
       v-if="sessionSettingsId"
       :session-id="sessionSettingsId"
+      :load-session="loadSettingsSession"
+      :agents-library="agentsLibrary"
       :save-session="patchSession"
       @close="sessionSettingsId = null"
       @renamed="(saved) => { if (sessionSettingsId === saved.id) sessionSettingsId = null; }"

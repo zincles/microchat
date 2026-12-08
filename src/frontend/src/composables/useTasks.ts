@@ -6,42 +6,52 @@
 //   ③ 取消原子任务 / 队列，并让重摇两族当场对齐。
 //
 // `canceled:false` 不是错误（刚好跑完 / 压根不能停）—— 补刷一次面板，那一行自己会消失。
-import { readonly, ref, shallowReactive, type Ref } from "vue";
+import { computed, readonly, shallowRef, shallowReadonly, shallowReactive } from "vue";
 import type { Queue, TaskBoard } from "../api/types.ts";
 import { busySessionIds } from "../utils/tasks.ts";
 
 const TASKS_POLL_MS = 2000;
 
 interface TasksApi {
-  tasks(): Promise<TaskBoard>;
+  tasks(signal?: AbortSignal): Promise<TaskBoard>;
   cancelTask(id: string): Promise<{ canceled: boolean }>;
   cancelQueue(id: string): Promise<Queue>;
-}
-interface ContextRingSink {
-  setTasks(board: TaskBoard | null): void;
 }
 interface UseTasksOptions {
   api: TasksApi;
   toast: (text: string, kind?: string) => void;
-  contextRingRef: Ref<ContextRingSink | null>;
   onCanceled?: () => void;
 }
 
-export function useTasks({ api, toast, contextRingRef, onCanceled }: UseTasksOptions) {
-  const busyIds = ref<string[]>([]);
+export function useTasks({ api, toast, onCanceled }: UseTasksOptions) {
+  const taskBoard = shallowRef<TaskBoard | null>(null);
+  const busyIds = computed(() => taskBoard.value ? busySessionIds(taskBoard.value) : []);
   const cancelingTasks = shallowReactive(new Set<string>());
-  let timer: ReturnType<typeof setInterval> | null = null;
+  let timer: ReturnType<typeof setInterval> | undefined;
+  let pending: AbortController | undefined;
+  let refreshQueued = false;
 
-  async function refreshTasks(): Promise<void> {
+  async function refreshTasks(afterChange = true): Promise<void> {
+    if (!timer) return;
+    if (pending) {
+      refreshQueued ||= afterChange;
+      return;
+    }
+    const request = new AbortController();
+    pending = request;
     try {
-      const board = await api.tasks();
-      contextRingRef.value?.setTasks(board);
-      // 左栏的忙碌标记与输入栏圆环来自同一个快照。
-      busyIds.value = busySessionIds(board);
+      const board = await api.tasks(request.signal);
+      if (pending === request && !refreshQueued) taskBoard.value = board;
     } catch {
-      // 读不到 ⇒ 面板说"读不到"，左栏**不能**继续挂着上一拍的环（那会是一条永远转的假象）。
-      contextRingRef.value?.setTasks(null);
-      busyIds.value = [];
+      if (pending === request && !refreshQueued) taskBoard.value = null;
+    } finally {
+      if (pending === request) {
+        pending = undefined;
+        if (refreshQueued) {
+          refreshQueued = false;
+          void refreshTasks(false);
+        }
+      }
     }
   }
 
@@ -77,15 +87,17 @@ export function useTasks({ api, toast, contextRingRef, onCanceled }: UseTasksOpt
   }
 
   function startPolling(): void {
-    refreshTasks();
-    timer = setInterval(refreshTasks, TASKS_POLL_MS);
+    if (timer) return;
+    timer = setInterval(() => { void refreshTasks(false); }, TASKS_POLL_MS);
+    void refreshTasks(false);
   }
   function stopPolling(): void {
-    if (timer) {
-      clearInterval(timer);
-      timer = null;
-    }
+    clearInterval(timer);
+    timer = undefined;
+    pending?.abort();
+    pending = undefined;
+    refreshQueued = false;
   }
 
-  return { busyIds, cancelingTasks: readonly(cancelingTasks), refreshTasks, cancelTask, cancelQueue, startPolling, stopPolling };
+  return { taskBoard: shallowReadonly(taskBoard), busyIds, cancelingTasks: readonly(cancelingTasks), refreshTasks, cancelTask, cancelQueue, startPolling, stopPolling };
 }

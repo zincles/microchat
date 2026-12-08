@@ -10,9 +10,7 @@ import type { AppRow, EditableSummary, PickerItem } from "../types/app.ts";
 import type { ChatSummary } from "../utils/chatrows.ts";
 
 interface CommandApi {
-  listSessions(): Promise<SessionView[]>;
   providers(): Promise<ProviderView[]>;
-  agents(): Promise<Agent[] | { agents?: Agent[] }>;
   listSummaries(id: string): Promise<Summary[]>;
   rerollSwitch(id: string, idx: number): Promise<unknown>;
 }
@@ -33,7 +31,9 @@ export interface CommandsDeps {
   vueMessages: Ref<AppRow[]>;
   startDraft: () => Promise<void>;
   enterSession: (id: string) => Promise<void>;
+  listSessions: () => Promise<SessionView[]>;
   fillModelSelect: () => unknown;
+  listAgents: () => Promise<Agent[]>;
   compactNow: (blocks?: number | null) => Promise<void>;
   rerollNow: (targetId?: string | null) => Promise<void>;
   askDeleteSession: (id: string) => Promise<void>;
@@ -47,7 +47,7 @@ export interface CommandsDeps {
 
 export function useCommands({
   api, toast, overlaysRef, getSessionID, getEpoch, isDraft, isFlow, vueMessages, startDraft, enterSession,
-  fillModelSelect, compactNow, rerollNow, askDeleteSession, stopCurrent, resend, reloadWindow,
+  listSessions, fillModelSelect, listAgents, compactNow, rerollNow, askDeleteSession, stopCurrent, resend, reloadWindow,
   openMessageEditor, openSummaryEdit, deleteMessagesFlow,
 }: CommandsDeps) {
   const runners: Record<string, (args: string[]) => Promise<unknown>> = {
@@ -56,7 +56,7 @@ export function useCommands({
       await startDraft();
     },
     resume: async () => {
-      const list = await api.listSessions();
+      const list = await listSessions();
       overlaysRef.value?.showPicker(
         "选会话（resume）",
         list.map((s) => ({ label: `${s.title || "(无标题)"} [${s.messages}条]`, value: s.id })),
@@ -69,8 +69,7 @@ export function useCommands({
       overlaysRef.value?.showPicker("providers", rows.map((r) => ({ label: r.name ?? r.id, value: r })), () => {});
     },
     agents: async () => {
-      const data = await api.agents();
-      const rows = Array.isArray(data) ? data : (data.agents ?? []);
+      const rows = await listAgents();
       overlaysRef.value?.showPicker("agents", rows.map((r) => ({ label: r.name ?? r.id, value: r })), () => {});
     },
     compact: async (args) => {

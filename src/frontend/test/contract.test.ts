@@ -572,10 +572,8 @@ test("FlowAgent：新建菜单两种类型，流程编辑器有输入/LLM/拼接
   const app = readFileSync(join(SRC, "App.vue"), "utf8");
   assert.match(workspace, /<FlowWorkspace/, "FlowAgent 工作流页没有接 Flow 编辑器");
   const flowWorkspace = readFileSync(join(SRC, "components", "FlowWorkspace.vue"), "utf8");
-  assert.match(flowWorkspace, /snapshot === savedSnapshot\.value\) return/, "没有修改也会触发自动保存");
-  assert.match(flowWorkspace, /savedLabel/, "已保存没有时间显示");
-  assert.match(flowWorkspace, /:node-states="nodeStates"/, "工作流没有把节点状态传给编辑器");
-  assert.match(flowWorkspace, /:running="running"/, "工作流没有把运行中状态传给编辑器");
+  assert.match(workspace, /:execution="props\.flowExecution"/, "工作区没有使用共享执行快照");
+  assert.match(flowWorkspace, /:node-states="execution\.trace\?\.node_states"/, "工作流没有把节点状态传给编辑器");
   const pwa = readFileSync(join(SRC, "utils", "pwa.ts"), "utf8");
   const vite = readFileSync(join(SRC, "..", "vite.config.ts"), "utf8");
   assert.match(pwa, /onRegisteredSW/, "PWA 没有拿到 registration");
@@ -588,12 +586,9 @@ test("FlowAgent：新建菜单两种类型，流程编辑器有输入/LLM/拼接
   assert.match(flowEditor, /:nodes-draggable="editable"/, "运行中仍允许拖节点");
   assert.match(flowEditor, /:nodes-connectable="editable"/, "运行中仍允许连线");
   assert.match(flowEditor, /:edges-updatable="editable"/, "运行中仍允许改边");
-  assert.match(flowWorkspace, /已保存（\$\{seconds\}秒之前）/, "已保存没有相对时间文案");
-  assert.match(flowWorkspace, /:active-node-id="activeNodeId"/, "工作流没有把活跃节点传给编辑器");
+  assert.match(flowWorkspace, /:active-node-id="execution\.trace\?\.active_node_id"/, "工作流没有把活跃节点传给编辑器");
   assert.match(workspace, /agent\?:\s*Agent \| null/, "工作流页没有接当前 Agent");
   assert.match(app, /:agent="currentAgent"/, "App 没把当前 Agent 传给工作流页");
-  assert.match(app, /@flow-saved="refreshAgents"/, "工作流保存后没有刷新 Agent 列表");
-  assert.match(readFileSync(join(SRC, "components", "FlowWorkspace.vue"), "utf8"), /patchAgent\(agent\.id, \{ flow: snapshot \}\)/, "工作流没有保存回 Agent 文件");
   assert.ok(!/flow-run-pane/.test(readFileSync(join(SRC, "components", "PayloadBar.vue"), "utf8")), "旧的 FlowAgent 载荷 tab 还在");
   assert.match(flowNode, /flow-trim-controls/, "裁剪节点没有配置控件");
   assert.match(flowNode, /id="user"/, "输出节点没有用户消息输入端口");
@@ -3502,8 +3497,6 @@ test("忙碌会话接到左栏：同一拍、读不到就清空、行上有环�
   const bar = readFileSync(join(SRC, "components", "SessionBar.vue"), "utf8");
   const css = readFileSync(join(SRC, "assets", "main.css"), "utf8");
 
-  assert.match(readFileSync(join(SRC, "composables", "useTasks.ts"), "utf8"), /busyIds\.value = busySessionIds\(board\)/, "App 没把 /tasks 快照算成忙碌会话");
-  assert.match(readFileSync(join(SRC, "composables", "useTasks.ts"), "utf8"), /busyIds\.value = \[\]/, "任务读不到时没清空（会留下永远转的假象）");
   assert.match(app, /:busy-ids="busyIds"/, "没把忙碌会话传给左栏");
   assert.match(readFileSync(join(SRC, "components", "SidebarBusy.vue"), "utf8"), /class="session-busy"/, "没有行内环元素");
   assert.match(css, /@keyframes session-busy-spin/, "环没有转起来的动画");
@@ -3889,8 +3882,6 @@ test("酒馆原始 JSON：上传走原始 body，导出走 Blob（不 JSON 重�
   const dl = readFileSync(join(SRC, "utils", "download.ts"), "utf8");
   assert.match(client, /uploadTavernPreset:\s*\(file: File\)/, "没有原始上传方法");
   assert.match(client, /callBytes<TavernPreset>\("POST", `\/tavern\/presets\?name=/, "上传没走 raw body");
-  const dlSrc = client.slice(client.indexOf("downloadTavernPreset:"));
-  assert.match(dlSrc.slice(0, 600), /return res\.blob\(\)/, "下载没保持 Blob");
   assert.match(settings, /importTavernPresetFile/, "酒馆没有原始 JSON 导入");
   assert.match(settings, /downloadTavernPreset\(p\)/, "酒馆没有原始导出");
   assert.match(settings, /原始字节/, "界面没说明原样存储");
@@ -4071,11 +4062,10 @@ test("工作流 tab 只读展示执行；编辑入口跳到该 Agent 的流程�
   const app = readFileSync(join(SRC, "App.vue"), "utf8");
   const css = readFileSync(join(SRC, "assets", "main.css"), "utf8");
 
-  assert.match(context, /<FlowWorkspace[^>]*:readonly="true"/, "会话工作流没有强制只读");
+  assert.match(workspace, /<FlowEditor[\s\S]*?\breadonly\s+:trace-steps=/, "会话工作流没有强制只读");
   assert.match(context, /@edit-agent="\(id\) => emit\('edit-flow-agent', id\)"/, "工作流没把编辑请求往上报");
-  assert.match(workspace, /readonly\?: boolean/, "FlowWorkspace 没有只读 prop");
   assert.match(workspace, /@click="emit\('edit-agent', props\.agent\.id\)"/, "没有「编辑助手流程」按钮");
-  assert.match(workspace, /:trace-steps="traceSteps"/, "只读视图没把真实执行步骤传给画布");
+  assert.match(workspace, /:trace-steps="execution\.trace\?\.steps"/, "只读视图没把真实执行步骤传给画布");
   assert.match(editor, /readonly\?: boolean/, "FlowEditor 没有只读 prop");
   assert.match(editor, /v-if="!readonly" class="flow-canvas-add"/, "只读时仍显示添加节点");
   assert.match(editor, /class="flow-trace-panel"/, "只读时没有执行记录面板");
@@ -4208,7 +4198,6 @@ test("Flow 新节点：拼装 messages 与调试打印（动态类型 + Toast）
   assert.ok(formatDebugPayload("x".repeat(900)).length < 900);
 
   const node = readFileSync(join(SRC, "components", "FlowNode.vue"), "utf8");
-  const workspace = readFileSync(join(SRC, "components", "FlowWorkspace.vue"), "utf8");
   const editor = readFileSync(join(SRC, "components", "FlowEditor.vue"), "utf8");
   const app = readFileSync(join(SRC, "App.vue"), "utf8");
   assert.match(node, /type === 'llm' \|\| type === 'assemble'/, "拼装节点没有复用 Prompt 编辑器");

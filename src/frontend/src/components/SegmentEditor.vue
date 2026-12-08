@@ -2,7 +2,7 @@
 // 提示词段编辑器（设置 →「提示词」tab 内的二级页，列表 ⇄ 详情就地切换）：
 // id（改名 = 所有 agent 的引用一起搬）/ 正文 / 被谁引用 / 删除（有引用 ⇒ 后端拒，先摘引用）。
 import { VBtn, VTextField, VTextarea } from "vuetify/components";
-import { ref, shallowRef, onMounted, onUnmounted } from "vue";
+import { ref, shallowRef, onUnmounted } from "vue";
 import { sharedApi } from "../utils/prefs.ts";
 import SettingsBack from "./SettingsBack.vue";
 import type { Agent, Segment, UpdateSegmentRequest } from "../api/types.ts";
@@ -110,12 +110,11 @@ function finishEdit(rename?: { oldId: string; newId: string }): void {
   emit("close");
 }
 
-onMounted(() => document.addEventListener("keydown", onKey));
 onUnmounted(() => {
   active = false;
-  document.removeEventListener("keydown", onKey);
 });
-function onKey(e: KeyboardEvent): void { if (e.key === "Escape" && !action.value) emit("close"); }
+function requestBack(): void { if (!action.value) emit("close"); }
+defineExpose({ requestBack });
 </script>
 
 <template>
