@@ -6,7 +6,7 @@ import type { Ref } from "vue";
 import { COMMAND_META } from "../utils/commands.ts";
 import { deletionPlanSummary } from "../utils/format.ts";
 import type { Agent, DeletionPlan, ProviderView, SessionView, Summary } from "../api/types.ts";
-import type { AppRow, ConfirmOptions, EditableSummary, PickerItem } from "../types/app.ts";
+import type { AppRow, EditableSummary, PickerItem } from "../types/app.ts";
 import type { ChatSummary } from "../utils/chatrows.ts";
 
 interface CommandApi {
@@ -15,13 +15,11 @@ interface CommandApi {
   agents(): Promise<Agent[] | { agents?: Agent[] }>;
   listSummaries(id: string): Promise<Summary[]>;
   rerollSwitch(id: string, idx: number): Promise<unknown>;
-  deleteSession(id: string): Promise<unknown>;
 }
 
 interface OverlaySink {
   showPicker(title: string, items: PickerItem[], action: (item: PickerItem) => void): void;
   hidePalette(): void;
-  confirmAsk(text: string, options?: ConfirmOptions): Promise<boolean>;
 }
 
 export interface CommandsDeps {
@@ -38,6 +36,7 @@ export interface CommandsDeps {
   fillModelSelect: () => unknown;
   compactNow: (blocks?: number | null) => Promise<void>;
   rerollNow: (targetId?: string | null) => Promise<void>;
+  askDeleteSession: (id: string) => Promise<void>;
   stopCurrent: () => Promise<void>;
   resend: () => Promise<void>;
   reloadWindow: () => Promise<boolean>;
@@ -48,7 +47,7 @@ export interface CommandsDeps {
 
 export function useCommands({
   api, toast, overlaysRef, getSessionID, getEpoch, isDraft, isFlow, vueMessages, startDraft, enterSession,
-  fillModelSelect, compactNow, rerollNow, stopCurrent, resend, reloadWindow,
+  fillModelSelect, compactNow, rerollNow, askDeleteSession, stopCurrent, resend, reloadWindow,
   openMessageEditor, openSummaryEdit, deleteMessagesFlow,
 }: CommandsDeps) {
   const runners: Record<string, (args: string[]) => Promise<unknown>> = {
@@ -92,14 +91,12 @@ export function useCommands({
     resend: async () => { await resend(); },
     delete: async () => {
       const sid = getSessionID();
-      if (!sid) return;
-      if (!(await overlaysRef.value?.confirmAsk("当前会话及其消息和摘要将永久删除，无法恢复。", { destructive: true, action: "删除会话" }))) return;
-      await api.deleteSession(sid);
-      await startDraft();
+      if (sid) await askDeleteSession(sid);
     },
     cut: async () => {
       const sid = getSessionID();
       if (!sid) return;
+      const epoch = getEpoch();
       const messages = vueMessages.value;
       overlaysRef.value?.showPicker(
         "cut：选一条（删它及之后）",
@@ -108,6 +105,7 @@ export function useCommands({
           value: m,
         })),
         async (it: PickerItem) => {
+          if (epoch !== getEpoch()) return;
           const target = it.value as AppRow;
           await deleteMessagesFlow(sid, String(target.id),
             (plan) => `${deletionPlanSummary(plan)}，确认删 #${target.idx} 及之后？`);
@@ -115,6 +113,7 @@ export function useCommands({
       );
     },
     edit: async (args) => {
+      const epoch = getEpoch();
       const messages = vueMessages.value;
       const wantThink = (args[0] ?? "").toLowerCase().startsWith("思") || (args[1] ?? "").toLowerCase().startsWith("思");
       const n = Number(wantThink && isNaN(Number(args[0])) ? args[1] : args[0]);
@@ -131,13 +130,15 @@ export function useCommands({
           label: `#${m.idx} ${m.role} ${(wantThink ? (m.reasoning ?? "") : (m.content ?? "")).slice(0, 40)}`,
           value: m,
         })),
-        async (it: PickerItem) => { await one(it.value as AppRow); },
+        (it: PickerItem) => { if (epoch === getEpoch()) one(it.value as AppRow); },
       );
     },
     editsum: async () => {
       const sid = getSessionID();
       if (!sid) return;
+      const epoch = getEpoch();
       const items = await api.listSummaries(sid);
+      if (epoch !== getEpoch()) return;
       if (!items.length) { toast("这条会话还没有摘要"); return; }
       overlaysRef.value?.showPicker(
         "editsum：选一条摘要（改它的正文）",
@@ -145,7 +146,7 @@ export function useCommands({
           label: `${(s.text ?? "").slice(0, 40)}${s.dirty ? "（已过期）" : ""}`,
           value: s,
         })),
-        async (it: PickerItem) => { openSummaryEdit(it.value as EditableSummary); },
+        (it: PickerItem) => { if (epoch === getEpoch()) openSummaryEdit(it.value as EditableSummary); },
       );
     },
   };

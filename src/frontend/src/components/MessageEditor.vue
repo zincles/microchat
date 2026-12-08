@@ -34,8 +34,10 @@ const props = withDefaults(defineProps<{
 });
 const emit = defineEmits<{
   close: [];
-  saved: [payload: { reroll: boolean; message?: Message }];
+  saved: [payload: { sessionId: string; messageId: string; reroll: boolean; message?: Message }];
 }>();
+// 草稿只对应打开时的消息。即使父组件复用实例，也不能把旧草稿写到新目标。
+const identity = { sessionId: props.sessionId, messageId: props.message.id };
 
 const api = sharedApi();
 const open = ref(true);
@@ -67,20 +69,20 @@ function toggleExpanded(): void {
 }
 function close(): void { open.value = false; }
 async function save(reroll = false): Promise<void> {
-  if (busy.value) return;
+  if (busy.value || !open.value || props.sessionId !== identity.sessionId || props.message.id !== identity.messageId) return;
   const body: EditMessageRequest = {};
   if (draft.content !== original.content) body.content = draft.content;
   if (canEditReasoning && draft.reasoning !== original.reasoning) body.reasoning = draft.reasoning;
   if (body.content === undefined && body.reasoning === undefined) {
-    if (reroll) emit("saved", { reroll: true });
+    if (reroll) emit("saved", { ...identity, reroll: true });
     else close();
     return;
   }
   busy.value = reroll ? "reroll" : "save";
   status.value = "";
   try {
-    const updated = await api.editMessage(props.sessionId, props.message.id, body);
-    emit("saved", { reroll, message: updated });
+    const updated = await api.editMessage(identity.sessionId, identity.messageId, body);
+    emit("saved", { ...identity, reroll, message: updated });
   } catch (e: unknown) {
     status.value = `保存失败：${e instanceof Error ? e.message : String(e)}`;
   } finally {
@@ -124,6 +126,7 @@ onMounted(() => {
       <VCardText class="message-edit-body">
         <VTextarea
           ref="field"
+          :readonly="!!busy"
           v-model="draft[part]"
           class="message-edit-field"
           rows="14"

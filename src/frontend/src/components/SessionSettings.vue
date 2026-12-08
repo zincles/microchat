@@ -11,7 +11,10 @@ import RequestLoading from "./RequestLoading.vue";
 import type { ModelChoice } from "../utils/format.ts";
 import type { Session, UpdateSessionRequest } from "../api/types.ts";
 
-const props = defineProps<{ sessionId: string }>();
+const props = defineProps<{
+  sessionId: string;
+  saveSession: (id: string, body: UpdateSessionRequest) => Promise<Session>;
+}>();
 const emit = defineEmits<{ close: []; renamed: [session: Session] }>();
 
 const api = sharedApi();
@@ -83,7 +86,7 @@ async function save(): Promise<void> {
   saving.value = true;
   status.value = "";
   try {
-    const saved = await api.patchSession(previous.id, body);
+    const saved = await props.saveSession(previous.id, body);
     if (current !== loadSeq) return;
     info.value = saved;
     status.value = "已保存";

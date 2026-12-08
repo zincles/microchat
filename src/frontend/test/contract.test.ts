@@ -3028,7 +3028,6 @@ test("消息编辑：应用内模态，不就地改气泡", () => {
   assert.match(app, /<MessageEditor/, "App 没挂消息编辑器");
   assert.match(app, /@edit="onBubbleEdit"/, "气泡的 edit 事件没接上");
   assert.match(app, /function onBubbleEdit\([^)]*\)/, "没有 onBubbleEdit");
-  assert.match(modal, /api\.editMessage\(props\.sessionId, props\.message\.id, body\)/, "模态保存没走消息编辑接口");
   assert.match(modal, /<VDialog/, "消息编辑没有用 Vuetify VDialog（会被左侧栏压住）");
   assert.match(modal, /attach="#app"/, "VDialog 没挂到 #app（全屏/移动端包含块会错）");
   assert.match(modal, /<VCard/, "消息编辑没有用 Vuetify 卡片壳");
@@ -3044,7 +3043,6 @@ test("消息编辑：应用内模态，不就地改气泡", () => {
   assert.match(app, /editRerollTarget\(vueMessages\.value, mid\)/, "没有判断这条编辑后能不能重摇");
   assert.match(app, /rerollable: !!rerollTargetId/, "没有把可重摇状态带给编辑器");
   assert.match(app, /:rerollable="messageEditTarget\.rerollable"/, "没把 rerollable 传给编辑器");
-  assert.match(app, /if \(result\.reroll && target\?\.rerollTargetId\)[\s\S]{0,200}rerollNow\(target\.rerollTargetId\)/, "保存并重摇没接到重摇目标");
   assert.match(css, /\.message-edit-dialog\.expanded \.v-overlay__content \{[^}]*width:\s*100%[^}]*height:\s*100%/s,
     "网页全屏没有铺满 #app（不是浏览器全屏）");
   assert.match(css, /\.message-edit-field \{[^}]*flex:\s*1 1 auto[^}]*min-height:\s*0/s,
@@ -3074,7 +3072,7 @@ test("回到前台会跟后端对齐（三条事件都接）", () => {
     assert.match(liveSync, new RegExp(`${target}\\.removeEventListener\\("${event}", ${handler}\\)`), `useLiveSync 没卸 ${event}`);
   }
   assert.match(app, /useLiveSync\(\{/, "App 没有安装 live sync");
-  assert.match(app, /onForeground:\s*async \(hadHiddenChanges: boolean\)\s*=>\s*\{[\s\S]*?resyncOnForeground/, "App 没把前台恢复接到会话同步");
+  assert.match(app, /onForeground:[^\n]*\(hadHiddenChanges: boolean\)\s*=>\s*\{[\s\S]*?resyncOnForeground/, "App 没把前台恢复接到会话同步");
 
   const resync = app.match(/async function resyncOnForeground\([^)]*\)\s*\{[\s\S]*?\n\}/);
   assert.ok(resync, "找不到 resyncOnForeground");
@@ -3084,7 +3082,7 @@ test("回到前台会跟后端对齐（三条事件都接）", () => {
   //    等于把活人从屏幕上抹掉。
   assert.match(body, /st\.phase === "pending" \|\| st\.phase === "streaming"/,
     "resync 没区分'还在跑'");
-  const running = body.slice(body.indexOf('st.phase === "pending"'), body.indexOf('// ② 已经落地'));
+  const running = body.slice(body.indexOf('st.phase === "pending"'), body.indexOf('if (hasLivePoll() || pendingSends)'));
   assert.ok(!/reloadWindow/.test(running), "还在跑的时候重拉了消息列 —— 会把正在流的回复抹掉");
 
   // ③ 已经落地 ⇒ 对齐（消息列 + 状态 + 占用 + 重摇）。
@@ -3731,8 +3729,6 @@ test("会话列表：忙碌、加载与选中反馈", () => {
   assert.match(css, /#sessions-bar \.md-linear-progress \{ position:\s*absolute/, "刷新条又回到流内（进站点会顶动左栏）");
   assert.match(bar, /v-html="ICONS\.plus"/, "新建按钮没有用图标（还是文字加号）");
   const app = readFileSync(join(SRC, "App.vue"), "utf8");
-  assert.match(app, /const sessionsLoading = ref\(true\)/, "App 没有首次加载态");
-  assert.match(app, /const sessionsRefreshing = ref\(false\)/, "App 没有后台刷新态");
   assert.match(app, /:loading="sessionsLoading"/, "没把加载态传给左栏");
   assert.match(app, /:refreshing="sessionsRefreshing"/, "没把刷新态传给左栏");
 });

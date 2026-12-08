@@ -3,17 +3,15 @@
 // 这些动作都跨“列表 / 当前会话 / 编辑器”三处；放一起才能保证删除与副本都走同一套
 // “刷列表 + 进会话 + 清缓存”的顺序。
 import { readonly, shallowReactive, type Ref } from "vue";
-import type { ExportDocument, Session, SessionView } from "../api/types.ts";
-import type { ConfirmOptions, SessionInfo } from "../types/app.ts";
+import type { ExportDocument, Session, SessionView, UpdateSessionRequest } from "../api/types.ts";
+import type { ConfirmOptions } from "../types/app.ts";
 import { downloadJSON } from "../utils/download.ts";
 import { sessionTitle } from "../utils/format.ts";
 
 interface SessionActionApi {
-  patchSession(id: string, body: { request_overrides: Record<string, unknown> }): Promise<Session>;
   copySession(id: string): Promise<Session>;
   exportSession(id: string): Promise<ExportDocument>;
   deleteSession(id: string): Promise<unknown>;
-  listSessions(): Promise<SessionView[]>;
 }
 
 interface OverlaySink {
@@ -28,11 +26,10 @@ export interface SessionActionsDeps {
   api: SessionActionApi;
   toast: (text: string, kind?: string) => void;
   getSessionID: () => string | null;
-  isDraft: () => boolean;
-  sessionInfo: SessionInfo;
+  getEpoch: () => number;
+  patchSession(id: string, body: UpdateSessionRequest): Promise<Session>;
   contextRingRef: Ref<OverridesSink | null>;
   overlaysRef: Ref<OverlaySink | null>;
-  refreshPreview: () => void;
   refreshSessionsBar: () => Promise<SessionView[] | null>;
   getSessionsCache: () => SessionView[];
   enterSession: (id: string) => Promise<void>;
@@ -42,7 +39,7 @@ export interface SessionActionsDeps {
 }
 
 export function useSessionActions({
-  api, toast, getSessionID, isDraft, sessionInfo, contextRingRef, overlaysRef, refreshPreview,
+  api, toast, getSessionID, getEpoch, patchSession, contextRingRef, overlaysRef,
   refreshSessionsBar, getSessionsCache, enterSession, startDraft, backToChat, forgetCachedWindow,
 }: SessionActionsDeps) {
   const pendingSessionActions = shallowReactive(new Map<string, string>());
@@ -50,18 +47,17 @@ export function useSessionActions({
 
   async function saveRequestOverrides(overrides: Record<string, unknown>): Promise<void> {
     const sid = getSessionID();
-    if (isDraft() || !sid) {
+  if (!sid) {
       toast("先建立会话，才能保存请求体覆盖", "error");
       return;
     }
     if (savingRequestOverrides.has(sid)) return;
+    const epoch = getEpoch();
     savingRequestOverrides.add(sid);
     try {
-      const updated = await api.patchSession(sid, { request_overrides: overrides });
-      if (sid !== getSessionID()) return;
-      Object.assign(sessionInfo, updated);
+      const updated = await patchSession(sid, { request_overrides: overrides });
+      if (sid !== getSessionID() || epoch !== getEpoch()) return;
       contextRingRef.value?.setOverridesSaved(updated.request_overrides ?? {});
-      refreshPreview();
       toast("请求体覆盖已保存", "ok");
     } catch (err: unknown) {
       toast(`保存请求体覆盖失败：${err instanceof Error ? err.message : String(err)}`, "error");
@@ -71,19 +67,21 @@ export function useSessionActions({
   }
 
   // afterCopy：刷左栏让副本出现，然后直接进副本 —— 停在原会话里会让人以为点了没反应。
-  function afterCopy(fresh: Session): void {
+  function afterCopy(fresh: Session, epoch: number): void {
     if (!fresh?.id) { toast("复制完成了，但没拿到新会话 id", "error"); return; }
     toast(`已创建副本「${fresh.title || "未命名"}」`, "ok");
     void refreshSessionsBar();
+    if (epoch !== getEpoch()) return;
     enterSession(fresh.id).catch((err: unknown) =>
       toast(`进副本失败：${err instanceof Error ? err.message : String(err)}`, "error"));
   }
 
   async function copySessionFromBar(id: string): Promise<void> {
     if (pendingSessionActions.has(id)) return;
+    const epoch = getEpoch();
     pendingSessionActions.set(id, "正在创建会话副本…");
     try {
-      afterCopy(await api.copySession(id));
+      afterCopy(await api.copySession(id), epoch);
     } catch (err: unknown) {
       toast(`复制失败：${err instanceof Error ? err.message : String(err)}`, "error");
     } finally {
@@ -113,8 +111,8 @@ export function useSessionActions({
     if (title === undefined) {
       pendingSessionActions.set(id, "正在读取会话信息…");
       try {
-        const list = await api.listSessions().catch(() => []);
-        title = list.find((s) => s.id === id)?.title;
+        const list = await refreshSessionsBar();
+        title = list?.find((s) => s.id === id)?.title;
       } finally {
         pendingSessionActions.delete(id);
       }
@@ -143,6 +141,6 @@ export function useSessionActions({
   return {
     pendingSessionActions: readonly(pendingSessionActions),
     savingRequestOverrides: readonly(savingRequestOverrides),
-    saveRequestOverrides, copySessionFromBar, exportSessionFromBar, afterCopy, askDeleteSession,
+    saveRequestOverrides, copySessionFromBar, exportSessionFromBar, askDeleteSession,
   };
 }

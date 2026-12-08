@@ -39,6 +39,8 @@ const emit = defineEmits<{
 // busyIds：App 从 `/tasks` 那一拍算出来的"此刻有任务在跑的会话"（判定在 `utils/tasks.ts`）。
 // 行内环只吃这一处 —— 别在组件里再 filter 一遍任务表（两处判据一分岔，同一时刻会显示两个答案）。
 const props = withDefaults(defineProps<{
+  sessions: SessionView[];
+  currentId: string | null;
   collapsed?: boolean;
   busyIds?: string[];
   onlineClients?: number | null;
@@ -69,7 +71,6 @@ const busySet = computed(() => new Set(props.busyIds ?? []));
 // 骨架行的宽度（错落一点，别像一张表格）。
 const skeletonWidths = ["72%", "54%", "64%", "46%", "58%", "50%"];
 
-const sessions = ref<SessionView[]>([]);
 // 左栏快捷键只循环颜色模式，不改界面风格。
 const theme = ref(themePref());
 const themeLabels: Record<string, string> = { light: "亮色", dark: "暗色", auto: "自动" };
@@ -89,11 +90,10 @@ function cycleTheme(): void {
   saveTheme(theme.value);
 }
 
-const currentId = ref<string | null>(null);
 const mode = defineModel<"chat" | "image" | "project">("mode", { required: true });
 const newButton = useTemplateRef<HTMLButtonElement>("newButton");
 const sessionList = useTemplateRef<HTMLDivElement>("sessionList");
-const groupedSessions = computed(() => groupSessions(sessions.value));
+const groupedSessions = computed(() => groupSessions(props.sessions));
 const imageRows = computed(() => {
   const groups = new Map<string, { id: string; title: string; status: ImageJob["status"] }>();
   for (const job of props.imageJobs) {
@@ -141,7 +141,7 @@ watch(groupedSessions, async () => {
 const menu = shallowRef<{ id: string; anchor: HTMLButtonElement } | null>(null);
 const menuOpen = shallowRef(false);
 const menuList = useTemplateRef<InstanceType<typeof VList>>("menuList");
-const menuFavorite = computed(() => sessions.value.find((session) => session.id === menu.value?.id)?.favorite === true);
+const menuFavorite = computed(() => props.sessions.find((session) => session.id === menu.value?.id)?.favorite === true);
 watch([() => props.collapsed, mode], () => { menuOpen.value = false; });
 watch(mode, () => { pickingWorkspace.value = false; });
 function closeWorkspacePicker(): void {
@@ -149,10 +149,6 @@ function closeWorkspacePicker(): void {
   void nextTick(() => { if (!props.collapsed && mode.value === "project") newButton.value?.focus({ preventScroll: true }); });
 }
 
-function setSessions(list: SessionView[] | null | undefined, cur?: string | null): void {
-  sessions.value = list ?? [];
-  currentId.value = cur ?? null;
-}
 
 function toggleMenu(id: string, event: MouseEvent): void {
   if (menuOpen.value) { menuOpen.value = false; return; }
@@ -208,7 +204,6 @@ onUnmounted(() => {
   window.removeEventListener("mc-theme-changed", syncTheme);
 });
 
-defineExpose({ setSessions });
 </script>
 
 <template>

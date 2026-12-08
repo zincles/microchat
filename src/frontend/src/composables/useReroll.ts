@@ -279,12 +279,13 @@ export function useReroll({
   async function rerollNow(targetId: string | null = null): Promise<void> {
     const sid = getSessionID();
     const epoch = getEpoch();
-    const target = targetId || getLastMsgId();
-    if (!sid || !target) return;
+    const target = targetId ?? getLastMsgId();
+    if (!sid || !target || isWindowLoading() || getLastMsgId() !== target) return;
     const allowed = canRerollMessage();
-    if ((typeof allowed === "boolean" ? allowed : await allowed) && getEpoch() === epoch) {
-      await begin(sid, "message", target, () => api.rerollEnter(sid));
-    }
+    if (!(typeof allowed === "boolean" ? allowed : await allowed)) return;
+    // 助手类型可能晚到；接口只按会话选尾条，发请求前必须再核对原目标。
+    if (getSessionID() !== sid || getEpoch() !== epoch || isWindowLoading() || getLastMsgId() !== target) return;
+    await begin(sid, "message", target, () => api.rerollEnter(sid));
   }
 
   async function summaryRefresh(sumId: string): Promise<void> {
@@ -300,8 +301,8 @@ export function useReroll({
     const idx = state.current_idx + delta;
     if (idx < 1) { toast("已经是第一版了"); return; }
     if (idx > state.count) {
-      if (kind === "message") await rerollNow();
-      else await summaryRefresh(state.target_summary_id ?? "");
+      if (kind === "message" && state.target_message_id) await rerollNow(state.target_message_id);
+      else if (kind === "summary") await summaryRefresh(state.target_summary_id ?? "");
       return;
     }
     observer = null;

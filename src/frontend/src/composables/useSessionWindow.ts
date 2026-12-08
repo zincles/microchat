@@ -73,6 +73,10 @@ export interface SessionWindow {
 const PREFETCH_MAX_ACTIVE = 3;
 const PREFETCH_FRESH_MS = 30_000;
 
+class HistoryRevisionConflict extends Error {
+  constructor() { super("历史正在更新，请重试"); }
+}
+
 /** 库里的消息 → 消息列的一行（展示形状）。 */
 export function toRow(m: Message): AppRow {
   return {
@@ -119,7 +123,11 @@ export function useSessionWindow({
   const summaryRequests = new Map<string, symbol>();
   const openSummaries = new Set<string>();
   const windowCache = new Map<string, WindowSnapshot<AppRow, ChatSegment>>();
-  const tailInflight = new Map<string, Promise<WindowSnapshot<AppRow, ChatSegment>>>();
+  const tailInflight = new Map<string, {
+    promise: Promise<WindowSnapshot<AppRow, ChatSegment>>;
+    epoch: number | null;
+    localRev: number;
+  }>();
   const prefetching = new Map<string, symbol>();
   const prefetchedAt = new Map<string, number>();
   let prefetchActive = 0;
@@ -131,36 +139,50 @@ export function useSessionWindow({
   const hasNewReply = shallowRef(false);
   let lastScrollTop = 0;
 
-  let loadedRevision: string | undefined;
-  let loadedRevisionSession: string | null = null;
-  let loadedRevisionEpoch: number | null = null;
+  let loadedHistory: {
+    snapshot: WindowSnapshot<AppRow, ChatSegment>;
+    sid: string;
+    epoch: number;
+    localRev: number;
+  } | undefined;
+  let loadSequence = 0;
+  let lastAppliedLoad = 0;
   let lastDeletion: { localRev: number } | undefined;
 
-  function markLoadedRevision(revision: string | undefined): void {
-    loadedRevision = revision;
-    loadedRevisionSession = revision ? getSessionID() : null;
-    loadedRevisionEpoch = revision ? getEpoch() : null;
+  function trackHistory(sid: string, snapshot: WindowSnapshot<AppRow, ChatSegment>): void {
+    loadedHistory = { snapshot, sid, epoch: getEpoch(), localRev: getLocalRev() };
+  }
+
+  function currentHistory(): WindowSnapshot<AppRow, ChatSegment> | undefined {
+    if (loadedHistory?.sid === getSessionID() && loadedHistory.epoch === getEpoch() && loadedHistory.localRev === getLocalRev()) {
+      return loadedHistory.snapshot;
+    }
   }
 
   function resetWindowRequests(): void {
-    markLoadedRevision(undefined);
+    loadedHistory = undefined;
+    lastAppliedLoad = ++loadSequence;
     pagingEpoch = null;
     loadingMore.value = false;
     summaryErrors.clear();
     summaryRequests.clear();
   }
 
-  function applyMessageDeletion(id: string, plan: DeletionPlan): void {
-    windowCache.delete(id);
+  function invalidatePrefetch(id: string): void {
     prefetching.delete(id);
     prefetchedAt.delete(id);
     for (const key of tailInflight.keys()) {
       if (key.startsWith(`${id}:`)) tailInflight.delete(key);
     }
+  }
+
+  function applyMessageDeletion(id: string, plan: DeletionPlan): void {
+    windowCache.delete(id);
+    invalidatePrefetch(id);
     if (id !== getSessionID()) return;
 
     lastDeletion = { localRev: getLocalRev() };
-    markLoadedRevision(undefined);
+    loadedHistory = undefined;
     const cut = vueMessages.value.find(row => row.messageId === plan.deleted_message_ids[0])?.idx;
     const messages = new Set(plan.deleted_message_ids);
     const summaries = new Set(plan.deleted_summary_ids);
@@ -221,20 +243,19 @@ export function useSessionWindow({
   }
 
   function hasHistoryRevision(revision?: string): boolean {
-    return Boolean(
-      revision && loadedRevision === revision && loadedRevisionSession === getSessionID() &&
-      loadedRevisionEpoch === getEpoch(),
-    );
+    return Boolean(revision && revision === currentHistory()?.historyRevision);
   }
 
   function restoreCachedWindow(id: string): boolean {
     if (!id || id !== getSessionID()) return false;
     const snapshot = recallWindow(windowCache, id);
     if (!snapshot) return false;
-    vueMessages.value = snapshot.rows;
+    lastAppliedLoad = ++loadSequence;
+    invalidatePrefetch(id);
+    vueMessages.value = snapshot.rows.map(row => ({ ...row }));
     vueSegments.value = snapshot.segments;
     windowFrom.value = snapshot.windowFrom;
-    markLoadedRevision(snapshot.historyRevision);
+    trackHistory(id, snapshot);
     return true;
   }
 
@@ -289,24 +310,24 @@ export function useSessionWindow({
     return saved && saved.position.kind !== "bottom" ? saved.windowFrom : null;
   }
 
-  async function fetchWindowNow(id: string, { from, limit }: { from: number | null; limit: number }): Promise<WindowSnapshot<AppRow, ChatSegment>> {
-    const revisions: Array<string | null> = [null, null];
+  async function readWindow(id: string, { from, limit }: { from: number | null; limit: number }): Promise<WindowSnapshot<AppRow, ChatSegment>> {
+    const revisions: Array<string | null> = [null, null, null];
     const capture = (index: number) => (revision: string | null) => { revisions[index] = revision; };
     const [sums, recent] = await Promise.all([
       api.listSummaries(id, capture(0)),
       // 总数与“窗口可能正好要的那几条”一起拿：`?last=N` 的末条 idx 就是总数。
       api.listMessagesLast(id, limit, capture(1)),
     ]);
+    // 同一次取数须全有且一致，或全无以兼容旧服务；部分缺头也无法证明是同一份历史。
+    const historyRevision = revisions[0] || undefined;
+    if ((revisions[1] || undefined) !== historyRevision) throw new HistoryRevisionConflict();
     const total = recent.length ? (recent[recent.length - 1].idx ?? 0) : 0;
     const segments = computeSegments(total, sums.map((s) => ({ ...s })) as ChatSummary[]);
     const start = from === null ? windowStart(segments, limit) : alignWindowFrom(segments, from, limit);
     const runs = runsToFetch(segments, start, Infinity);
     const missing = seededMissingRuns(runs, recent.map((m) => ({ idx: m.idx ?? 0 })));
-    if (missing.length) revisions.push(null);
     const rest = missing.length ? await api.messageRanges(id, batchRanges(missing), capture(2)) : [];
-    const historyRevision = Boolean(revisions[0]) && revisions.every((revision) => revision === revisions[0])
-      ? revisions[0] ?? undefined
-      : undefined;
+    if (missing.length && (revisions[2] || undefined) !== historyRevision) throw new HistoryRevisionConflict();
     return {
       rows: [...recent, ...rest].sort((x, y) => (x.idx ?? 0) - (y.idx ?? 0)).map(toRow),
       segments,
@@ -315,16 +336,27 @@ export function useSessionWindow({
     };
   }
 
+  async function fetchWindowNow(id: string, options: { from: number | null; limit: number }): Promise<WindowSnapshot<AppRow, ChatSegment>> {
+    try {
+      return await readWindow(id, options);
+    } catch (err) {
+      if (!(err instanceof HistoryRevisionConflict)) throw err;
+      return readWindow(id, options);
+    }
+  }
+
   function fetchWindow(id: string, { from = null, limit = windowLimit.value }: { from?: number | null; limit?: number } = {}): Promise<WindowSnapshot<AppRow, ChatSegment>> {
     if (from !== null) return fetchWindowNow(id, { from, limit });
     const key = `${id}:${limit}`;
     const hit = tailInflight.get(key);
-    if (hit) return hit;
-    const p = fetchWindowNow(id, { from, limit }).finally(() => {
-      if (tailInflight.get(key) === p) tailInflight.delete(key);
+    const epoch = id === getSessionID() ? getEpoch() : null;
+    const localRev = getLocalRev();
+    if (hit && (hit.epoch === null || hit.epoch === epoch) && hit.localRev === localRev) return hit.promise;
+    const promise = fetchWindowNow(id, { from, limit }).finally(() => {
+      if (tailInflight.get(key)?.promise === promise) tailInflight.delete(key);
     });
-    tailInflight.set(key, p);
-    return p;
+    tailInflight.set(key, { promise, epoch, localRev });
+    return promise;
   }
 
   async function refreshSummaryMsgs(id: string, foreground = true): Promise<void> {
@@ -368,49 +400,91 @@ export function useSessionWindow({
     void refreshSummaryMsgs(id);
   }
 
-  async function loadWindow({ reset = false, resume = false, scroll = true, onlyIfUnchanged = false, beforeApply }: {
-    reset?: boolean; resume?: boolean; scroll?: boolean | "keep"; onlyIfUnchanged?: boolean; beforeApply?: Promise<void>;
-  } = {}): Promise<boolean> {
-    const sid = getSessionID();
-    const my = getEpoch();
-    const rev = onlyIfUnchanged ? getLocalRev() : -1;
-    const deletion = lastDeletion;
-    if (!sid) return false;
-    const previousFrom = windowFrom.value;
-    const snap = await fetchWindow(sid, {
-      from: resume ? resumeFrom(sid) : reset ? null : previousFrom,
-      limit: windowLimit.value,
+  function displayArchive(rows: AppRow[], keepLive: boolean): AppRow[] {
+    // 已归档行和显示行分开，避免编辑、原地重新生成等操作改写缓存的快照。
+    if (!keepLive) return rows.map(row => ({ ...row }));
+    const live = new Map<string, AppRow>();
+    const synthetic: AppRow[] = [];
+    for (const row of vueMessages.value) {
+      if (!row.messageId) synthetic.push(row);
+      else if (row.stream) live.set(row.messageId, row);
+    }
+    const display = rows.map(row => {
+      const id = row.messageId;
+      if (!id) return { ...row };
+      const active = live.get(id);
+      if (!active) return { ...row };
+      live.delete(id);
+      return active;
     });
-    if (beforeApply) await beforeApply;
-    if (my !== getEpoch() || sid !== getSessionID()) return false;
-    if (deletion !== lastDeletion) {
-      // 必须刷新的调用重新取数；若已发起新轮，就由新轮收尾对齐历史。
-      if (onlyIfUnchanged || lastDeletion?.localRev !== getLocalRev() || !(canReconcile?.() ?? true)) return false;
-      return loadWindow({ reset, resume, scroll });
-    }
-    if (previousFrom !== windowFrom.value) {
-      // 后台刷新可以让位；生成收尾必须按已经扩大了的窗口重新取，不能留下合成消息。
-      return !onlyIfUnchanged && scroll === "keep" && loadWindow({ scroll });
-    }
-    // 后台对账专用闸：等待期间人已经动了消息列（发送/编辑/删除…）⇒ 这一发是旧快照。
-    if (onlyIfUnchanged && (rev !== getLocalRev() || !(canReconcile?.() ?? true))) return false;
-    // 等网络期间可能已经翻页或滚到另一条消息；只取落屏这一刻的锚，不把人拉回请求发起处。
-    const position = scroll === "keep" ? captureReadingPosition(pane.value) : null;
-    const newReply = scroll === "keep" && lastReplyID(snap.rows) > lastReplyID(vueMessages.value);
-    vueSegments.value = snap.segments;
+    return [...display, ...live.values(), ...synthetic];
+  }
+
+  function applySnapshot(sid: string, snap: WindowSnapshot<AppRow, ChatSegment>, rows: AppRow[], replaceSegments: boolean): void {
+    invalidatePrefetch(sid);
+    if (replaceSegments) vueSegments.value = snap.segments;
     windowFrom.value = snap.windowFrom;
-    vueMessages.value = snap.rows;
-    markLoadedRevision(snap.historyRevision);
+    vueMessages.value = rows;
+    trackHistory(sid, snap);
+    rememberWindow(windowCache, sid, snap);
+    if (!replaceSegments) return;
     const alive = new Set(snap.segments.filter((seg) => seg.kind === "summary").map((seg) => seg.id));
     for (const key of [...summaryMsgs.keys()]) if (!alive.has(key)) summaryMsgs.delete(key);
     for (const key of summaryErrors.keys()) if (!alive.has(key)) summaryErrors.delete(key);
     for (const key of [...summaryRequests.keys()]) if (!alive.has(key)) summaryRequests.delete(key);
     for (const id of openSummaries) if (alive.has(id)) void refreshSummaryMsgs(id, false);
-    rememberWindow(windowCache, sid, { rows: vueMessages.value, segments: snap.segments, windowFrom: windowFrom.value, historyRevision: snap.historyRevision });
     onWindowLoaded?.();
+  }
+
+  async function loadWindow({ reset = false, resume = false, scroll = true, onlyIfUnchanged = false, beforeApply }: {
+    reset?: boolean; resume?: boolean; scroll?: boolean | "keep"; onlyIfUnchanged?: boolean; beforeApply?: Promise<void>;
+  } = {}, retry = true): Promise<boolean> {
+    const sid = getSessionID();
+    const my = getEpoch();
+    const rev = getLocalRev();
+    const deletion = lastDeletion;
+    if (!sid) return false;
+    const request = ++loadSequence;
+    const previousFrom = windowFrom.value;
+    let snap: WindowSnapshot<AppRow, ChatSegment>;
+    try {
+      snap = await fetchWindow(sid, {
+        from: resume ? resumeFrom(sid) : reset ? null : previousFrom,
+        limit: windowLimit.value,
+      });
+    } catch (err) {
+      if (my !== getEpoch() || sid !== getSessionID() || request <= lastAppliedLoad || rev !== getLocalRev() || deletion !== lastDeletion) return false;
+      if (!(err instanceof HistoryRevisionConflict)) throw err;
+      if (!onlyIfUnchanged) toast(`加载历史失败：${err.message}`, "error");
+      return false;
+    }
+    if (beforeApply) await beforeApply;
+    if (my !== getEpoch() || sid !== getSessionID()) return false;
+    if (request <= lastAppliedLoad) {
+      // 别的请求先更新了历史时，生成收尾仍须在显字结束后用新快照替换流式行。
+      if (retry && !onlyIfUnchanged && beforeApply && rev === getLocalRev()) return loadWindow({ scroll, beforeApply }, false);
+      return false;
+    }
+    if (deletion !== lastDeletion) {
+      // 必须刷新的调用重新取数；若已发起新轮，就由新轮收尾对齐历史。
+      if (!retry || onlyIfUnchanged || lastDeletion?.localRev !== getLocalRev() || !(canReconcile?.() ?? true)) return false;
+      return loadWindow({ reset, resume, scroll, beforeApply }, false);
+    }
+    if (rev !== getLocalRev()) return false;
+    if (previousFrom !== windowFrom.value) {
+      // 后台刷新可以让位；生成收尾必须按已经扩大了的窗口重新取，不能留下合成消息。
+      return retry && !onlyIfUnchanged && scroll === "keep" && loadWindow({ scroll, beforeApply }, false);
+    }
+    if (onlyIfUnchanged && !(canReconcile?.() ?? true)) return false;
+    // 等网络期间可能已经翻页或滚到另一条消息；只取落屏这一刻的锚，不把人拉回请求发起处。
+    const position = scroll === "keep" ? captureReadingPosition(pane.value) : null;
+    const newReply = scroll === "keep" && lastReplyID(snap.rows) > lastReplyID(vueMessages.value);
+    lastAppliedLoad = request;
+    const keepLive = !beforeApply && vueMessages.value.some(row => row.stream);
+    applySnapshot(sid, snap, displayArchive(snap.rows, keepLive), true);
     if (position || scroll === true) {
       await nextTick();
-      if (my !== getEpoch() || sid !== getSessionID()) return false;
+      if (my !== getEpoch() || sid !== getSessionID() || request !== lastAppliedLoad || windowFrom.value !== snap.windowFrom) return false;
       moveTo(pane.value, position ?? { kind: "bottom" });
     }
     if (newReply) noteNewReply();
@@ -436,7 +510,7 @@ export function useSessionWindow({
     const request = Symbol();
     prefetching.set(id, request);
     fetchWindow(id).then((snap) => {
-      if (prefetching.get(id) !== request) return;
+      if (prefetching.get(id) !== request || id === getSessionID()) return;
       if (!windowCache.has(id)) rememberWindow(windowCache, id, snap);
       prefetchedAt.set(id, Date.now());
     }).catch(() => {}).finally(() => {
@@ -461,42 +535,64 @@ export function useSessionWindow({
     }
   }
 
-  async function loadOlderWindow(): Promise<void> {
+  async function loadOlderWindow(retry = true): Promise<void> {
     const sid = getSessionID();
     const my = getEpoch();
+    const localRev = getLocalRev();
+    const deletion = lastDeletion;
+    const previousHistory = loadedHistory;
+    const base = currentHistory();
     const from = windowFrom.value;
     const segments = vueSegments.value;
     const older = prevWindowStart(segments, from, windowLimit.value);
     if (!sid || older >= from) return;
     const runs = runsToFetch(segments, older, from - 1);
-    if (runs.length) loadingMore.value = true;
+    const current = () => my === getEpoch() && sid === getSessionID() && localRev === getLocalRev() && deletion === lastDeletion;
+    const sameWindow = () => from === windowFrom.value && segments === vueSegments.value && previousHistory === loadedHistory;
     let pageRevision: string | null = null;
-    const got = runs.length
-      ? await api.messageRanges(sid, batchRanges(runs), (revision) => { pageRevision = revision; })
-      : [];
-    if (my !== getEpoch() || sid !== getSessionID() || from !== windowFrom.value) return;
-    // 等分页时前台对账可能已经替换了段结构。按新结构兑现这次翻页，不往新窗口拼旧数据。
-    if (segments !== vueSegments.value) return loadOlderWindow();
+    let replacement: WindowSnapshot<AppRow, ChatSegment> | undefined;
+    let got: Message[] = [];
+    if (runs.length || !base) loadingMore.value = true;
+    try {
+      if (base && runs.length) {
+        got = await api.messageRanges(sid, batchRanges(runs), (revision) => { pageRevision = revision; });
+      }
+      if (!current()) return;
+      if (sameWindow() && (!base || (runs.length && (pageRevision || undefined) !== base.historyRevision))) {
+        // 分页与当前窗口的版本不同（含单边缺头），从更早的起点重取整窗，绝不直接拼接。
+        replacement = await fetchWindow(sid, { from: older });
+      }
+    } catch (err) {
+      if (current() && sameWindow()) throw err;
+      return;
+    }
+    if (!current()) return;
+    if (!sameWindow()) {
+      if (retry && from === windowFrom.value) await loadOlderWindow(false);
+      return;
+    }
     const el = pane.value;
     const position = captureReadingPosition(el);
     const beforeH = el?.scrollHeight ?? 0;
     const beforeTop = el?.scrollTop ?? 0;
-    vueMessages.value = [...got.sort((x, y) => (x.idx ?? 0) - (y.idx ?? 0)).map(toRow), ...vueMessages.value];
-    windowFrom.value = older;
-    if (runs.length && (!pageRevision || pageRevision !== loadedRevision || loadedRevisionSession !== sid || loadedRevisionEpoch !== my)) {
-      markLoadedRevision(undefined);
+    let newReply = false;
+    if (replacement) {
+      newReply = lastReplyID(replacement.rows) > lastReplyID(vueMessages.value);
+      applySnapshot(sid, replacement, displayArchive(replacement.rows, true), true);
+    } else if (base) {
+      const page = got.sort((x, y) => (x.idx ?? 0) - (y.idx ?? 0)).map(toRow);
+      const snap = { ...base, rows: [...page, ...base.rows], windowFrom: older };
+      applySnapshot(sid, snap, [...page.map(row => ({ ...row })), ...vueMessages.value], false);
     }
-    rememberWindow(windowCache, sid, {
-      rows: vueMessages.value.filter(row => row.messageId), segments: vueSegments.value, windowFrom: windowFrom.value,
-      ...(loadedRevision ? { historyRevision: loadedRevision } : {}),
-    });
+    const applied = loadedHistory;
     await nextTick();
-    if (position && el && my === getEpoch() && sid === getSessionID() && el === pane.value) {
+    if (position && el && current() && applied === loadedHistory && el === pane.value) {
       // 翻页要把新内容加在视口上方，即使原来离底部只差几十像素也不应吸到底。
       const top = beforeTop + el.scrollHeight - beforeH;
       // 新页可能并进同一条回复，换掉组首的锚；找不到它时仍按新增高度补偿。
       moveTo(el, position.kind === "row" ? { ...position, top } : { kind: "offset", top });
     }
+    if (newReply && current() && applied === loadedHistory) noteNewReply();
   }
 
   return {

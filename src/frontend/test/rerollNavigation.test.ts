@@ -21,6 +21,8 @@ function deferred<T>() {
 
 function harness(canRerollMessage: (id: string) => boolean | Promise<boolean> = () => true) {
   let sid = "a", epoch = 0;
+  let tail = "reply";
+  let loading = false;
   let state: RerollState = emptyReroll();
   let archived = "原文";
   let output = deferred<void>();
@@ -44,7 +46,7 @@ function harness(canRerollMessage: (id: string) => boolean | Promise<boolean> = 
       stop: async () => assert.fail("停止不应发给会话里的其他轮次"),
     },
     toast: (message) => assert.fail(message),
-    getSessionID: () => sid, getEpoch: () => epoch, getLastMsgId: () => "reply", canRerollMessage: () => canRerollMessage(sid), isWindowLoading: () => false,
+    getSessionID: () => sid, getEpoch: () => epoch, getLastMsgId: () => tail, canRerollMessage: () => canRerollMessage(sid), isWindowLoading: () => loading,
     vueSegments: ref([]), streamDisplay,
     setStreamTarget: (text, reasoning) => { streamDisplay.value = { text, reasoning }; output.resolve(); },
     resetTypewriter: () => { streamDisplay.value = { text: "", reasoning: "" }; },
@@ -56,7 +58,13 @@ function harness(canRerollMessage: (id: string) => boolean | Promise<boolean> = 
     return view.refreshRerolls();
   };
   const row = (): AppRow => ({ id: "reply", messageId: "reply", role: "assistant", content: archived });
-  return { view, accepted, versionWrites, stateReads, messageEntries, stopTasks, row, changeView, setState: (s: RerollState) => { state = s; }, waitForText: () => output.promise, close: () => scope.stop() };
+  return {
+    view, accepted, versionWrites, stateReads, messageEntries, stopTasks, row, changeView,
+    setState: (s: RerollState) => { state = s; },
+    setTail: (id: string) => { tail = id; },
+    setLoading: () => { loading = true; },
+    waitForText: () => output.promise, close: () => scope.stop(),
+  };
 }
 
 for (const beforeAcceptance of [true, false]) {
@@ -154,4 +162,41 @@ test("等待助手类型时切走，迟到的传统助手判定不请求旧会�
   assert.deepEqual(h.stateReads, [["summary", "a"], ["summary", "b"]]);
   assert.deepEqual(h.messageEntries, []);
   assert.equal(h.view.bubbleContent(h.row()), "原文");
+});
+
+test("显式重摇原回复时，尾条已变就不请求新尾条", async (t) => {
+  const h = harness();
+  t.after(h.close);
+  h.accepted.resolve({ state: emptyReroll() });
+  h.setTail("new-reply");
+  await h.view.rerollNow("reply");
+  assert.deepEqual(h.messageEntries, []);
+  assert.equal(h.view.rerollStarting.value, null);
+});
+
+for (const loading of [false, true]) {
+  test(`等待助手类型时${loading ? "重新载入窗口" : "同一会话换了尾条"}，不发出重摇请求`, async (t) => {
+    const agent = deferred<boolean>();
+    const h = harness(() => agent.promise);
+    t.after(h.close);
+    h.accepted.resolve({ state: emptyReroll() });
+    const enter = h.view.rerollNow("reply");
+    if (loading) h.setLoading();
+    else h.setTail("new-reply");
+    agent.resolve(true);
+    await enter;
+    assert.deepEqual(h.messageEntries, []);
+    assert.equal(h.view.rerollStarting.value, null);
+  });
+}
+
+test("旧尾条候选列表的下一版按钮不会发给新尾条", async (t) => {
+  const h = harness();
+  t.after(h.close);
+  h.accepted.resolve({ state: emptyReroll() });
+  h.setState(candidateState(2, 2));
+  await h.view.refreshRerolls();
+  h.setTail("new-reply");
+  await h.view.rerollGo(1);
+  assert.deepEqual(h.messageEntries, []);
 });
