@@ -55,6 +55,34 @@ test('受理回执还没有 idx 时，已归档的工具步骤不能被排序到
   assert.deepEqual(rows.map(r => [r.key, r.kind === 'msg' && r.displayIdx]), [['user', 1], ['tool', 2], ['live', 3]]);
 });
 
+test('大摘要只覆盖区间内的原文，段间缺口及乐观尾部保留原顺序和编号', () => {
+  const rows = buildChatRows({
+    windowFrom: 500_000,
+    segments: [
+      { kind: 'msg', idx: 1 },
+      { kind: 'summary', id: 'big', b: 2, e: 1_000_000, summary: { id: 'big' } },
+      { kind: 'msg', idx: 1_000_001 },
+      { kind: 'summary', id: 'later', b: 1_000_003, e: 1_000_005, summary: { id: 'later' } },
+    ],
+    messages: [
+      { id: 'outside', idx: 1 },
+      { id: 'covered', idx: 500_000 },
+      { id: 'boundary', idx: 1_000_000 },
+      { id: 'stored', idx: 1_000_001 },
+      { id: 'gap', idx: 1_000_002 },
+      { id: 'covered2', idx: 1_000_003 },
+      { id: 'user' },
+      { id: 'tool', idx: 1_000_007 },
+      { id: 'live', stream: true },
+      { id: 'err', noIdx: true },
+    ],
+  });
+  assert.deepEqual(rows.map(row => [row.key, row.kind === 'msg' ? row.displayIdx : [row.fromIdx, row.toIdx]]), [
+    ['sum-big', [2, 1_000_000]], ['stored', 1_000_001], ['sum-later', [1_000_003, 1_000_005]],
+    ['gap', 1_000_002], ['user', 1_000_006], ['tool', 1_000_007], ['live', 1_000_008], ['err', null],
+  ]);
+});
+
 // 首帧可以直接落在第二个模型轮：第一步不能凭空造，也不能把两次调用算成一步。
 test('晚加入的回复以已存工具记录补齐过程，保留正在读的答案', async t => {
   const { stream, feeds, history, rows, ui } = harness(t);

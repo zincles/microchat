@@ -40,10 +40,11 @@ npm run build
 ## 共享层与样式
 
 - `src/plugins/themePalettes.ts` 定义四套调色板，由 `vuetify.ts` 统一应用；自定义 CSS、Vuetify 组件和运行时状态栏共用它。Miuix 调色与按压状态不改 MD3 蓝图、组件结构、圆角或间距。Vuetify 样式在 CSS layer 内，旧原生基线不得压住组件交互。提示词片段选择复用 `SegmentList.vue`。
+- 全局样式按 `index.html` 的链接顺序加载；`assets/main.css` 先导入基础、模型选择器、上下文和工作区布局，再保留共享聊天与管理规则。其后的 `shared-overrides.css`、`flow.css` 和 `theme-overrides.css` 保持原级联顺序。维护已有领域样式时直接修改对应文件。
 - `src/utils/prefs.ts` 管理服务器偏好、首帧镜像和共享 API。普通偏好防抖写回，页面隐藏时提交待写批次。偏好读取、品牌保存和背景变更共用请求队列，服务端回执合并尚未写入的本地修改。新会话默认值按改动字段保存，默认智能体读共享目录。
 - `src/api/client.ts` 为 JSON、原始文本、二进制与条件请求共用传输。默认 GET 有超时，只重试一次网络错误；取消、服务端错误和写请求直接交给调用方处理。
 - `utils/markdown.ts` 转义裸 HTML、按设置渲染 Markdown，关闭某种语法时原样显示标记。只读宏保留存档原文。命令菜单默认关，直接输入已有命令仍可执行。
-- `src/composables/useSessionWindow.ts` 管分页与阅读锚点；`useTurnStream.ts` 管流生命周期。新组件不要另起一份消息或权限状态；Vue 模板不要直接使用不在组件作用域的全局对象。
+- `src/composables/useSessionWindow.ts` 管分页与阅读锚点；`useTurnStream.ts` 管流生命周期；`useHistoryActions.ts` 管消息和摘要的编辑、删除、压缩与撤销。App 负责会话选择、世代和组件接线。新组件不要另起一份消息或权限状态；Vue 模板不要直接使用不在组件作用域的全局对象。
 
 PWA 的 Service Worker 只负责更新通知，页面和资源经 Cookie 校验后从服务器读取。验部署时在浏览器确认已加载新壳。改 `src/frontend/public/favicon.svg` 后，从仓库根运行 `./script/render-app-icons.sh`（需要 ImageMagick）更新普通、可遮罩与 iOS 位图。保留 manifest 路径，使用内容指纹更新图标 URL。
 

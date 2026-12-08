@@ -196,6 +196,41 @@ export interface RenderOptions {
   macros?: MacroMap | null;
 }
 
+// 流式尾部不断增长，已经闭合的公式通常不变。按公式及显示模式缓存 KaTeX 的 HTML，
+// 同时限制条目数和字符串总长度，避免长会话或单条大公式一直占用内存。
+const mathCache = new Map<string, string>();
+const maxMathEntries = 512;
+const maxMathChars = 2_000_000;
+let mathCacheChars = 0;
+
+function renderMath(body: string, display: boolean): string {
+  const key = `${display ? "D" : "I"}${body}`;
+  const cached = mathCache.get(key);
+  if (cached !== undefined) {
+    mathCache.delete(key);
+    mathCache.set(key, cached);
+    return cached;
+  }
+
+  let html: string;
+  try {
+    html = katex.renderToString(body, { displayMode: display, throwOnError: false });
+  } catch {
+    return esc(body);
+  }
+  const size = key.length + html.length;
+  if (size <= maxMathChars && !body.includes("\u0000") && !html.includes('class="katex-error"')) {
+    while (mathCache.size >= maxMathEntries || mathCacheChars + size > maxMathChars) {
+      const [oldKey, oldHtml] = mathCache.entries().next().value!;
+      mathCache.delete(oldKey);
+      mathCacheChars -= oldKey.length + oldHtml.length;
+    }
+    mathCache.set(key, html);
+    mathCacheChars += size;
+  }
+  return html;
+}
+
 // renderMarkdown：正文 → 安全 HTML。
 //
 // 顺序：抽数学占位 → 全转义 → marked → KaTeX 填回（display `$$…$$` 块，inline `$…$` / `\(…\)`）。
@@ -277,23 +312,21 @@ export function renderMarkdown(text?: string | null, options: RenderOptions = {}
 
   // KaTeX：`katex` 那一类关掉 ⇒ 原文照字面（连同 `$` 一起显示）。
   const mathOn = on("katex");
-  for (let i = 0; i < stash.length; i++) {
-    const { body, display, open, close } = stash[i];
-    let rendered: string;
-    if (!mathOn) {
-      // 原样显示：用它写进来的那一对定界符（`$a$` 别变成 `\(a\)`）。
-      rendered = esc(open + body + close);
-    } else {
-      try {
-        rendered = katex.renderToString(body, { displayMode: display, throwOnError: false });
-      } catch {
-        rendered = esc(body);
-      }
+  const renderedMath: Array<string | undefined> = stash.map(({ body, display, open, close }) =>
+    mathOn ? renderMath(body, display) : esc(open + body + close));
+  // 每个占位只还原首次出现。原文或公式结果含 NUL 时可能与内部占位重名，沿用顺序替换；
+  // 函数替换保留字面的 `$`，其余情况只扫描 HTML 一次。
+  if (src.includes("\u0000") || renderedMath.some(rendered => rendered?.includes("\u0000"))) {
+    for (let i = 0; i < renderedMath.length; i++) {
+      html = html.replace(`\u0000MATH${i}\u0000`, () => renderedMath[i]!);
     }
-    // ⚠ 必须用**函数**替换：`String.replace` 的替换串里 `$$` 是转义序列（代表一个字面 `$`），
-    // 直接传字符串会把 `$$x^2$$` 吃成 `$x^2$` —— 不报错，只是内容悄悄少了一半。
-    const needle = `\u0000MATH${i}\u0000`;
-    html = html.replace(needle, () => rendered);
+  } else if (renderedMath.length) {
+    html = html.replace(/\u0000MATH(\d+)\u0000/g, (needle, index: string) => {
+      const i = Number(index);
+      const rendered = renderedMath[i];
+      renderedMath[i] = undefined;
+      return rendered ?? needle;
+    });
   }
 
   // Mermaid 占位：段首的 `<p>\0MERMAIDn\0</p>` 换成块级图；嵌在别处的退化成原位替换。

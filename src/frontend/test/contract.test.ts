@@ -381,7 +381,7 @@ test("Markdown：\\[...\\] 也是块级公式，\\boxed 走 KaTeX 原生边框",
 });
 
 test("KaTeX：字体稳定后才显示真实溢出的横向提示", () => {
-  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8");
+  const css = readGlobalCss();
   const bubble = readFileSync(join(SRC, "components", "MessageBubble.vue"), "utf8");
   assert.match(css, /\.katex-display\s*\{[^}]*overflow-x:\s*auto[^}]*scrollbar-width:\s*none/,
     "布局未稳定时仍可滚动，但不应闪现滚动条");
@@ -503,7 +503,7 @@ test("FlowAgent：新建菜单两种类型，流程编辑器有输入/LLM/拼接
   assert.match(settings, /<FlowAgent|FlowAgent/, "菜单没有 FlowAgent 文案");
   assert.match(editor, /agentKind === 'flow'/, "AgentEditor 没按类型切换页签");
   assert.match(flow, /<VueFlow/, "没有 Vue Flow 画布");
-  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8");
+  const css = readGlobalCss();
   assert.match(css, /\.flow-canvas \.vue-flow__node \{[^}]*background:\s*transparent !important/, "Vue Flow 外层白底没剥掉（输入/输出节点会套白框）");
   assert.match(css, /\.flow-canvas \.vue-flow__controls-button \{[^}]*background:\s*var\(--md-surface-container-high\)/, "画布控制键没跟 MD3 主题");
   assert.match(flow, /class="flow-fullscreen-btn/, "流程编辑器没有网页全屏按钮");
@@ -1122,7 +1122,7 @@ function stubStorage() {
 test("输入栏只有一种布局：composer_style / data-composer 已删", () => {
   stubStorage();
   const prefs = readFileSync(join(SRC, "utils", "prefs.ts"), "utf8");
-  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const css = readGlobalCss().replace(/\/\*[\s\S]*?\*\//g, "");
   const app = readFileSync(join(SRC, "App.vue"), "utf8");
   const pane = readFileSync(join(SRC, "components", "AppearancePane.vue"), "utf8");
   const backend = readFileSync(join(BACKEND, "internal", "config", "prefs.go"), "utf8");
@@ -1210,7 +1210,7 @@ test("providerDisplayName：别名优先，空则沿用 name → id", () => {
 });
 
 test("列表分隔：表格行线与模型选择器组头都有发丝线", () => {
-  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const css = readGlobalCss().replace(/\/\*[\s\S]*?\*\//g, "");
   assert.match(css, /#settings-view \.v-table\.plist tbody td\s*\{[^}]*border-bottom:\s*1px solid/);
   // 模型选择器：非首组的组头画线。
   assert.match(css, /\.model-group-head:not\(:first-child\)\s*\{[^}]*border-top/);
@@ -1365,7 +1365,7 @@ test("上下文环：圆心是后台任务数，有任务时转动，面板里�
   const app = readFileSync(join(SRC, "..", "src", "App.vue"), "utf8");
   const composer = readFileSync(join(SRC, "components", "Composer.vue"), "utf8");
   const fmt = readFileSync(join(SRC, "utils", "format.ts"), "utf8");
-  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const css = readGlobalCss().replace(/\/\*[\s\S]*?\*\//g, "");
   const tpl = top.slice(top.indexOf("<template>")).replace(/<!--[\s\S]*?-->/g, "");
 
   // ① 独立徽标没了；数字在环心，环本身还是上下文占比。
@@ -1429,7 +1429,7 @@ test("后台任务面板：队列单独一栏（带进度与取消），原子�
   const top = readFileSync(join(SRC, "components", "ContextRing.vue"), "utf8");
   const app = readFileSync(join(SRC, "..", "src", "App.vue"), "utf8");
   const api = readFileSync(join(SRC, "api", "client.ts"), "utf8");
-  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const css = readGlobalCss().replace(/\/\*[\s\S]*?\*\//g, "");
   const tpl = top.slice(top.indexOf("<template>")).replace(/<!--[\s\S]*?-->/g, "");
 
   // ① 队列那一栏：只遍历**没结束**的 `runningQueues`，带 `index/total` 进度
@@ -1464,7 +1464,7 @@ test("后台任务面板：队列单独一栏（带进度与取消），原子�
 
 test("任务面板：分段压缩显示一个 Job 和它下面的子 Task，不是平铺一个任务", () => {
   const top = readFileSync(join(SRC, "components", "ContextRing.vue"), "utf8");
-  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const css = readGlobalCss().replace(/\/\*[\s\S]*?\*\//g, "");
   const tpl = top.slice(top.indexOf("<template>"));
   assert.match(top, /compact_job: "分段压缩"/, "任务种类表没有 compact_job");
   assert.match(top, /const taskRows = computed/, "没有按 parent_id 组任务行");
@@ -1626,7 +1626,7 @@ test("打字机：按前后两包的到达间隔决定这一拍的速度；线�
   assert.ok(!/streamDisplay\.value\.reasoning \|\| m\.reasoning/.test(app),
     "思考还回落到完整 target —— 会整块瞬间冒出");
   const bubble = readFileSync(join(SRC, "components", "MessageBubble.vue"), "utf8");
-  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8");
+  const css = readGlobalCss();
   assert.match(bubble, /(className = "stream-cursor"|class="stream-cursor")/, "流式正文没有终端光标");
   assert.match(bubble, /createTreeWalker\(textEl\.value, NodeFilter\.SHOW_TEXT/, "光标没贴在最后一个文字节点后");
   assert.match(bubble, /正在向后端发送请求/, "没有发送中状态");
@@ -1742,7 +1742,7 @@ test("滚动隐藏：反向不足 slop 当抖动；上滑到顶全放回顶栏",
   assert.equal(atTop.bottom, 0);
 });
 test("滚动隐藏：直接跟随滚动帧且局部更新控件", () => {
-  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8");
+  const css = readGlobalCss();
   const chrome = readFileSync(join(SRC, "composables", "useChrome.ts"), "utf8");
   assert.match(css, /#chat-controls, #composer, \.latest-jump \{ transition: none; \}/, "滚动位移又被 CSS transition 延迟");
   assert.ok(!/#chat-controls > #sidebar-open\s*\{[^}]*translateY\(var\(--chrome-top/.test(css), "侧栏按钮仍在反向补偿，滚动时不会跟模型选择器一起移动");
@@ -1757,6 +1757,19 @@ import { dirname, join } from "node:path";
 const SRC = join(dirname(fileURLToPath(import.meta.url)), "..", "src");
 // 契约测试读取相邻 Go 模块的源码与内置配置。
 const BACKEND = join(SRC, "..", "..", "backend");
+
+// 按页面入口的全局样式顺序读取，并展开本地 CSS 导入。
+function readGlobalCss(): string {
+  const index = readFileSync(join(SRC, "..", "index.html"), "utf8");
+  const sheets = [...index.matchAll(/<link\s+rel="stylesheet"\s+href="([^"]+\.css)"/g)].map(match => match[1]);
+  const start = sheets.indexOf("./src/assets/main.css");
+  assert.ok(start >= 0, "缺少全局样式入口");
+  function readSheet(file: string): string {
+    return readFileSync(file, "utf8").replace(/@import\s+"(\.\/[^"]+\.css)";/g, (_, path: string) =>
+      readSheet(join(dirname(file), path)));
+  }
+  return sheets.slice(start).map(sheet => readSheet(join(SRC, "..", sheet))).join("\n");
+}
 
 test("主题：风格和亮暗独立，只有自动模式跟随系统", () => {
   for (const [style, light, dark] of [["md3", "light", "dark"], ["miuix", "miuix-light", "miuix-dark"]] as const) {
@@ -1799,7 +1812,7 @@ test("Miuix 配色：两套强调色与正文在各自底面保持文本对比�
   }
 });
 test("Miuix：输入控件填充、字段 focus ring 与选择列表使用原生柔和圆角", () => {
-  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const css = readGlobalCss().replace(/\/\*[\s\S]*?\*\//g, "");
   assert.match(css, /\.v-theme--miuix-light \.v-field:not\(\.v-field--variant-plain\)[\s\S]{0,400}var\(--v-theme-miuix-field-surface\)/,
     "outlined 表单字段未进入 Miuix 填充面");
   assert.match(css, /\.v-field--focused[^\{]*\{[\s\S]{0,180}var\(--v-miuix-focus-width\)[\s\S]{0,80}var\(--v-theme-primary\)/,
@@ -2103,7 +2116,7 @@ test("模型面板：按钮上那行字（列表里有 → 显示名；没有 �
 });
 
 test("窄屏模型名超长则省略，不拆成两行", () => {
-  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const css = readGlobalCss().replace(/\/\*[\s\S]*?\*\//g, "");
   const picker = readFileSync(join(SRC, "components", "ModelPicker.vue"), "utf8");
   assert.match(css, /\.model-btn-label \{[^}]*white-space:\s*nowrap/, "模型名没有保持单行");
   assert.ok(!/\.model-btn-label[^}]*white-space:\s*normal/.test(css), "窄屏又允许模型名换行（顶栏会被撑高）");
@@ -2307,7 +2320,7 @@ test("分段压缩 / 补齐空档：第四、第五 tab，预览 → 并发运�
   const app = readFileSync(join(SRC, "App.vue"), "utf8");
   const ctxSrc = readFileSync(join(SRC, "composables", "useContextWorkspace.ts"), "utf8");
   const api = readFileSync(join(SRC, "api", "client.ts"), "utf8");
-  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const css = readGlobalCss().replace(/\/\*[\s\S]*?\*\//g, "");
 
   // ① 三个子 tab 住在「压缩」这一页里（2026-11-09 合并），不是顶层 tab。
   assert.match(bar, /class="compact-subtabs"/, "压缩页没有子 tab");
@@ -2384,7 +2397,7 @@ test("上下文工作区：右栏三 tab 搬进来了，栏本身删干净", () 
     .replace(/<!--[\s\S]*?-->/g, "")
     .replace(/\/\*[\s\S]*?\*\//g, "")
     .replace(/^\s*\/\/.*$/gm, "");
-  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8");
+  const css = readGlobalCss();
   for (const [name, raw] of [["PayloadBar.vue", bar], ["App.vue", app], ["ChatControls.vue", top], ["main.css", css]]) {
     const text = strip(raw);
     assert.ok(!text.includes('id="payload-bar"') && !/^#payload-bar\b/m.test(text),
@@ -2441,7 +2454,7 @@ test("工作区：量不到输入行高度时不写 --composer-h", () => {
 // 这些都不会报错，只会"悄悄长回去"（下次谁想给某块加个 hover/分组，最顺手的就是加个 border +
 // background + border-radius —— 三件套一上就又变成面板了）。
 test("上下文工作区：平铺，不许再长出卡片和气泡", () => {
-  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const css = readGlobalCss().replace(/\/\*[\s\S]*?\*\//g, "");
   const rule = (sel) => {
     const m = css.match(new RegExp(`(^|\\n)${sel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*\\{([^}]*)\\}`));
     return m ? m[2] : "";
@@ -2487,7 +2500,7 @@ test("上下文工作区：平铺，不许再长出卡片和气泡", () => {
 //      一次铺满面板，而折叠只是"收拾"。收起来永远安全，铺开需要人逐条确认。
 test("载荷：有一键折叠全部，且没有一键展开", () => {
   const bar = readFileSync(join(SRC, "components", "PayloadBar.vue"), "utf8");
-  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const css = readGlobalCss().replace(/\/\*[\s\S]*?\*\//g, "");
   const script = bar.slice(0, bar.indexOf("</script>")).replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   // ⚠ tpl 要**先剥 HTML 注释**：我要断言的正是"不许出现展开全部"，而注释里写一句
   // "没有反向的展开全部"是对的（那正是在提醒后人别加）—— 不剥注释，正确的注释会让守卫假失败。
@@ -2586,7 +2599,7 @@ test("压缩：有一键折叠全部，树与分块一起收，且没有一键�
   const tree = readFileSync(join(SRC, "components", "CompactTree.vue"), "utf8");
   const tpl = bar.slice(bar.indexOf("<template>")).replace(/<!--[\s\S]*?-->/g, "");
   const script = bar.slice(0, bar.indexOf("</script>")).replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
-  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const css = readGlobalCss().replace(/\/\*[\s\S]*?\*\//g, "");
 
   // ① 压缩页有这个按钮，且按钮在 tree tab 里
   const treePane = tpl.slice(tpl.indexOf('id="compact-tree"'));
@@ -2636,7 +2649,7 @@ test("压缩：有一键折叠全部，树与分块一起收，且没有一键�
 // 完全看不出问题，必须乘一遍。所以这条按实际声明**算有效字号**，判据也很朴素：
 // **tab 不该比它标注的内容更小**（≥ 面板正文的 1em）。
 test("上下文面板：三个 tab 不小于正文", () => {
-  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const css = readGlobalCss().replace(/\/\*[\s\S]*?\*\//g, "");
   const rule = (sel) => css.match(new RegExp(`(?:^|\\n)${sel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*\\{([^}]*)\\}`))?.[1] ?? "";
   const em = (text, name) => {
     const m = text.match(new RegExp(`${name}:\\s*([\\d.]+)em`));
@@ -2666,8 +2679,9 @@ test("撤销压缩：树与摘要卡共用预览和提交", () => {
   const bar = readFileSync(join(SRC, "components", "PayloadBar.vue"), "utf8");
   const ws = readFileSync(join(SRC, "components", "ContextWorkspace.vue"), "utf8");
   const app = readFileSync(join(SRC, "..", "src", "App.vue"), "utf8");
+  const history = readFileSync(join(SRC, "composables", "useHistoryActions.ts"), "utf8");
   const api = readFileSync(join(SRC, "api", "client.ts"), "utf8");
-  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const css = readGlobalCss().replace(/\/\*[\s\S]*?\*\//g, "");
   const treeTpl = tree.slice(tree.indexOf("<template>")).replace(/<!--[\s\S]*?-->/g, "");
 
   // ① 接口：DELETE 到 summaries/{id}
@@ -2692,16 +2706,16 @@ test("撤销压缩：树与摘要卡共用预览和提交", () => {
   // App：两处都接上（摘要卡给自己那条 id；工作区把 id 透传给同一个处理函数）
   assert.match(app, /@undo="undoSummary\(row\.summary\.id\)"/, "App 没接摘要卡的 undo");
   assert.match(app, /@undo="undoSummary"/, "App 没接工作区的 undo");
-  assert.match(app, /async function undoSummary\([^)]*\)/, "App 没有 undoSummary");
+  assert.match(history, /async function undoSummary\([^)]*\)/, "没有 undoSummary");
   // 撤销会让装配**变长**（那段回到原文）⇒ 三个视图都要重算，少一个就是数字不更新
-  const fn = app.match(/async function undoSummary\([^)]*\)[\s\S]*?\n\}/)?.[0] ?? "";
+  const fn = history.match(/async function undoSummary\([^)]*\)[\s\S]*?\n  \}/)?.[0] ?? "";
   assert.match(fn, /reloadWindow\(\)/, "撤销后没重拉消息列（装配变长了）");
   assert.match(fn, /refreshContext\(sid\)/, "撤销后没刷新上下文快照");
   // 失败要把后端那句话原样给人看
   assert.match(fn, /errText\(err\)/, "撤销失败时没显示出后端给的说明");
   // 更早的压缩要先预览、带级联警告，再删
   assert.match(fn, /api\.undoPreview\(/, "撤销前没有拿级联预览");
-  assert.match(fn, /confirmAsk\(/, "级联撤销没弹警告");
+  assert.match(fn, /askConfirm\(/, "级联撤销没弹警告");
   assert.match(fn, /preview\.count > 1/, "没有按级联数量决定是否警告");
   assert.match(fn, /同时撤销同层更晚/, "警告没解释会连带撤销什么");
 
@@ -2942,7 +2956,8 @@ test("任务面板：能停的任务有取消按钮，按不动的不画", () =>
   // ④ 被取消的压缩**不是失败也不是完成** —— 界面上得说清"一条都没写，重提交还是压同一段"。
   //    不加这一支，`canceled` 会掉进"压缩完成"那条分支（因为它非 running 非 error），
   //    于是按停之后弹一句"压缩完成" —— 那是假的。
-  const poll = app.slice(app.indexOf("async function pollCompact"), app.indexOf("// —— 顶栏 ——"));
+  const history = readFileSync(join(SRC, "composables", "useHistoryActions.ts"), "utf8");
+  const poll = history.match(/async function pollCompact\([^)]*\)[\s\S]*?\n  \}/)?.[0] ?? "";
   assert.match(poll, /c\.state === "canceled"/, "压缩轮询没认 canceled 状态");
   assert.ok(poll.indexOf('"canceled"') < poll.indexOf("压缩完成"),
     "canceled 那一支必须排在压缩完成前面（否则被当成功）");
@@ -2951,14 +2966,15 @@ test("任务面板：能停的任务有取消按钮，按不动的不画", () =>
 // 消息编辑走独立模态（2026-11-02 用户定）：不把旧气泡就地换成 textarea；/edit 也不再弹原生 prompt。
 test("消息编辑：应用内模态，不就地改气泡", () => {
   const app = readFileSync(join(SRC, "App.vue"), "utf8");
+  const history = readFileSync(join(SRC, "composables", "useHistoryActions.ts"), "utf8");
   const bubble = readFileSync(join(SRC, "components", "MessageBubble.vue"), "utf8");
   const modal = readFileSync(join(SRC, "components", "MessageEditor.vue"), "utf8");
-  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8");
+  const css = readGlobalCss();
   assert.ok(!/inline-edit|inline-input/.test(bubble), "气泡里还留着就地编辑的 textarea");
   assert.ok(!/window\.prompt/.test(app), "/edit 还在用原生 prompt");
   assert.match(app, /<MessageEditor/, "App 没挂消息编辑器");
   assert.match(app, /@edit="onBubbleEdit"/, "气泡的 edit 事件没接上");
-  assert.match(app, /function onBubbleEdit\([^)]*\)/, "没有 onBubbleEdit");
+  assert.match(history, /function onBubbleEdit\([^)]*\)/, "没有 onBubbleEdit");
   assert.match(modal, /<VDialog/, "消息编辑没有用 Vuetify VDialog（会被左侧栏压住）");
   assert.match(modal, /attach="#app"/, "VDialog 没挂到 #app（全屏/移动端包含块会错）");
   assert.match(modal, /<VCard/, "消息编辑没有用 Vuetify 卡片壳");
@@ -2971,8 +2987,8 @@ test("消息编辑：应用内模态，不就地改气泡", () => {
     "还在用浏览器 Fullscreen API（会占整块屏幕）");
   assert.match(modal, /@click="save\(true\)"/, "「保存并重摇」没走带 reroll 的保存");
   assert.match(modal, /<VCardActions[^>]*class="message-edit-foot"/, "保存/退出没有 Vuetify 底栏");
-  assert.match(app, /editRerollTarget\(vueMessages\.value, mid\)/, "没有判断这条编辑后能不能重摇");
-  assert.match(app, /rerollable: !!rerollTargetId/, "没有把可重摇状态带给编辑器");
+  assert.match(history, /editRerollTarget\(vueMessages\.value, mid\)/, "没有判断这条编辑后能不能重摇");
+  assert.match(history, /rerollable: !!rerollTargetId/, "没有把可重摇状态带给编辑器");
   assert.match(app, /:rerollable="messageEditTarget\.rerollable"/, "没把 rerollable 传给编辑器");
   assert.match(css, /\.message-edit-dialog\.expanded \.v-overlay__content \{[^}]*width:\s*100%[^}]*height:\s*100%/s,
     "网页全屏没有铺满 #app（不是浏览器全屏）");
@@ -3103,7 +3119,7 @@ test("容器 entrypoint：后端绑 0.0.0.0，且端口在启动前就解析好"
 
 test("输入框：Vuetify MD3 输入栏 + 发送键", () => {
   const composer = readFileSync(join(SRC, "components", "Composer.vue"), "utf8");
-  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const css = readGlobalCss().replace(/\/\*[\s\S]*?\*\//g, "");
   assert.match(composer, /import \{ VBtn, VSheet, VTextarea \} from "vuetify\/components"/, "输入栏没用 Vuetify 组件");
   assert.match(composer, /<VSheet[^>]*class="composer-shell"/, "输入栏没有 Vuetify 浮卡外壳");
   assert.match(composer, /<VTextarea[\s\S]*variant="plain"/, "输入框仍然用 Vuetify 的高亮 filled 形态");
@@ -3127,7 +3143,7 @@ test("输入框：Vuetify MD3 输入栏 + 发送键", () => {
 
 test("会话列表：收藏切换在选项菜单，星标仅作已收藏状态", () => {
   const bar = readFileSync(join(SRC, "components", "SessionBar.vue"), "utf8");
-  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const css = readGlobalCss().replace(/\/\*[\s\S]*?\*\//g, "");
   assert.ok(!/s\.messages|relativeTime|updated_at/.test(bar), "会话条目还在显示条数/日期元数据");
   assert.match(bar, /v-html="ICONS\.more"/, "会话选项键没有图标");
   assert.ok(!/v-html="ICONS\.x"/.test(bar), "行内还留着关闭 ×");
@@ -3143,7 +3159,7 @@ test("会话列表：收藏切换在选项菜单，星标仅作已收藏状态",
 
 test("公式比列宽时给提示（不能只是右缘一刀切）", () => {
   const bubble = readFileSync(join(SRC, "components", "MessageBubble.vue"), "utf8");
-  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const css = readGlobalCss().replace(/\/\*[\s\S]*?\*\//g, "");
   assert.match(bubble, /scrollWidth\s*>\s*el\.clientWidth/, "没有量公式是否真的溢出");
   assert.match(bubble, /classList\.toggle\("scroll-x"/, "没给溢出的公式挂提示类");
   assert.match(css, /\.katex-display\.scroll-x\s*\{[^}]*box-shadow/, "提示类没有视觉实现");
@@ -3164,7 +3180,7 @@ test("Roboto Flex 是 MD3 默认字体，且是子集（别把全量塞回首屏
   const font = readFileSync(join(SRC, "..", "public", "fonts", "RobotoFlex-Latin.woff2"));
   assert.ok(font.length < 150 * 1024, `RobotoFlex-Latin.woff2 是 ${font.length} 字节，子集应小于 150KB`);
   assert.equal(font.toString("ascii", 0, 4), "wOF2", "不是 WOFF2");
-  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8");
+  const css = readGlobalCss();
   assert.match(css, /font-family:\s*"Roboto Flex"/, "没有 @font-face Roboto Flex");
   assert.match(css, /font-family:\s*var\(--app-font-body,\s*"Roboto Flex"/, "body 没把 Roboto Flex 排第一");
   const prefs = readFileSync(join(SRC, "utils", "prefs.ts"), "utf8");
@@ -3353,7 +3369,7 @@ test("左栏：对话与生图分面板；主题三态按钮在品牌与收起�
   assert.match(bar, /id="theme-toggle"/, "左栏没有主题按钮");
   assert.match(bar, /THEME_IDS/, "主题按钮没读唯一权威的主题清单");
   assert.match(bar, /ICONS\.sun[\s\S]*ICONS\.moon[\s\S]*ICONS\.themeAuto/, "主题按钮缺三态图标");
-  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const css = readGlobalCss().replace(/\/\*[\s\S]*?\*\//g, "");
   assert.match(css, /#sessions-bar \.theme-toggle \{[^}]*background:\s*none/, "主题按钮不该有背景");
   const brandAt = bar.indexOf('class="brand"');
   const themeAt = bar.indexOf('id="theme-toggle"');
@@ -3386,7 +3402,7 @@ test("PWA 安装图标的位图尺寸与 manifest 一致", () => {
 // 幽灵按钮的 `background/border/cursor` 与几种文字色蒙层以前到处抄；现在各只有一处。
 // 这条防的是"下次加按钮时又顺手抄一遍"—— 抄了不会报错，只会让下一次调色改不动。
 test("CSS 复用：蒙层浓度 token 只在主题声明", () => {
-  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const css = readGlobalCss().replace(/\/\*[\s\S]*?\*\//g, "");
   const theme = readFileSync(join(SRC, "assets", "theme.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
 
   for (const id of ["--mix-6", "--mix-8", "--mix-10", "--mix-13", "--mix-18"]) {
@@ -3407,7 +3423,7 @@ test("消息窗口：默认 5 段，设置里可改，首屏与加载更多共�
 });
 
 test("设计系统：上下文页签、圆角收口", () => {
-  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const css = readGlobalCss().replace(/\/\*[\s\S]*?\*\//g, "");
   const theme = readFileSync(join(SRC, "assets", "theme.css"), "utf8");
   assert.ok(!/\.settings-nav/.test(css), "旧 TabBar 的 .settings-nav 样式还留着");
   const bar = readFileSync(join(SRC, "components", "PayloadBar.vue"), "utf8");
@@ -3492,7 +3508,7 @@ test("忙碌会话：只认还在跑的任务，队列当前那一步也算", ()
 test("忙碌会话接到左栏：同一拍、读不到就清空、行上有环且会转", () => {
   const app = readFileSync(join(SRC, "App.vue"), "utf8");
   const bar = readFileSync(join(SRC, "components", "SessionBar.vue"), "utf8");
-  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8");
+  const css = readGlobalCss();
 
   assert.match(app, /:busy-ids="busyIds"/, "没把忙碌会话传给左栏");
   assert.match(readFileSync(join(SRC, "components", "SidebarBusy.vue"), "utf8"), /class="session-busy"/, "没有行内环元素");
@@ -3614,7 +3630,7 @@ test("MD3 令牌：颜色、形状、动效与字体共同生效", () => {
 
 test("会话列表：忙碌、加载与选中反馈", () => {
   const bar = readFileSync(join(SRC, "components", "SessionBar.vue"), "utf8");
-  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const css = readGlobalCss().replace(/\/\*[\s\S]*?\*\//g, "");
 
   assert.match(css, /\.session-item::after \{[^}]*opacity:\s*0/, "会话行没有状态层");
   assert.match(css, /\.session-item:hover::after \{[^}]*--md-state-hover/, "没有 MD3 hover 状态层");
@@ -3646,7 +3662,7 @@ test("输入区：Vuetify 4 MD3 接管 input/send/think", () => {
   const composer = readFileSync(join(SRC, "components", "Composer.vue"), "utf8");
   const thinking = readFileSync(join(SRC, "components/ThinkingMenu.vue"), "utf8");
   const plugin = readFileSync(join(SRC, "plugins/vuetify.ts"), "utf8");
-  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const css = readGlobalCss().replace(/\/\*[\s\S]*?\*\//g, "");
 
   // 组件：Vuetify 自己的输入/按钮/菜单，不再手写 .composer-box / #send-btn 外形
   assert.match(composer, /<VTextarea[\s\S]*variant="plain"/, "输入框不是 Vuetify plain 输入");
@@ -3670,7 +3686,7 @@ test("输入区：Vuetify 4 MD3 接管 input/send/think", () => {
 
 // MD3 第三刀（2026-11-05）：消息区（气泡 / 思考 / 摘要卡 / 操作行 / 代码块）。
 test("消息区 MD3：中性灰用户气泡、思考容器、卡片摘要与代码容器", () => {
-  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const css = readGlobalCss().replace(/\/\*[\s\S]*?\*\//g, "");
 
   assert.match(css, /\.msg\.user \{[^}]*background:\s*var\(--md-surface-container-high\)/, "用户气泡不是 Gemini 中性灰容器");
   assert.match(css, /\.msg\.user \{[^}]*color:\s*var\(--md-on-surface\)/, "用户气泡正文色不是 on-surface");
@@ -3686,7 +3702,7 @@ test("消息区 MD3：中性灰用户气泡、思考容器、卡片摘要与代�
 });
 
 test("设置页 MD3：字段、表格与开关沿用主题", () => {
-  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const css = readGlobalCss().replace(/\/\*[\s\S]*?\*\//g, "");
   assert.match(css, /\.settings-cols \.panel \.field, \.settings-cols \.panel \.row \{[^}]*var\(--md-outline-variant\)/, "设置行分隔线不是 outline-variant");
   assert.match(css, /#settings-view \.field > span \{[^}]*var\(--md-on-surface-variant\)/, "字段标签不是 on-surface-variant");
   assert.match(css, /#settings-view \.plist th[^{]*\{[^}]*var\(--md-on-surface-variant\)/, "表头不是 on-surface-variant");
@@ -3697,7 +3713,7 @@ test("设置页 MD3：字段、表格与开关沿用主题", () => {
 
 test("设置移动端：表格行变卡片，字段标签来自 data-label", () => {
   const settings = readFileSync(join(SRC, "components", "SettingsModal.vue"), "utf8");
-  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const css = readGlobalCss().replace(/\/\*[\s\S]*?\*\//g, "");
   for (const label of ["文件", "导入时间"]) {
     assert.ok(settings.includes(`data-label="${label}"`), `设置表格缺移动端字段标签：${label}`);
   }
@@ -3710,7 +3726,7 @@ test("设置移动端：表格行变卡片，字段标签来自 data-label", () 
 });
 
 test("浮层 MD3：dialog / menu / snackbar / banner，全局按钮与字段", () => {
-  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const css = readGlobalCss().replace(/\/\*[\s\S]*?\*\//g, "");
   assert.match(css, /button \{[^}]*background:\s*var\(--md-secondary-container\)/, "默认按钮不是 MD3 tonal");
   assert.match(css, /button \{[^}]*border-radius:\s*var\(--md-shape-full\)/, "按钮不是 full 圆角");
   assert.match(css, /button\.primary \{[^}]*background:\s*var\(--md-primary\)/, "主按钮不是 filled primary");
@@ -3740,14 +3756,14 @@ test("浮层 MD3：dialog / menu / snackbar / banner，全局按钮与字段", (
 // 根因是这两个 pane 只写了 overscroll-behavior、没写 overflow-y；压缩的滚动者是最内层
 // `.compact-preview-pane`，所以只有它正常。
 test("上下文工作区：载荷/状态面板自己滚，压缩交给最内层 pane", () => {
-  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const css = readGlobalCss().replace(/\/\*[\s\S]*?\*\//g, "");
   assert.match(css, /#payload-pane,\s*#state-view\s*\{[^}]*overflow-y:\s*auto/, "载荷/状态没有自己的纵向滚动");
   assert.match(css, /#compact-tree\s*\{[^}]*overflow:\s*hidden/, "压缩面板不该自己滚（内层 pane 才是滚动者）");
 });
 
 // MD3 第五刀（2026-11-06）：上下文工作区（载荷 / 状态 / 压缩 / 分段 / 修洞）。
 test("上下文工作区 MD3：primary tabs / 载荷行 / 状态 / 压缩树 / 高级压缩", () => {
-  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const css = readGlobalCss().replace(/\/\*[\s\S]*?\*\//g, "");
 
   const bar = readFileSync(join(SRC, "components", "PayloadBar.vue"), "utf8");
   assert.match(bar, /<VTabs[\s\S]*?class="context-tabs"/, "上下文 tab 不是 VTabs");
@@ -3775,7 +3791,7 @@ test("上下文工作区 MD3：primary tabs / 载荷行 / 状态 / 压缩树 / �
 
 // MD3 快修（2026-11-06）：草稿欢迎页 / 空态 / 滚动条 / 展开淡入。
 test("MD3 快修：草稿欢迎 / 空态 / 滚动条 / 展开动画", () => {
-  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const css = readGlobalCss().replace(/\/\*[\s\S]*?\*\//g, "");
   assert.match(css, /\.draft-welcome h2 \{[^}]*font-size:\s*var\(--md-type-title-large\)/, "草稿标题不是 MD3 title-large");
   assert.match(css, /\.empty \{[^}]*var\(--md-on-surface-variant\)/, "空态不是 on-surface-variant");
   assert.match(css, /\*::-webkit-scrollbar-thumb \{[^}]*var\(--md-outline-variant\)/, "滚动条不是 outline-variant");
@@ -3794,7 +3810,7 @@ test("波纹：触点 → 圆（纯函数），委托安装一次，reduce 下�
 
   const main = readFileSync(join(SRC, "..", "src", "main.ts"), "utf8");
   const ripple = readFileSync(join(SRC, "utils", "ripple.ts"), "utf8");
-  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8");
+  const css = readGlobalCss();
   assert.match(main, /installRipple\(\)/, "main.js 没装波纹");
   assert.match(ripple, /pointerdown/, "没有指针按下入口");
   assert.match(ripple, /prefers-reduced-motion/, "reduce 下没禁用");
@@ -3949,7 +3965,7 @@ test("Markdown：中文标点前的 ** 粗体也能解析", () => {
 test("左栏：VApp + VNavigationDrawer（桌面是布局列，手机打开时推开聊天）", () => {
   const app = readFileSync(join(SRC, "App.vue"), "utf8");
   const bar = readFileSync(join(SRC, "components", "SessionBar.vue"), "utf8");
-  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const css = readGlobalCss().replace(/\/\*[\s\S]*?\*\//g, "");
   assert.match(app, /<VApp>/, "App 根不是 VApp");
   assert.match(bar, /<VNavigationDrawer[^>]*id="sessions-bar"/, "左栏不是 VNavigationDrawer");
   assert.match(app, /<SessionBar[\s\S]*?:collapsed="leftHidden"/, "左栏 collapsed 没跟响应式 leftHidden 绑定");
@@ -4057,7 +4073,7 @@ test("工作流 tab 只读展示执行；编辑入口跳到该 Agent 的流程�
   const editor = readFileSync(join(SRC, "components", "FlowEditor.vue"), "utf8");
   const settings = readFileSync(join(SRC, "components", "SettingsModal.vue"), "utf8");
   const app = readFileSync(join(SRC, "App.vue"), "utf8");
-  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8");
+  const css = readGlobalCss();
 
   assert.match(workspace, /<FlowEditor[\s\S]*?\breadonly\s+:trace-steps=/, "会话工作流没有强制只读");
   assert.match(context, /@edit-agent="\(id\) => emit\('edit-flow-agent', id\)"/, "工作流没把编辑请求往上报");
@@ -4092,7 +4108,7 @@ test("FlowAgent 用重新生成：没有候选位次，走 regenerate 接口", (
 
 // 2026-11-13 用户报：左侧连接点被节点框盖住；hover 时连接点位移；左侧色条难看。
 test("Flow 节点：左侧连接点外移、hover 不位移、标题栏不再画左边色条", () => {
-  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8");
+  const css = readGlobalCss();
   assert.match(css, /\.flow-node \.vue-flow__handle-left \{\s*left:\s*calc\(-1 \* var\(--flow-pad-x/, "左侧 Handle 没抵消节点内边距");
   assert.match(css, /\.flow-node \.vue-flow__handle-right \{\s*right:\s*calc\(-1 \* var\(--flow-pad-x/, "右侧 Handle 没抵消节点内边距");
   assert.match(css, /\.flow-canvas \.vue-flow__handle:hover \{\s*filter:/, "Handle hover 没有改成不位移的反馈");
@@ -4103,7 +4119,7 @@ test("Flow 节点：左侧连接点外移、hover 不位移、标题栏不再画
 
 test("LLM 节点：内部字体/控件统一 token；按钮统一小号 outlined", () => {
   const node = readFileSync(join(SRC, "components", "FlowNode.vue"), "utf8");
-  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8");
+  const css = readGlobalCss();
   assert.match(css, /\.flow-node \{\s*--flow-font:\s*calc\(10px[^}]*--flow-control-height:\s*calc\(26px[^}]*--flow-button-height:\s*calc\(18px/, "节点没有统一的字体/控件 token");
   assert.match(css, /\.flow-node \.flow-prompt-content \.v-field__input\s*\{[^}]*font-size:\s*var\(--flow-font\)/, "Prompt 正文没有吃统一字号");
   assert.match(css, /\.flow-node \.v-btn\s*\{[^}]*font-size:\s*var\(--flow-font\)/, "节点按钮没有吃统一字号");
@@ -4117,7 +4133,7 @@ test("LLM 节点：内部字体/控件统一 token；按钮统一小号 outlined
 test("Flow 端口行：Handle 与标签同源，删除单元同时删端口", () => {
   const node = readFileSync(join(SRC, "components", "FlowNode.vue"), "utf8");
   const row = readFileSync(join(SRC, "components", "FlowPortRow.vue"), "utf8");
-  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8");
+  const css = readGlobalCss();
 
   assert.match(row, /class="flow-port-row"/, "端口行没有统一根类");
   assert.match(row, /:data-port-id="id"/, "端口行没有暴露稳定的端口 id");
@@ -4137,14 +4153,14 @@ test("Flow 端口行：Handle 与标签同源，删除单元同时删端口", ()
 
 // 2026-11-14 用户报：LLM 节点左侧入口看不见但能连；Prompt 文本框被压成一行。
 test("Flow 节点：滚动列表不裁 Handle；Textarea 恢复自动高度", () => {
-  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8");
+  const css = readGlobalCss();
   assert.match(css, /\.flow-node \.flow-prompt-list \{[^}]*margin-left:\s*-1\.4em[^}]*padding-left:\s*1\.4em/, "Prompt 滚动列表会把左侧 Handle 裁掉");
   assert.match(css, /\.flow-node \.v-textarea \.v-field \{[^}]*height:\s*auto/, "Textarea 仍被固定字段高度裁切");
   assert.match(css, /\.flow-node \.flow-prompt-content \.v-field__input \{[^}]*min-height:\s*calc\(var\(--flow-control-height\) \* 2\.4\)/, "Prompt 文本框没有恢复多行高度");
 });
 
 test("Flow 节点：端点图案与文本之间留出内边距", () => {
-  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8");
+  const css = readGlobalCss();
   assert.match(css, /\.flow-node \{\s*--flow-pad-x:\s*1\.3em;\s*padding-left:\s*1\.3em;\s*padding-right:\s*1\.3em;/, "节点横向内边距没有给端点留位置");
   assert.match(css, /\.flow-node \.flow-output-row,[\s\S]*--flow-pad-x:\s*1\.3em/, "端口行仍用旧偏移，Handle 会压住文字");
 });
@@ -4207,19 +4223,19 @@ test("Flow 新节点：拼装 messages 与调试打印（动态类型 + Toast）
 });
 
 test("消息列和主滚动区预留滚动槽", () => {
-  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8");
+  const css = readGlobalCss();
   assert.match(css, /#messages-vue \{[^}]*scrollbar-gutter:\s*stable both-edges/, "消息列没有稳定滚动条槽");
   assert.match(css, /#session-list, \.settings-body, \.ctx-pane, #payload-pane, #state-view,[\s\S]*scrollbar-gutter:\s*stable/, "会话/设置/上下文主滚动区没有稳定槽");
 });
 
 test("旧 Flow 行类已清理", () => {
-  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8");
+  const css = readGlobalCss();
   assert.ok(!/flow-history-label|flow-prompt-del|flow-prompt-head/.test(css), "旧 Flow 行类还在 CSS 里");
 });
 
 
 test("工具摘要：中文名称、来源和状态成段换行，查询词缩略", () => {
-  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const css = readGlobalCss().replace(/\/\*[\s\S]*?\*\//g, "");
   assert.match(css, /\.msg \.tool-card > summary\s*\{[^}]*flex-wrap:\s*wrap/, "工具标签行没有允许整项换行");
   assert.match(css, /\.msg \.tool-card-name, \.msg \.tool-card-source, \.msg \.tool-issue, \.msg \.tool-pending, \.msg \.tool-card-count\s*\{[^}]*white-space:\s*nowrap/, "工具标签会被逐字挤断");
   assert.match(css, /\.msg \.tool-card-query\s*\{[^}]*min-width:\s*0[^}]*text-overflow:\s*ellipsis/, "长查询没有收缩省略");
@@ -4262,14 +4278,14 @@ test("终帧把搜索列到整段正文之后时，仍用流式阶段记录的�
 });
 
 test("设置列表：VTable 有外框、表头底色和列分隔线", () => {
-  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8");
+  const css = readGlobalCss();
   assert.match(css, /#settings-view \.v-table\.plist \{[^}]*border:\s*1px solid var\(--md-outline-variant\)/, "列表没有外框");
   assert.match(css, /#settings-view \.v-table\.plist thead th \{[^}]*background:\s*var\(--md-surface-container\)/, "表头没有底色");
   assert.match(css, /#settings-view \.v-table\.plist th \+ th,[\s\S]*border-left:\s*1px solid var\(--md-outline-variant\)/, "列之间没有分隔线");
 });
 
 test("正文 Markdown 表格有外框、表头和列线；吃满阅读列", () => {
-  const css = readFileSync(join(SRC, "assets", "main.css"), "utf8");
+  const css = readGlobalCss();
   assert.match(css, /\.msg \.text table \{[^}]*width:\s*100%[^}]*border:\s*1px solid/, "Markdown 表格没有吃满宽度");
   assert.match(css, /\.msg \.text th,\s*\.msg \.text td \{[^}]*border:\s*1px solid/, "Markdown 表格没有列线");
   assert.match(css, /\.msg \.text th \{[^}]*background:\s*var\(--md-surface-container\)/, "Markdown 表头没有底色");

@@ -1,0 +1,160 @@
+/* 上下文面板（2026-10-29 从右栏搬进工作区）：**tabs 常驻顶部**，三个面板各自是**滚动子界面** ——
+ * 面板本身不滚。这条形状是 2026-10-17 竖起来的，别改回去：从前面板自己滚、又没有高度约束
+ * （永远滚不动），而 `overscroll-behavior: contain` 把链式滚动**断在"滚不动的自己"身上** ⇒
+ * 状态/压缩两栏触摸与滚轮双双失效。所以：容器 flex column + 每块 pane 是那个滚动者。 */
+/* **不是卡片**（2026-10-29 用户定：「不需要面板…完全可以平铺，就像聊天界面的模型输出一样，
+ * 不需要气泡框起来」）。聊天里 `.msg.assistant` 本来就是**没有底的裸文本**（只有 `.msg.user`
+ * 才带气泡）⇒ 这一块照它来：透明、无圆角、无内边距，宽度对齐阅读列，字色走正文那套。
+ * 只保留"纵向 flex + 让 pane 自己滚"这两条结构性的东西（那是 2026-10-17 立的规矩）。 */
+.ws-panel { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 0.5em;
+  width: var(--chat-column); margin: 0 auto;
+  background: none; border-radius: 0; padding: 0;
+  font-size: 1em; color: var(--tg-text); box-sizing: border-box; }
+/* 三个面板：占满 tabs 以下的空间、自己滚（`contain` 在这儿才有意义 —— 它就是那个滚动者）。
+ * 载荷/状态是普通长文，必须自己 `overflow-y: auto`；压缩面板里面还有一层子窗口，
+ * 真正的滚动者是最内层的 `.compact-preview-pane`，所以它自己反而 `overflow: hidden`。 */
+#payload-pane, #state-view { height: 100%; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 1em var(--chat-inset) 1.5em; }
+#compact-tree { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.compact-subtabs { flex: none; max-width: 100%; margin: 0; padding: 0 var(--chat-inset); border-bottom: 1px solid var(--md-outline-variant); }
+.compact-subtabs .v-tab { flex: 1 1 0; min-width: 0 !important; padding: 0.3em !important; font-size: 0.9em !important; text-transform: none; letter-spacing: 0; }
+.workspace-intro, .workspace-action-note { margin: 0 0 1em; color: var(--md-on-surface-variant); font-size: var(--md-type-body-medium); line-height: 1.6; }
+.workspace-action-note { font-size: var(--md-type-label-medium); }
+.workspace-section-head, .state-table-head { display: flex; align-items: baseline; flex-wrap: wrap; justify-content: space-between; gap: 0.4em 1em; }
+.workspace-section-head { margin-bottom: 0.6em; }
+.workspace-section-head h2 { margin: 0; font-size: var(--md-type-title-medium); font-weight: 500; }
+.context-count { color: var(--md-on-surface-variant); font-size: var(--md-type-label-small); }
+.workspace-empty { padding: 1.5em 0; color: var(--md-on-surface-variant); font-size: var(--md-type-body-medium); }
+.workspace-empty strong { display: block; color: var(--md-on-surface); font-weight: 500; }
+.workspace-empty p { margin: 0.4em 0 0; }
+.compact-subwindow { flex: 1 1 auto; min-height: 0; }
+.compact-subwindow > .v-window__container { height: 100% !important; min-height: 0; }
+.compact-subwindow .v-window-item { height: 100% !important; min-height: 0; }
+.compact-preview-pane { height: 100%; overflow-y: auto; overscroll-behavior: contain; }
+.compact-preview-pane, #advanced-compact, #repair-compact { padding: 1em var(--chat-inset) 1.5em; box-sizing: border-box; }
+#outgoing-raw { max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* Agent 编辑器的"提示词段"行（system prompt segment，2026-10-11）：顺序 = 拼接顺序。 */
+.seg-row { display: flex; align-items: center; gap: 0.35em; padding: 0.25em 0.3em; border: 1px solid var(--line); border-radius: var(--r-sm); margin-bottom: 0.25em; }
+.seg-row.missing { border-color: var(--tg-destructive); }
+.seg-row .seg-id { font-weight: bold; white-space: nowrap; }
+.seg-row .seg-preview { color: var(--tg-hint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
+.seg-assembled { margin: 0.3em 0; }
+.seg-assembled summary { cursor: pointer; color: var(--tg-hint); }
+/* ⚠ 底色别写死黑（2026-10-28）：`rgb(0 0 0 / 20%)` 在浅色主题里是一块**脏灰**，
+ * 而这里放的是"拼装后的提示词"——最该好读的一块。跟着文字色派生，深浅两套都成立。 */
+.seg-assembled pre { white-space: pre-wrap; word-break: break-word; max-height: 20em; overflow-y: auto;
+  background: var(--hover); padding: 0.5em 0.6em; border-radius: var(--r-sm); }
+/* 载荷栏"分块视图"（用户点名 2026-10-11）：body.messages 一块块矩形画出来（角色徽标 + 内容）。 */
+.pv-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 0.65em; margin: 0 0 1em; color: var(--md-on-surface-variant); }
+.pv-toolbar .v-input { flex: 0 0 auto; }
+.pv-toolbar .v-label { font-size: var(--md-type-label-large); }
+.pv-tools, .compact-actions-buttons { display: flex; align-items: center; flex-wrap: wrap; gap: 0.65em; margin-inline-start: auto; }
+.workspace-view-toggle { flex: none; }
+.workspace-view-toggle .v-btn { min-width: 0; padding-inline: 0.8em; text-transform: none; }
+/* 「折叠全部」（2026-10-29 用户定）。**平铺的手感**：没有边框、没有底色，只是一行可点的字 ——
+ * 与 .pv-role / .pv-chip 那套一致（这三页现在都是裸文本 + 细线，不放盒子）。
+ * margin-left:auto 把它推到行的右端：它是"收拾"动作，不抢左边那些控件的位置。
+ *
+ * ⚠ **一个类管两处**（载荷页的 `.pv-toolbar` 与压缩页的 `.ctree-head`）：它们是同一个动作、
+ * 该长得一模一样。各写一套的话必然分岔（SegmentList 那条教训：18 处细节差异全是"忘了同步"）。
+ * 契约测试钉着"两处都用 .collapse-all"。 */
+.collapse-all { margin-left: auto; flex: none; padding: 0.1em 0;
+  font: inherit; font-size: 0.85em; color: var(--tg-link); white-space: nowrap;
+  -webkit-tap-highlight-color: transparent; }
+.collapse-all:hover { text-decoration: underline; }
+/* 已经全收起来了 ⇒ 禁用。**必须显式给禁用样式**：不然它会看起来照样可点，
+ * 点下去什么都没发生 —— 那是"死按钮"的老毛病。 */
+.collapse-all:disabled { color: var(--tg-hint); opacity: 0.55; cursor: default; text-decoration: none; }
+.collapse-all:focus-visible { outline: 2px solid color-mix(in srgb, var(--tg-link) 55%, transparent); outline-offset: 2px; }
+.pv-meta { display: flex; flex-wrap: wrap; gap: 0.35em; align-items: center; margin: 0 0 0.6em; font-size: var(--md-type-label-small); color: var(--md-on-surface-variant); }
+.pv-meta .pv-chip, .pv-prompt-id { min-width: 0; overflow-wrap: anywhere; }
+.pv-method { color: var(--md-primary); font-weight: 500; }
+.pv-url { color: var(--md-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+/* 元信息（模型 / 条数 / tools / stream）：从前每个是带框的小 chip。整块平铺之后框就没伴了，
+ * 改成**裸文字 + 前置分隔点**（`::before`），读起来是一行说明而不是一排标签。 */
+.pv-chip { border: none; border-radius: 0; padding: 0; font-size: var(--md-type-label-small); color: var(--md-on-surface-variant); }
+.pv-chip + .pv-chip::before, .pv-url + .pv-chip::before { content: "·"; margin-right: 0.35em; opacity: 0.6; }
+/* 载荷的分块（2026-10-29）：从前每块是一个带边框的小卡片（"气泡"），用户点名不要。
+ * 现在块与块之间只用**一条细线**分开 —— 与状态表 `.state-row` 同一个手法，
+ * 于是三页看起来是同一族东西（都是裸文本 + 细线），不再是三种盒子。 */
+.pv-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.pv-msg { border: none; border-radius: 0; background: none; padding: 0.5em 0; border-bottom: 1px solid var(--line); }
+.pv-msg:last-child { border-bottom: none; }
+/* 载荷里“不是历史消息”的项：relative prompt 细边，absolute injection 整块淡底。
+   这不是装饰：预演里必须一眼看出哪条是程序插进去的，而不是用户/模型真说过的话。 */
+.pv-msg.preset-entry { border-left: 2px solid var(--md-outline-variant); padding-left: 0.5em; }
+.pv-msg.injected { border-left: 3px solid var(--md-primary);
+  background: color-mix(in srgb, var(--md-primary) 8%, transparent);
+  border-radius: 0 var(--r-sm) var(--r-sm) 0; padding-left: 0.55em; }
+.pv-src-line { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35em; margin: 0 0 0.3em; }
+.pv-src { border-radius: var(--md-shape-full); padding: 0 0.45em; font-size: var(--md-type-label-small); line-height: 1.6; }
+.pv-src.injection { color: var(--md-on-primary-container); background: var(--md-primary-container); }
+.pv-src.prompt { color: var(--md-on-secondary-container); background: var(--md-secondary-container); }
+.pv-src.synthetic { color: var(--tg-hint); background: var(--md-surface-container-low); }
+.pv-depth { color: var(--md-on-surface-variant); font-size: var(--md-type-label-small); cursor: help; }
+.pv-prompt-id { color: var(--tg-hint); font-size: var(--md-type-label-small); background: none; padding: 0; }
+.pv-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25em 0.5em; width: 100%; min-height: 2.5em; background: none; border: none; border-radius: var(--md-shape-sm); color: var(--md-on-surface); font: inherit; line-height: 1.35; text-align: left; cursor: pointer; padding: 0.35em 0.45em; -webkit-tap-highlight-color: transparent; transition: background-color var(--md-dur-150) var(--md-ease-standard); }
+.pv-tw { flex: none; width: 1em; color: var(--md-on-surface-variant); }
+.pv-preview { flex: 0 0 100%; min-width: 0; padding-inline-start: 1.7em; color: var(--md-on-surface-variant); font-size: var(--md-type-body-small); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pv-item-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* role 不再是彩色药丸 —— 聊天里那一行本来也只是"助手 #3"几个字（现在只在气泡脚注/悬停身份行出现）。
+ * 现在靠**字色**区分：user 正文色、assistant 链接色、tool 提示色。 */
+.pv-role { border: none; border-radius: 0; padding: 0; font-size: var(--md-type-label-small); font-weight: 500; letter-spacing: 0.04em; color: var(--md-on-surface-variant); }
+.pv-msg.role-user .pv-role { color: var(--md-on-surface); }
+.pv-msg.role-assistant .pv-role { color: var(--md-primary); }
+.pv-idx { color: var(--md-on-surface-variant); font-size: var(--md-type-label-small); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pv-chars { margin-inline-start: auto; color: var(--md-on-surface-variant); font-size: var(--md-type-label-small); white-space: nowrap; }
+.pv-content { white-space: pre-wrap; word-break: break-word; color: var(--md-on-surface); font-size: var(--md-type-body-medium); line-height: 1.55; }
+.pv-content.pv-empty { color: var(--md-on-surface-variant); }
+.pv-extra { margin-top: 0.35em; padding-top: 0.35em; border-top: 1px solid var(--md-outline-variant); color: var(--md-on-surface-variant); font-size: var(--md-type-body-small); white-space: pre-wrap; word-break: break-word; }
+/* 压缩树（文件管理器那种看体积的树）：缩进行 + 行底容量条（du 味）。 */
+/* 压缩面板的"块数 + 压缩"一行。 */
+.ctree-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 0.65em; margin: 0 0 0.8em; }
+.ctree-actions .blocks-input { flex: 1 1 7em; max-width: 13em; min-width: 0; }
+.compact-actions-buttons .v-btn { flex: none; }
+/* 压缩页顶上那行：左边是总量，右边是「折叠全部」（2026-10-29）。 */
+.ctree-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0.5em; margin: 1em 0 0.6em; }
+.ctree-overview { flex: 1 1 16em; min-width: 0; }
+.ctree-overview h3 { margin: 0; font-size: var(--md-type-title-small); }
+.ctree-total { color: var(--md-on-surface); font-size: var(--md-type-label-medium); }
+/* 压缩那发的载荷（「看载荷」按钮拉回来的那一发）—— 复用 .pv-* 那套渲染，只补它自己的头。
+   放"载荷 tab"里也行，但那是**这一轮要发的**；压缩是另一发，混在一起会让人认错。 */
+#compact-payload { margin: 0 0 0.7em; padding: 0.5em 0 0; border: none; border-top: 1px solid var(--line); border-radius: 0; background: none; }
+.cp-head { display: flex; align-items: center; gap: 0.4em; margin: 0 0 0.4em; }
+.cp-title { flex: 1; color: var(--tg-text); font-size: 0.9em; }
+.ctree-legend { color: var(--md-on-surface-variant); font-size: var(--md-type-label-small); margin-top: 0.7em; }
+.ctree-row { position: relative; display: flex; align-items: center; gap: 0.35em; min-height: 2.4em; padding: 0.25em 0.35em 0.25em var(--ctree-indent); border-radius: var(--md-shape-sm); overflow: hidden; transition: background-color var(--md-dur-150) var(--md-ease-standard); }
+.ctree-row:hover { background: color-mix(in srgb, var(--md-on-surface) 6%, transparent); }
+.ctree-bar { position: absolute; inset-inline-start: var(--ctree-indent); top: 0; bottom: 0; background: color-mix(in srgb, var(--md-on-surface) 8%, transparent); border-radius: var(--md-shape-sm); pointer-events: none; }
+.ctree-row.sum .ctree-bar { background: color-mix(in srgb, var(--md-primary) 18%, transparent); }
+.ctree-row.used .ctree-label { color: var(--md-primary); }
+.ctree-tw { flex: none; inline-size: 1.25em; color: var(--md-on-surface-variant); text-align: center; }
+/* 标签 = 名字（`#3 你` / `#3–12 摘要×2`）+ 一行原文预览（2026-10-29 用户定：
+ * 「条目不是简单的 #3 你，而是 #3 你 XXXXX…（原文前 n 个字符）」，为了能一眼定位）。
+ * **名字永不截断**（编号就是锚），被截的只能是预览那半 —— 所以拆成两个 flex 子项，
+ * 而不是让外层一个 ellipsis 把名字也吃掉。`position: relative` 留着：容量条是绝对定位的底层。 */
+.ctree-label { position: relative; flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 0.35em; color: var(--md-on-surface); }
+button.ctree-label { font: inherit; text-align: start; min-height: 2.4em; padding: 0; background: transparent; border: 0; }
+button.ctree-label:focus-visible { outline-offset: -2px; }
+.ctree-name { flex: none; white-space: nowrap; }
+/* 预览：提示色 + 小一档（它是线索，不是正文），超宽就省略号。
+ * 前面一个小圆点是分隔符 —— 不靠它的话 "你 你推开门…" 会读成两个"你"连在一起。 */
+.ctree-preview { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--md-on-surface-variant); }
+.ctree-preview::before { content: "·"; margin-right: 0.3em; opacity: 0.55; }
+@media (max-width: 700px) {
+  .ctree-label { flex-wrap: wrap; align-content: center; }
+  .ctree-name { flex-shrink: 1; white-space: normal; overflow-wrap: anywhere; }
+  .ctree-preview { flex-basis: 100%; padding-inline-start: 1.6em; }
+}
+.ctree-tag { flex: none; font-style: normal; font-size: var(--md-type-label-small); color: var(--md-primary); border: 1px solid currentColor; border-radius: var(--md-shape-full); padding: 0 0.35em; }
+.ctree-tag.dirty { color: var(--md-error); }
+.ctree-size { position: relative; flex: none; color: var(--md-on-surface-variant); font-size: var(--md-type-label-small); font-variant-numeric: tabular-nums; }
+/* 树行的「撤销」（2026-11-01 用户定：垃圾桶图标、**悬停说'撤销'**）。
+ * 平铺口径：没有边框没有底色，就是个图标 —— 与 .ctree-tw（折叠箭头）同一族。
+ * 不能撤的**留着但禁用**（让人看见这儿本来能撤），禁用态要**显式压暗**，
+ * 否则它会看起来照样能点，点下去什么都没发生（"死按钮"的老毛病）。
+ * `position: relative` 是必需的：容量条 `.ctree-bar` 是绝对定位的底层，不抬起来会被它盖住。 */
+.ctree-undo { position: relative; flex: none; width: 2em !important; min-width: 2em !important; height: 2em !important; min-height: 2em !important; padding: 0; border-radius: var(--md-shape-full); color: var(--md-on-surface-variant); transition: background-color var(--md-dur-150) var(--md-ease-standard), color var(--md-dur-150) var(--md-ease-standard); }
+.ctree-undo:hover:not(:disabled) { color: var(--md-error); background: color-mix(in srgb, var(--md-error) 10%, transparent); }
+.ctree-undo:disabled { opacity: 0.3; cursor: default; }
+.ctree-undo:focus-visible { outline: 2px solid var(--md-primary); outline-offset: 1px; }
+.ctree-undo svg { display: block; }

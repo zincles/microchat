@@ -1,0 +1,45 @@
+/* 正文里的宏 chip：显示当前值，悬停回原文。值本身由 utils/macros.ts 先转义再进 HTML。 */
+.macro-chip { background: var(--md-secondary-container); color: var(--md-on-secondary-container);
+  border-radius: var(--r-xs); padding: 0 0.28em; cursor: help; }
+/* Toast 通知（右上堆叠，TG 安卓 toast 味：深底白字圆角 + 左色条区分 Plumbing/错误）。 */
+#toasts { position: fixed; top: 4.2em; right: 0.8em; display: flex; flex-direction: column; gap: 0.5em; z-index: 50; max-width: min(22em, 80vw); }
+.toast { background: var(--md-inverse-surface); color: var(--md-inverse-on-surface); border-radius: var(--md-shape-xs); padding: 0.8em 1em 0.8em 0.9em; font-size: var(--md-type-label-large); box-shadow: var(--md-elev-3); border-left: none; display: flex; align-items: center; gap: 0.6em; animation: toast-in var(--md-dur-250) var(--md-ease-emphasized); word-break: break-word; }
+.toast.error { border-left-color: var(--tg-destructive); }
+.toast.ok { border-left-color: var(--tg-button); }
+@keyframes toast-in { from { opacity: 0; transform: translateX(16px); } to { opacity: 1; transform: none; } }
+.toast.out { opacity: 0; transform: translateX(16px); transition: opacity 200ms ease-out, transform 200ms ease-out; }
+@media (prefers-reduced-motion: reduce) { .toast { animation: none; } }
+/* 更新条（2026-10-20 加）：检测到新版本时挂在**顶上**的一条 —— 它**不自动消失**
+ * （与 toast 的分工：toast 是"告知"，这条是"要你动手点一下"，3 秒后没了就等于没告知），
+ * 所以住顶上居中、不跟右上那堆 toast 抢位置。
+ * z-index 55：高过 toast(50) 与设置/门板层，但门板(100) 仍压得住它
+ * （初始化那一步不该被更新条干扰）。
+ * ⚠ 它是 `position: fixed` —— 而 `#app` 一带 `transform`（viewport.js 的 --vvt 拟合）就会
+ * 收编 fixed 的包含块（见 main.css 顶部那条注释），所以这里跟着 #app 走、不会被键盘顶飞，
+ * 这是**想要的**（更新条不该浮在键盘上方）。 */
+/* 更新条：**顶部独立占位的大横幅**（2026-11-06 用户定：「在顶部单独占据一个位置，
+ * 文本+按钮，要显眼，方便用户快速切换」）。它在 #app 里 columns 之前，是 flex 子项 ——
+ * 出现时把下面整个应用往下推，不会被任何悬浮层盖住，也不会盖住顶栏/tabs。
+ * primary-container 底色 + primary 按钮：三套主题里都是"这里有事要做"的强提示。 */
+/* 左栏：桌面在布局里收起，窄屏由下方的覆盖抽屉规则接管。 */
+#sessions-bar { transition: transform var(--md-dur-250) var(--md-ease-standard), opacity var(--md-dur-150) var(--md-ease-standard), max-width var(--md-dur-250) var(--md-ease-standard), visibility 0s linear var(--md-dur-250); overflow: hidden; }
+#sessions-bar.collapsed { transform: translateX(-12px); opacity: 0; max-width: 0; visibility: hidden; }
+#sessions-bar:not(.collapsed) { transition-delay: 0s; }
+/* 回看、分页与刷新时不重新播放每条消息的入场。 */
+.msg { position: relative; font-size: calc(16px * var(--app-text-scale, 1)); line-height: 1.7; }
+.palette, .picker { transition: opacity 150ms ease-out, transform 150ms ease-out; }
+.hidden { transition: none; }
+/* 下方三栏：左右贴边平栏（无 padding/圆角，Telegram 式）；顶栏与输入栏保留悬浮圆角卡。 */
+#columns { flex: 1; display: flex; gap: 0; min-height: 0; min-width: 0; }
+/* #content = 左栏右边那一整块：对话 / 设置**同级**（OpenWebUI 那种；2026-10-10 起设置不再是弹窗）。 */
+#content { flex: 1 1 auto; display: flex; min-width: 0; min-height: 0; }
+/* VApp 只作为 VNavigationDrawer 的 layout provider；#app 仍是自己的 flex 壳。
+   ⚠ VApp 自己会渲染 .v-application，别再给它 id="app"（外层挂载点已经有 id=app，会重复）。 */
+/* 背景图叠在 VApp 的主题底上，透明的消息区才能透出它。 */
+#app > .v-application { flex: 1 1 auto; min-height: 0;
+  background: var(--mc-bg-image, none) center / cover no-repeat rgb(var(--v-theme-background)); }
+#app > .v-application > .v-application__wrap { min-height: 0; height: 100%; }
+#sessions-bar { flex: none; align-self: stretch; max-height: 100%; background: var(--md-surface-container-low); color: var(--md-on-surface); border-radius: 0; display: flex; flex-direction: column; overflow: hidden; min-height: 0; box-sizing: border-box; border-right: none; }
+/* VNavigationDrawer 作为**布局里的左栏**，不是 fixed overlay；移动端仍由下面的断点改回 fixed。 */
+#sessions-bar.v-navigation-drawer { position: relative !important; inset: auto !important; height: auto !important; max-height: 100%; flex: none; transform: none; z-index: auto; }
+#sessions-bar > .v-navigation-drawer__content { display: flex; flex-direction: column; height: 100%; min-height: 0; overflow: hidden; }

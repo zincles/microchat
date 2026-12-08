@@ -1,0 +1,760 @@
+/* FlowAgent 编辑器（2026-11-11）：Vue Flow 负责画布，Vuetify 负责节点内控件。
+ * 节点只是“可拖的卡片”，不要套 MD3 的 elevation 大阴影 —— 画布里节点很多时会糊成一片。 */
+.flow-editor { display: flex; flex-direction: column; gap: 0.45em; }
+.flow-fullscreen-btn { display: inline-flex; align-items: center; justify-content: center; width: 2.2em; height: 2.2em; }
+/* 网页全屏：编辑器自己铺满 #app，tabs/返回键留给设置视图；只展开画布这块。 */
+.flow-editor.expanded { position: fixed; inset: 0; z-index: 2000; max-width: none; width: auto;
+  height: 100%; padding: 1em 1.1em; background: var(--md-surface); overflow: hidden; }
+/* 全屏时画布吃掉剩余高度：toolbar/test bar/hints 是 flex:none，flow-main 才是 flex:1。 */
+.flow-editor.expanded > .flow-issues,
+.flow-editor.expanded > .flow-ok { flex: none; }
+.flow-editor.expanded .flow-main { flex: 1 1 auto; min-height: 0; }
+.flow-editor.expanded .flow-canvas { flex: 1 1 auto; height: auto; min-height: 0; }
+.flow-main { position: relative; display: flex; align-items: stretch; gap: 0.7em; min-height: 0; }
+.flow-main .flow-canvas { flex: 1 1 auto; min-width: 0; }
+/* 调试栏悬浮在画布右侧，不参与 flex 宽度分配 —— 打开它不能把绘图区挤窄。 */
+.flow-add-menu { min-width: 11em; }
+.flow-debug-issues { margin: 0.45em 0; padding: 0.5em 0.65em; border-left: 3px solid var(--md-error);
+  border-radius: 0 var(--r-sm) var(--r-sm) 0; background: var(--md-error-container);
+  color: var(--md-on-error-container); font-size: var(--md-type-label-medium); }
+.flow-debug-issues ul { margin: 0.25em 0 0; padding-left: 1.2em; }
+.flow-debug-step { padding: 0.5em 0; border-top: 1px solid var(--md-outline-variant); }
+.flow-debug-step:first-of-type { border-top: 0; }
+.flow-debug-step-head { display: flex; align-items: baseline; gap: 0.4em; }
+.flow-debug-step-head b { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.flow-debug-step-head code { color: var(--md-primary); font-size: var(--md-type-label-small); }
+.flow-debug-index { flex: none; width: 1.4em; color: var(--md-on-surface-variant); font-variant-numeric: tabular-nums; }
+.flow-debug-inputs { display: flex; flex-wrap: wrap; gap: 0.3em; margin-top: 0.25em;
+  color: var(--md-on-surface-variant); font-size: var(--md-type-label-small); }
+.flow-debug-inputs code { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  padding: 0 0.3em; border-radius: var(--r-xs); background: var(--md-surface-container-high); }
+.flow-debug-reasoning { margin-top: 0.3em; color: var(--md-on-surface-variant);
+  font-size: var(--md-type-label-small); overflow-wrap: anywhere; }
+.flow-debug-output { margin: 0.3em 0 0; padding: 0.4em 0.5em; border-radius: var(--r-xs);
+  background: var(--md-surface-container-high); color: var(--md-on-surface);
+  font-size: var(--md-type-label-small); line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.flow-canvas {
+  /* Vue Flow 的图元主题变量（边 / Handle / 节点底色）是图的唯一主题接口；
+   * Vuetify 只接管节点内部的表单控件（Vue Flow 没有等价物）。 */
+  --vf-node-bg: var(--md-surface-container);
+  --vf-node-text: var(--md-on-surface);
+  --vf-handle: var(--md-primary);
+  --vf-connection-path: var(--md-primary);
+  --flow-string: #6ea8fe; --flow-history: #f2994a; --flow-bool: #55d6a7;
+  --flow-number: #b388ff; --flow-choice: #ff7eb6;
+  height: min(54vh, 560px); min-height: 300px; border: 1px solid var(--md-outline-variant);
+  border-radius: var(--md-shape-md); overflow: hidden; background: var(--md-surface-container-low); }
+.flow-canvas .vue-flow { background: var(--md-surface-container-low); }
+/* Vue Flow 的 theme-default 会给 input/output 节点头套白底、白边、固定 150px 和居中对齐；
+ * 我们的节点自己就是卡片，所以把**外层 wrapper** 全部剥掉，只留内层 .flow-node。
+ * 不加 !important 压不过 theme 的 .vue-flow__node-input / selected 规则 —— 截图里的白框就是这么来的。 */
+.flow-canvas .vue-flow__node {
+  width: auto !important; padding: 0 !important; border: 0 !important; border-radius: 0 !important;
+  background: transparent !important; box-shadow: none !important; color: inherit !important;
+  font-size: inherit !important; text-align: left !important;
+}
+.flow-canvas .vue-flow__node.selected .flow-node,
+.flow-canvas .vue-flow__node:focus-visible .flow-node {
+  border-color: var(--md-primary); box-shadow: 0 0 0 2px var(--md-primary);
+}
+.flow-canvas .vue-flow__edge-path { stroke: var(--vf-connection-path); stroke-width: 1.5; }
+.flow-canvas .flow-edge-history .vue-flow__edge-path { stroke: var(--flow-history) !important; }
+.flow-canvas .flow-edge-text .vue-flow__edge-path { stroke: var(--flow-string) !important; }
+.flow-canvas .flow-edge-bool .vue-flow__edge-path { stroke: var(--flow-bool) !important; }
+.flow-canvas .flow-edge-number .vue-flow__edge-path { stroke: var(--flow-number) !important; }
+.flow-canvas .flow-edge-choice .vue-flow__edge-path { stroke: var(--flow-choice) !important; }
+.flow-canvas .vue-flow__connection-path { stroke: var(--md-primary); stroke-width: 2; }
+/* Controls 默认是白底大圆角按钮，和 MD3 主题格格不入；压成面板里的一组小图标键。 */
+.flow-canvas .vue-flow__controls { box-shadow: var(--md-elev-2); border-radius: var(--r-md); overflow: hidden; }
+.flow-canvas .vue-flow__controls-button {
+  width: 2.2em; height: 2.2em; border: 0; border-bottom: 1px solid var(--md-outline-variant);
+  background: var(--md-surface-container-high); color: var(--md-on-surface);
+}
+.flow-canvas .vue-flow__controls-button:last-child { border-bottom: 0; }
+.flow-canvas .vue-flow__controls-button:hover { background: var(--md-surface-container-highest); }
+.flow-canvas .vue-flow__controls-button svg { fill: currentColor; }
+/* 节点外观在下方视觉层统一定义；这里只留布局底座，避免同一组声明出现两次。 */
+.flow-node { position: relative; box-sizing: border-box; overflow: visible; font-size: var(--md-type-body-small); }
+.flow-node-head {
+  display: flex; flex-direction: column; align-items: center; gap: 0.5em;
+  min-height: 2.25em;
+  margin: -0.7em -1.3em 0.6em; padding: 0.45em 2em 0.42em 1.3em;
+  border-bottom: 1px solid var(--md-outline-variant);
+  border-radius: var(--md-shape-md) var(--md-shape-md) 0 0;
+  background: var(--md-surface-container-highest);
+  box-shadow: none;
+}
+.flow-node-delete {
+  position: absolute; top: 0.45em; right: 0.45em; z-index: 2;
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 1.6em; height: 1.6em; min-height: 0; padding: 0;
+  border: 1px solid var(--md-outline-variant); border-radius: 50%;
+  background: color-mix(in srgb, var(--md-surface-container-highest) 72%, transparent);
+  color: var(--md-on-surface-variant);
+  font: inherit; font-size: 0.9em; line-height: 1; cursor: pointer;
+  opacity: 0.55;
+  transition: opacity 120ms var(--md-ease-standard), background 120ms var(--md-ease-standard), color 120ms var(--md-ease-standard);
+}
+/* 类型色只落在徽标/端口上，不画在卡片边上。 */
+.flow-canvas .flow-node.flow-node-history .vue-flow__handle,
+.flow-canvas .flow-node.flow-node-trim .vue-flow__handle,
+.flow-canvas .flow-node.flow-node-merge .vue-flow__handle { background: var(--flow-history) !important; }
+.flow-canvas .flow-node .vue-flow__handle { z-index: 55; width: 12px; height: 12px;
+  border: 2px solid var(--md-surface-container-high); background: var(--vf-handle) !important; }
+/* 端口颜色 = 数据类型：字符串蓝、messages[] 橙。连线颜色用的是同一对 token。 */
+.flow-canvas .flow-node .vue-flow__handle.flow-port-string { background: var(--flow-string) !important; }
+.flow-canvas .flow-node .vue-flow__handle.flow-port-messages { background: var(--flow-history) !important; }
+.flow-canvas .flow-node .vue-flow__handle.flow-port-bool { background: var(--flow-bool) !important; }
+.flow-canvas .flow-node .vue-flow__handle.flow-port-number { background: var(--flow-number) !important; }
+.flow-canvas .flow-node .vue-flow__handle.flow-port-choice { background: var(--flow-choice) !important; }
+.flow-canvas .flow-node .vue-flow__handle:hover { background: var(--md-secondary) !important; }
+.flow-node-body { margin-top: 0.5em; color: var(--md-on-surface-variant); font-size: var(--md-type-label-small); line-height: 1.45; }
+.flow-node-body code { color: var(--md-primary); font-size: 0.95em; }
+.flow-output-inputs { display: flex; flex-direction: column; gap: 0.1em; margin-top: 0.35em; }
+.flow-output-row { position: relative; display: flex; align-items: center; min-height: 1.5em;
+  padding-left: 0.8em; color: var(--md-on-surface-variant); font-size: var(--md-type-label-small); }
+.flow-output-row .vue-flow__handle-left { left: 0; }
+/* 悬停节点的测试 I/O：不占布局、不拦截鼠标；长文本自己在框里滚。 */
+.flow-node-test { position: absolute; left: 0; top: calc(100% + 0.45em); z-index: 60;
+  width: max-content; max-width: 24em; max-height: 24em; overflow: auto; pointer-events: auto;
+  overscroll-behavior: contain; touch-action: pan-y;
+  padding: 0.55em 0.65em; border: 1px solid var(--md-outline-variant); border-radius: var(--r-md);
+  background: var(--md-surface-container-highest); color: var(--md-on-surface);
+  box-shadow: var(--md-elev-2); font-size: var(--md-type-label-small); line-height: 1.45; }
+.flow-node-test > b { display: block; margin-bottom: 0.25em; font-size: var(--md-type-label-medium); }
+.flow-node-test-label { display: block; margin-top: 0.25em; color: var(--md-on-surface-variant); }
+.flow-node-test pre { margin: 0.15em 0 0; padding: 0.25em 0.35em; border-radius: var(--r-xs);
+  background: var(--md-surface-container-low); white-space: pre-wrap; overflow-wrap: anywhere; }
+.flow-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5em; }
+.flow-panel-tabs { display: flex; gap: 0.15em; }
+.flow-panel-tabs button { padding: 0.3em 0.6em; border: 0; border-bottom: 2px solid transparent;
+  border-radius: var(--r-xs) var(--r-xs) 0 0; background: none; color: var(--md-on-surface-variant);
+  font: inherit; font-size: var(--md-type-label-large); cursor: pointer; }
+.flow-panel-tabs button:hover { background: var(--hover); }
+.flow-panel-tabs button.active { color: var(--md-primary); border-bottom-color: var(--md-primary); }
+.flow-panel-test { display: flex; flex-direction: column; gap: 0.45em; padding-top: 0.5em; }
+.flow-panel-test .row { margin: 0; padding: 0; border-top: 0; }
+.flow-node-row { padding: 0.55em 0; border-top: 1px solid var(--md-outline-variant); }
+.flow-node-row:first-of-type { border-top: 0; }
+.flow-node-row-head { display: flex; align-items: center; justify-content: space-between; gap: 0.4em; }
+.flow-node-row-head > span { min-width: 0; display: flex; align-items: baseline; gap: 0.4em; }
+.flow-node-row-head code { color: var(--md-on-surface-variant); font-size: var(--md-type-label-small);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.flow-conn-section { margin-top: 0.25em; }
+.flow-conn-label { display: block; color: var(--md-on-surface-variant); font-size: var(--md-type-label-small); }
+.flow-conn-row { display: flex; align-items: baseline; justify-content: space-between; gap: 0.45em;
+  padding: 0.15em 0; font-size: var(--md-type-label-small); }
+.flow-conn-row > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.flow-conn-x { flex: none; padding: 0 0.1em; border: 0; background: none; color: var(--md-error);
+  font: inherit; font-size: var(--md-type-label-small); cursor: pointer; }
+.flow-conn-x:hover { text-decoration: underline; }
+.flow-conn-empty { padding: 0.3em 0; color: var(--md-on-surface-variant); font-size: var(--md-type-label-small); }
+.flow-issues { margin-top: 0.2em; }
+.flow-ok { margin-top: 0.15em; }
+@media (max-width: 700px) { .flow-canvas { height: 48vh; min-height: 260px; } }
+
+/* LLM 节点：一张 messages 列表，每条 Prompt 自己带 role 和左侧输入孔。 */
+.flow-llm-model { display: flex; flex-direction: column; gap: 0.15em; margin-top: 0.4em;
+  color: var(--md-on-surface-variant); font-size: var(--md-type-label-small); }
+.flow-llm-model .v-field__input { font-size: var(--md-type-label-small); }
+.flow-llm-retry { display: flex; align-items: center; gap: 0.45em; margin-top: 0.3em;
+  color: var(--md-on-surface-variant); font-size: var(--md-type-label-small); }
+.flow-llm-retry .v-field { width: 5.2em; font-size: var(--md-type-label-small); }
+.flow-prompt-list { margin-top: 0.45em; display: flex; flex-direction: column; gap: 0.35em;
+  max-height: 19em; overflow-y: auto; overscroll-behavior: contain; }
+.flow-prompt-add-row { display: flex; gap: 0.2em; flex-wrap: wrap; }
+.flow-prompt-history { position: relative; min-height: 2em; padding: 0.35em 0.1em 0.35em 0.8em;
+  border-top: 1px solid var(--md-outline-variant); display: flex; align-items: center; gap: 0.4em; }
+.flow-prompt-history:first-child { border-top: 0; }
+.flow-trim-controls { display: flex; flex-direction: column; gap: 0.35em; margin-top: 0.4em; }
+.flow-trim-controls .v-field { font-size: var(--md-type-label-small); }
+.flow-merge-inputs { display: flex; flex-direction: column; gap: 0.15em; margin-top: 0.35em; }
+.flow-merge-row { position: relative; display: flex; align-items: center; min-height: 1.65em;
+  padding-left: 0.8em; color: var(--md-on-surface-variant); font-size: var(--md-type-label-small); }
+.flow-merge-row .vue-flow__handle-left { left: 0; }
+.flow-add-merge { align-self: flex-start; margin-top: 0.1em; }
+/* 端口行的减号：只在还能删时可用；禁用态保留位置，避免行宽跳动。 */
+.flow-port-del { flex: none; margin-left: auto; min-width: 1.2em; min-height: 1.2em;
+  color: var(--md-on-surface-variant); font-size: var(--md-type-label-small); }
+.flow-port-del:disabled { opacity: 0.3; }
+.flow-join-output-row .flow-port-del { margin-left: 0; margin-right: 0.35em; }
+.flow-merge-row .flow-port-del, .flow-join-row .flow-port-del { margin-left: auto; }
+.flow-prompt-history .vue-flow__handle-left { left: 0; }
+.flow-prompt-row { position: relative; padding: 0.35em 0.1em 0.4em 0.8em;
+  border-top: 1px solid var(--md-outline-variant); }
+.flow-prompt-row:first-child { border-top: 0; }
+.flow-prompt-role-label { flex: none; color: var(--md-on-surface-variant);
+  font-size: var(--md-type-label-small); }
+.flow-prompt-role { flex: 0 0 6.2em; width: 6.2em; height: 1.8em; min-width: 0;
+  padding: 0 0.35em; border: 1px solid var(--md-outline-variant); border-radius: var(--r-sm);
+  background: var(--md-surface-container); color: var(--md-on-surface);
+  font: inherit; font-size: var(--md-type-label-small); line-height: 1.2; cursor: pointer; }
+.flow-prompt-role:focus { outline: 1px solid var(--md-primary); outline-offset: 0; }
+.flow-prompt-content { margin-top: 0.25em; }
+.flow-prompt-content .v-field__input { font-size: var(--md-type-label-small); line-height: 1.45; }
+.flow-add-prompt { align-self: flex-start; margin-top: 0.1em; }
+.flow-prompt-row .vue-flow__handle-left { left: 0; }
+/* LLM 里的历史条目：橙色，接受 messages[] 而不是裸字符串。 */
+.flow-canvas .flow-node .flow-prompt-history .vue-flow__handle { background: var(--flow-history) !important; }
+.flow-join-inputs { display: flex; flex-direction: column; gap: 0.15em; margin-top: 0.35em; }
+.flow-join-row { position: relative; display: flex; align-items: center; min-height: 1.65em;
+  padding-left: 0.8em; color: var(--md-on-surface-variant); font-size: var(--md-type-label-small); }
+.flow-join-row .vue-flow__handle-left { left: 0; }
+.flow-add-join { align-self: flex-start; margin-top: 0.1em; }
+.flow-join-sep { display: flex; flex-direction: column; gap: 0.15em; margin-top: 0.35em; color: var(--md-on-surface-variant);
+  font-size: var(--md-type-label-small); }
+.flow-join-sep .v-field__input { font-family: var(--app-font-mono, ui-monospace, monospace); font-size: var(--md-type-label-small); }
+.flow-join-outputs { margin-top: 0.35em; border-top: 1px solid var(--md-outline-variant); padding-top: 0.2em; }
+.flow-join-output-row { position: relative; display: flex; align-items: center; justify-content: flex-end;
+  min-height: 1.65em; padding-right: 0.85em; color: var(--md-on-surface-variant);
+  font-size: var(--md-type-label-small); }
+.flow-join-output-row .vue-flow__handle-right { right: 0; }
+/* LLM 的两个出口：思考 / 正文。Handle 放在各自行尾，连线不会叠在同一个点上。 */
+.flow-llm-outputs { margin-top: auto; flex: 0 0 auto; border-top: 1px solid var(--md-outline-variant); padding-top: 0.25em; }
+.flow-llm-output-row { position: relative; display: flex; justify-content: flex-end; align-items: center;
+  min-height: 1.65em; padding-right: 0.85em; color: var(--md-on-surface-variant);
+  font-size: var(--md-type-label-small); }
+.flow-llm-output-row .vue-flow__handle-right { right: 0; }
+.flow-llm-output-row:hover { color: var(--md-primary); }
+
+
+/* ── FlowAgent 视觉层（2026-11-11）────────────────────────────────────────
+ * 节点卡片和右侧节点清单原来都是“表单 + 边框”，信息没有层级。这里只做视觉：
+ * 类型徽标 / 标题层级 / 更松的留白 / 卡片式连接清单；不改变任何节点语义。 */
+.flow-node {
+  --flow-node-accent: var(--md-primary);
+  --flow-node-soft: color-mix(in srgb, var(--flow-node-accent) 14%, transparent);
+  min-width: 200px; max-width: 260px; padding: 0.7em 0.75em 0.65em;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--md-shape-md); background: var(--vf-node-bg);
+  color: var(--vf-node-text); box-shadow: var(--md-elev-1);
+}
+.flow-node-llm .flow-prompt-list { flex: 1 1 auto; min-height: 0; max-height: none; }
+.flow-node-llm .flow-node-body { flex: none; }
+.flow-node-input, .flow-node-join { --flow-node-accent: var(--flow-string); }
+.flow-node-output { --flow-node-accent: var(--md-secondary); }
+.flow-node-text { --flow-node-accent: var(--tg-ok); }
+.flow-node-judge { --flow-node-accent: var(--md-secondary); }
+.flow-node-history, .flow-node-trim, .flow-node-merge { --flow-node-accent: var(--flow-history); }
+.flow-node-heading { display: flex; flex-direction: column; gap: 0; min-width: 0; }
+.flow-node-badge {
+  flex: none; display: inline-flex; align-items: center; justify-content: center;
+  min-width: 2.1em; height: 1.6em; padding: 0 0.35em; border-radius: var(--r-sm);
+  background: var(--flow-node-soft, var(--md-surface-container-highest));
+  color: var(--flow-node-accent, var(--md-primary)); font-size: 0.68em; font-weight: 700;
+  letter-spacing: 0.04em;
+}
+.flow-llm-model { margin-top: 0.55em; }
+.flow-prompt-list { gap: 0.4em; margin-top: 0.55em; padding-right: 0.1em; }
+.flow-prompt-row, .flow-prompt-history {
+  padding: 0.4em 0.45em 0.45em 0.7em; border: 1px solid var(--md-outline-variant);
+  border-radius: var(--r-sm); background: var(--md-surface-container-low);
+}
+.flow-prompt-history { min-height: 2.4em; border-color: color-mix(in srgb, var(--flow-history) 45%, var(--md-outline-variant)); }
+.flow-prompt-row:first-child, .flow-prompt-history:first-child { border-top: 1px solid var(--md-outline-variant); }
+.flow-prompt-add-row { margin-top: 0.1em; }
+.flow-add-prompt, .flow-add-join, .flow-add-merge { color: var(--md-primary); }
+.flow-output-row, .flow-llm-output-row, .flow-join-output-row, .flow-merge-row, .flow-join-row {
+  min-height: 1.8em; border-radius: var(--r-xs); padding-top: 0.1em; padding-bottom: 0.1em;
+}
+.flow-output-row:hover, .flow-llm-output-row:hover, .flow-join-output-row:hover,
+.flow-merge-row:hover, .flow-join-row:hover { background: var(--hover); }
+.flow-port-del { border-radius: var(--r-xs); }
+.flow-node-row {
+  margin: 0.45em 0; padding: 0.55em 0.6em; border: 1px solid var(--md-outline-variant);
+  border-radius: var(--r-sm); background: var(--md-surface-container);
+}
+.flow-node-row:first-of-type { border-top: 1px solid var(--md-outline-variant); }
+.flow-node-row-head { gap: 0.5em; }
+.flow-node-row-id { flex-wrap: wrap; gap: 0.35em; }
+.flow-node-row-id .flow-node-badge { min-width: 1.9em; height: 1.45em; }
+.flow-node-row-id b { font-size: 0.92em; }
+.flow-node-row-head code { font-size: 0.7em; }
+.flow-conn-section { margin-top: 0.4em; padding-top: 0.3em; border-top: 1px dashed var(--md-outline-variant); }
+.flow-conn-label { font-size: 0.72em; letter-spacing: 0.04em; text-transform: uppercase; }
+.flow-conn-row { gap: 0.5em; padding: 0.22em 0; }
+.flow-conn-x { padding: 0.1em 0.25em; border-radius: var(--r-xs); text-decoration: none; }
+.flow-conn-x:hover { background: var(--md-error-container); text-decoration: none; }
+.flow-panel-tabs { gap: 0.2em; }
+.flow-panel-tabs button { padding: 0.32em 0.7em; border-radius: var(--r-sm) var(--r-sm) 0 0; }
+
+/* FlowAgent 画布浮层布局（2026-11-11 用户定）：
+ * 画面 = 整块画布；左上添加节点；右上开合；右侧节点与连接；底部测试/调试。
+ * 三块浮层都不占画布宽度，不把可绘图区域挤窄。 */
+.flow-canvas { position: relative; --flow-bottom-h: min(15em, 40%); }
+.flow-canvas-add { position: absolute; top: 0.6em; left: 0.6em; z-index: 22; }
+.flow-canvas-add .v-btn { background: var(--md-surface-container-high); box-shadow: var(--md-elev-1); }
+.flow-canvas-actions {
+  position: absolute; top: 0.6em; right: 0.6em; z-index: 22;
+  display: flex; align-items: center; gap: 0.1em; padding: 0.2em;
+  border: 1px solid var(--md-outline-variant); border-radius: var(--r-btn);
+  background: color-mix(in srgb, var(--md-surface-container-high) 92%, transparent);
+  box-shadow: var(--md-elev-1);
+}
+.flow-canvas-action { min-width: 0; padding: 0 0.55em; border-radius: var(--r-sm); color: var(--md-on-surface-variant); }
+.flow-canvas-action:hover { background: var(--hover); color: var(--md-on-surface); }
+.flow-canvas-action.active { background: var(--md-secondary-container); color: var(--md-on-secondary-container); }
+.flow-node-sidebar, .flow-bottom {
+  position: absolute; z-index: 30; min-height: 0; overflow-y: auto;
+  overscroll-behavior: contain; touch-action: pan-y; -webkit-overflow-scrolling: touch;
+  border: 1px solid var(--md-outline-variant); border-radius: var(--md-shape-md);
+  background: var(--md-surface-container); padding: 0.65em 0.75em;
+  box-shadow: var(--md-elev-2);
+}
+.flow-node-sidebar { top: 3.2em; right: 0.6em; bottom: 0.6em; width: min(21em, 42%); }
+.flow-bottom {
+  --flow-bottom-h: min(15em, 40%);
+  left: 0.6em; right: 0.6em; bottom: 0.6em; height: var(--flow-bottom-h);
+}
+.flow-canvas.bottom-open .flow-node-sidebar { bottom: calc(var(--flow-bottom-h, 15em) + 1.2em); }
+.flow-bottom .flow-panel-head { position: sticky; top: -0.65em; z-index: 1;
+  padding: 0.1em 0 0.35em; background: var(--md-surface-container); }
+.flow-node-sidebar .flow-panel-head b { font-size: 0.92em; }
+.flow-node-sidebar .flow-node-row { cursor: pointer; }
+.flow-node-sidebar .flow-node-row.selected { border-color: var(--md-primary);
+  background: color-mix(in srgb, var(--md-primary) 10%, var(--md-surface-container)); }
+.flow-debug-steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(15em, 1fr)); gap: 0.35em 0.8em; }
+.flow-debug-steps .flow-debug-step { border-top: 1px solid var(--md-outline-variant); }
+.flow-bottom .flow-panel-test { max-width: 36em; }
+@media (max-width: 700px) {
+  .flow-canvas-actions { top: 0.45em; right: 0.45em; }
+  .flow-canvas-add { top: 0.45em; left: 0.45em; }
+  .flow-node-sidebar { top: 3em; right: 0.45em; bottom: 0.45em; width: min(20em, 82%); }
+  .flow-bottom { left: 0.45em; right: 0.45em; bottom: 0.45em; height: 42%; }
+  .flow-canvas { --flow-bottom-h: 42%; }
+  .flow-canvas.bottom-open .flow-node-sidebar { bottom: calc(42% + 0.9em); }
+}
+
+/* FlowAgent 工作流工作区：复用 FlowEditor，顶部只留一句保存状态。 */
+#flow-workspace { display: flex; flex-direction: column; gap: 0.35em; }
+.flow-workspace-head { display: flex; align-items: baseline; gap: 0.75em; }
+.flow-workspace-head .hint { margin: 0; flex: 1 1 auto; }
+.flow-workspace-status { flex: none; color: var(--md-on-surface-variant); font-size: var(--md-type-label-small); }
+#flow-workspace .flow-editor { margin-top: 0.1em; }
+
+/* 工作流页：容器有多高，画布就吃多高（AgentEditor 里的流程页仍用原来的 54vh 画布）。 */
+.flow-workspace-host { height: 100%; min-height: 0; display: flex; }
+#flow-workspace { flex: 1 1 auto; min-height: 0; height: 100%; }
+#flow-workspace .flow-editor { flex: 1 1 auto; min-height: 0; height: 100%; }
+#flow-workspace .flow-editor .flow-main { flex: 1 1 auto; min-height: 0; }
+#flow-workspace .flow-editor .flow-canvas { flex: 1 1 auto; height: auto; min-height: 0; }
+
+/* 工作流 tab 的只读执行记录：默认收起每个节点，避免长 payload 顶走画布。 */
+.flow-trace-panel { flex: none; max-height: 14em; overflow: auto; overscroll-behavior: contain;
+  border-top: 1px solid var(--md-outline-variant); padding-top: 0.45em; }
+.flow-trace-head { display: flex; align-items: baseline; gap: 0.6em; color: var(--md-on-surface); font-size: var(--md-type-label-medium); }
+.flow-trace-head span { color: var(--md-on-surface-variant); font-size: var(--md-type-label-small); }
+.flow-trace-step { padding: 0.35em 0; border-top: 1px solid var(--md-outline-variant); }
+.flow-trace-step summary { display: flex; align-items: baseline; gap: 0.45em; cursor: pointer; }
+.flow-trace-step code, .flow-trace-model, .flow-trace-time { color: var(--md-on-surface-variant); font-size: var(--md-type-label-small); }
+.flow-trace-block { display: flex; flex-wrap: wrap; gap: 0.3em; padding: 0.3em 0; font-size: var(--md-type-body-small); }
+.flow-trace-block > span { color: var(--md-on-surface-variant); }
+.flow-trace-block code { background: var(--mix-6); border-radius: var(--r-xs); padding: 0 0.25em; }
+.flow-trace-block pre, .flow-trace-payload { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 12em; overflow: auto;
+  margin: 0.25em 0; padding: 0.35em 0.5em; border-radius: var(--r-sm); background: var(--md-surface-container-low);
+  font-size: var(--md-type-label-small); }
+.flow-trace-payload { color: var(--md-on-surface-variant); }
+
+/* 右侧节点清单里的“正在执行”节点：LLM 调用慢时能一眼看出卡在哪个节点。 */
+.flow-node-row.active {
+  border-color: var(--md-primary);
+  background: color-mix(in srgb, var(--md-primary) 12%, var(--md-surface-container));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--md-primary) 32%, transparent);
+}
+.flow-node-row.active .flow-node-badge {
+  background: var(--md-primary); color: var(--md-on-primary);
+  animation: flow-node-pulse 1.1s ease-in-out infinite;
+}
+@keyframes flow-node-pulse {
+  0%, 100% { opacity: 1; box-shadow: 0 0 0 0 color-mix(in srgb, var(--md-primary) 45%, transparent); }
+  50% { opacity: 0.72; box-shadow: 0 0 0 3px color-mix(in srgb, var(--md-primary) 0%, transparent); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .flow-node-row.active .flow-node-badge { animation: none; }
+}
+
+/* FlowAgent 环的弹出面板：只列正在跑的 LLM 调用（并行时会有多行）。 */
+.ctx-menu.flow-calls-menu { overflow-y: auto; }
+.flow-calls-head { display: flex; align-items: center; gap: 0.5em; padding: 0 0.1em 0.5em; }
+.flow-calls-head b { flex: 1 1 auto; font-size: 0.95em; }
+.flow-calls-count { color: var(--md-on-surface-variant); font-size: var(--md-type-label-small); }
+.flow-calls-list { margin: 0 -0.35em; }
+.flow-call-row { border-radius: var(--r-sm); }
+.flow-call-text { display: flex; flex-direction: column; gap: 0.08em; min-width: 0; }
+.flow-call-text b { font-size: 0.88em; }
+.flow-call-text span, .flow-call-text small { color: var(--md-on-surface-variant);
+  font-size: var(--md-type-label-small); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.flow-call-dot { width: 0.55em; height: 0.55em; border-radius: 50%; background: var(--md-primary);
+  animation: flow-call-pulse 1.1s ease-in-out infinite; }
+.flow-calls-open { margin-top: 0.45em; color: var(--md-primary); }
+@keyframes flow-call-pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.45; transform: scale(0.72); } }
+@media (prefers-reduced-motion: reduce) { .flow-call-dot { animation: none; } }
+
+/* 调用 LLM 卡片右下角的手动缩放柄。 */
+.flow-node-resizer { position: absolute; right: 0.15em; bottom: 0.15em; z-index: 60;
+  width: 0.9em; height: 0.9em; border-right: 2px solid var(--md-on-surface-variant);
+  border-bottom: 2px solid var(--md-on-surface-variant); border-radius: 0 0 var(--r-xs) 0;
+  opacity: 0; cursor: ns-resize; }
+.flow-node-llm:hover .flow-node-resizer, .flow-node.resizing .flow-node-resizer { opacity: 0.7; }
+.flow-node-resizer:hover { opacity: 1; }
+.flow-node.resizing { user-select: none; }
+
+/* 节点侧栏的文本视图：无画布时也能核对 id / 端口 / 连接。 */
+.flow-text-outline { margin: 0.5em 0 0; padding: 0.6em 0.7em; border: 1px solid var(--md-outline-variant);
+  border-radius: var(--r-sm); background: var(--md-surface-container-low); color: var(--md-on-surface);
+  font-family: var(--app-font-mono, ui-monospace, monospace); font-size: 0.78em; line-height: 1.55;
+  white-space: pre-wrap; overflow-wrap: normal; overflow-x: auto; }
+
+/* 连线永远画在卡片上面：节点层在下，边层在上；边只做视觉，不抢节点/端口的指针。 */
+.flow-canvas .vue-flow__nodes { z-index: 2; }
+.flow-canvas .vue-flow__edges { z-index: 8 !important; }
+.flow-canvas .vue-flow__edge { pointer-events: none; }
+
+/* 删除 / 关闭按钮里的 SVG 不要缩成一小坨：按钮本身是点击目标，图标尽量铺满内容盒。 */
+.v-btn svg { width: 1.45em; height: 1.45em; display: block; }
+/* 图标按钮：SVG 以按钮内容盒为基准铺开（原先固定 14px，落在 34–40px 按钮里像缩成一小坨）。 */
+.v-btn.v-btn--icon svg { width: 65%; height: auto; }
+.icon-btn svg, .sidebar-toggle.v-btn--icon svg { width: 62%; height: auto; display: block; }
+.flow-text-value { display: flex; flex-direction: column; gap: 0.3em; margin-top: 0.4em; }
+.flow-text-value .v-field__input { font-size: var(--md-type-label-small); line-height: 1.45; }
+.flow-judge-controls { display: flex; flex-direction: column; gap: 0.35em; margin-top: 0.45em; }
+.flow-judge-field { display: flex; flex-direction: column; gap: 0.15em; color: var(--md-on-surface-variant); font-size: var(--md-type-label-small); }
+.flow-judge-field .v-field__input { font-size: var(--md-type-label-small); }
+/* 节点运行状态：等待 / 进行 / 完成。状态点 + 轻微透明度变化，不改布局。 */
+.flow-node-state { flex: none; display: inline-flex; align-items: center; gap: 0.2em;
+  margin-left: auto; color: var(--md-on-surface-variant); font-size: 0.62em; white-space: nowrap; }
+.flow-node-state-dot { width: 0.55em; height: 0.55em; border-radius: 50%; background: currentColor; opacity: 0.55; }
+.flow-node-is-waiting { opacity: 0.78; }
+/* 外框颜色就是状态：激活蓝、完成绿；等待保持卡片原样。 */
+.flow-node-is-running { border-color: var(--md-primary);
+  box-shadow: 0 0 0 2px var(--md-primary), 0 0 18px color-mix(in srgb, var(--md-primary) 45%, transparent), var(--md-elev-2); }
+.flow-node-is-running .flow-node-state { color: var(--md-primary); }
+.flow-node-is-running .flow-node-state-dot { opacity: 1; animation: flow-state-pulse 1s ease-in-out infinite; }
+.flow-node-is-done { border-color: var(--tg-ok);
+  box-shadow: 0 0 0 1px var(--tg-ok), var(--md-elev-1); }
+.flow-node-is-done .flow-node-state { color: var(--tg-ok); }
+.flow-node-is-done .flow-node-state-dot { opacity: 0.85; background: var(--tg-ok); }
+@keyframes flow-state-pulse { 50% { transform: scale(0.55); opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .flow-node-is-running .flow-node-state-dot { animation: none; } }
+
+.flow-enabled-row { position: relative; display: flex; align-items: center; min-height: 1.6em;
+  margin-top: 0.45em; padding-left: 0.8em; color: var(--md-on-surface-variant);
+  font-size: var(--md-type-label-small); }
+.flow-enabled-row .vue-flow__handle-left { left: 0; }
+/* 运行中的 Flow：节点/连线不可拖、不可连、不可改；只保留画布平移缩放和状态显示。 */
+.flow-editor.is-locked .vue-flow__edge { pointer-events: none; }
+.flow-lock-badge { position: absolute; top: 0.55em; left: 50%; transform: translateX(-50%);
+  z-index: 70; padding: 0.25em 0.65em; border-radius: var(--r-btn);
+  background: var(--md-secondary-container); color: var(--md-on-secondary-container);
+  font-size: var(--md-type-label-small); pointer-events: none; }
+
+/* 智能体流程页：从会话工作流点「编辑助手流程」进来时，画布占满设置视图剩余宽高。
+ * 只在这个模式放开 760px 阅读宽度；普通设置/列表仍保持居中列。 */
+#settings-view.flow-agent-open .settings-body { display: flex; flex-direction: column; overflow: hidden; }
+#settings-view.flow-agent-open .settings-box { flex: 1 1 auto; min-height: 0; max-width: none; display: flex; flex-direction: column; }
+#settings-view.flow-agent-open .settings-cols { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+#settings-view.flow-agent-open #panel-agent { height: 100%; }
+#settings-view.flow-agent-open #panel-agent .detail-pane { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+#settings-view.flow-agent-open .agent-window { flex: 1 1 auto; min-height: 0; }
+#settings-view.flow-agent-open .agent-window > .v-window__container,
+#settings-view.flow-agent-open .agent-window .v-window-item { height: 100%; }
+#settings-view.flow-agent-open .agent-flow-pane { height: 100%; display: flex; flex-direction: column; min-height: 0; }
+#settings-view.flow-agent-open .agent-flow-pane .flow-editor { flex: 1 1 auto; min-height: 0; }
+#settings-view.flow-agent-open .agent-flow-pane .flow-editor .flow-main { flex: 1 1 auto; min-height: 0; }
+#settings-view.flow-agent-open .agent-flow-pane .flow-editor .flow-canvas { flex: 1 1 auto; height: auto; min-height: 0; }
+#settings-view.flow-agent-open .agent-flow-pane .flow-stage-note { flex: none; }
+
+
+/* FlowAgent 视觉精修（2026-11-13）：ComfyUI 式“节点 = 有标题栏的器件”，
+ * 不是“带一堆 outlined 表单的卡片”。这里只覆盖视觉，不改节点语义。 */
+.flow-canvas {
+  background:
+    radial-gradient(circle at 1px 1px, color-mix(in srgb, var(--md-outline-variant) 42%, transparent) 1px, transparent 1.2px) 0 0 / 22px 22px,
+    var(--md-surface-container-low);
+}
+.flow-canvas .vue-flow__background { opacity: 0.55; }
+.flow-node {
+  border-radius: 10px;
+  border-color: var(--md-outline-variant);
+  box-shadow: 0 8px 26px color-mix(in srgb, #000 34%, transparent), 0 1px 0 color-mix(in srgb, #fff 6%, transparent) inset;
+  --flow-pad-x: 0.75em;
+}
+.flow-node-hint { display: none; }
+.flow-node-badge {
+  min-width: 1.8em; height: 1.45em; border-radius: 4px;
+  background: var(--flow-node-accent); color: var(--md-on-primary);
+  font-size: 0.58em; letter-spacing: 0.06em;
+}
+.flow-node .v-field__outline { --v-field-border-opacity: 0.2; }
+.flow-prompt-row, .flow-prompt-history {
+  border: 1px solid var(--md-outline-variant);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--md-surface-container-highest) 32%, transparent);
+}
+.flow-prompt-row .v-field__outline, .flow-prompt-history .v-field__outline { --v-field-border-opacity: 0.12; }
+.flow-output-row, .flow-llm-output-row, .flow-join-output-row, .flow-merge-row, .flow-join-row {
+  font-size: 0.84em;
+}
+.flow-node-llm {
+  width: 21em; min-width: 21em; max-width: 21em; min-height: 16em;
+  display: flex; flex-direction: column;
+}
+.flow-canvas .vue-flow__handle {
+  width: 14px !important; height: 14px !important;
+  border: 3px solid var(--vf-node-bg) !important;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--flow-node-accent) 65%, transparent), 0 2px 5px color-mix(in srgb, #000 35%, transparent);
+}
+.flow-canvas .vue-flow__handle:hover { filter: brightness(1.25); }
+.flow-canvas .vue-flow__edge-path { stroke-width: 2; opacity: 0.78; }
+.flow-canvas .vue-flow__edge:hover .vue-flow__edge-path { stroke-width: 2.6; opacity: 1; }
+.flow-canvas .vue-flow__node.selected .flow-node,
+.flow-canvas .vue-flow__node:focus-visible .flow-node {
+  border-color: var(--flow-node-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--flow-node-accent) 70%, transparent),
+    0 10px 30px color-mix(in srgb, #000 38%, transparent);
+}
+.flow-node-is-running {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--flow-node-accent) 75%, transparent),
+    0 0 22px color-mix(in srgb, var(--flow-node-accent) 26%, transparent),
+    0 8px 26px color-mix(in srgb, #000 34%, transparent);
+}
+
+
+/* Handle 的 left/right 是相对**节点 padding box**算的；节点有横向内边距时
+ * 会整颗缩进卡片里（左侧尤其容易被标题栏/正文盖住）。把 inset 统一抵消掉。
+ * 嵌套在 prompt/output 行里的 Handle 用行自己的内边距变量。 */
+.flow-node .vue-flow__handle-left { left: calc(-1 * var(--flow-pad-x, 0.75em)) !important; }
+.flow-node .vue-flow__handle-right { right: calc(-1 * var(--flow-pad-x, 0.75em)) !important; }
+.flow-prompt-row, .flow-prompt-history { --flow-pad-x: 0.7em; }
+.flow-output-row, .flow-llm-output-row, .flow-merge-row, .flow-join-row { --flow-pad-x: 0.5em; }
+
+
+/* 节点删除键：圆形幽灵键，悬停才出现；不再用一个大号文字 ×。 */
+.flow-node-delete svg { display: block; width: 0.8em; height: 0.8em; }
+.flow-node:hover .flow-node-delete,
+.flow-node:focus-within .flow-node-delete { opacity: 1; }
+.flow-node-delete:hover { background: var(--md-error-container); color: var(--md-error); }
+.flow-node-delete:focus-visible { opacity: 1; outline: 2px solid var(--md-primary); outline-offset: 1px; }
+
+
+/* LLM 节点的 Prompt 正文是“内容”，不是标题：压到当前字号的 60%；
+ * 节点里的按钮不再用平铺 text 样式，统一收成小尺寸 outlined。 */
+.flow-node .v-btn.v-btn--variant-outlined { color: var(--md-on-surface-variant); }
+.flow-node .v-btn.v-btn--variant-outlined:hover {
+  color: var(--md-on-surface); border-color: var(--md-outline) !important;
+  background: var(--hover);
+}
+
+
+/* 最终统一尺寸：节点内不再各自用 em 叠乘（Vuetify 的 16px 基准把 .v-field 撑成 12.8/16px）。
+ * 全部吃同一组绝对像素 token；界面缩放通过 --app-text-scale 一起乘。 */
+.flow-node {
+  --flow-font: calc(10px * var(--app-text-scale, 1));
+  --flow-title-font: calc(11.5px * var(--app-text-scale, 1));
+  --flow-control-height: calc(26px * var(--app-text-scale, 1));
+  --flow-button-height: calc(18px * var(--app-text-scale, 1));
+}
+.flow-node .v-field,
+.flow-node .v-field__input,
+.flow-node .v-btn,
+.flow-node .flow-node-body,
+.flow-node .flow-llm-model > span,
+.flow-node .flow-llm-retry > span,
+.flow-node .flow-prompt-role,
+.flow-node .flow-prompt-role-label,
+.flow-node .flow-output-row,
+.flow-node .flow-llm-output-row,
+.flow-node .flow-merge-row,
+.flow-node .flow-join-row {
+  font-size: var(--flow-font) !important;
+}
+.flow-node .v-field {
+  --v-input-control-height: var(--flow-control-height);
+  height: var(--flow-control-height);
+  border-radius: 4px !important;
+  background: color-mix(in srgb, var(--md-surface-container-highest) 62%, transparent) !important;
+}
+.flow-node .v-field__input {
+  height: var(--flow-control-height) !important;
+  min-height: var(--flow-control-height) !important;
+  padding-top: 0.3em;
+  padding-bottom: 0.3em;
+}
+.flow-node .flow-prompt-content .v-field__input {
+  height: auto !important;
+  min-height: calc(var(--flow-control-height) * 2.4) !important;
+  font-size: var(--flow-font) !important;
+  line-height: 1.5;
+}
+.flow-node .flow-prompt-role {
+  height: var(--flow-control-height);
+}
+.flow-node .v-btn {
+  height: var(--flow-button-height) !important;
+  min-height: var(--flow-button-height) !important;
+  padding: 0 0.4em;
+  border: 1px solid var(--md-outline-variant) !important;
+  border-radius: 4px;
+  font-size: var(--flow-font) !important;
+  text-transform: none;
+  letter-spacing: 0;
+}
+.flow-node .v-btn--icon {
+  width: var(--flow-button-height) !important;
+  min-width: var(--flow-button-height) !important;
+  padding: 0;
+}
+.flow-node .flow-node-title {
+  font-size: var(--flow-title-font);
+  font-weight: 600;
+  color: var(--md-on-surface);
+  line-height: 1.25;
+  letter-spacing: 0.015em;
+}
+.flow-node .flow-node-badge { font-size: calc(7px * var(--app-text-scale, 1)); }
+
+
+/* 数字输入的上/下增减：收成与节点按钮同一档的 18px，轮廓由内层按钮自己画。 */
+.flow-node .v-field__append-inner {
+  height: var(--flow-control-height) !important;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+.flow-node .v-number-input__control {
+  width: 2.2em;
+  height: var(--flow-control-height) !important;
+  min-height: var(--flow-control-height) !important;
+  max-height: var(--flow-control-height) !important;
+  border-left: 1px solid var(--md-outline-variant);
+  overflow: hidden;
+}
+.flow-node .v-number-input__control .v-btn {
+  width: 100% !important; min-width: 100% !important;
+  height: calc(var(--flow-control-height) / 2) !important; min-height: 0 !important;
+  border: 0 !important; border-radius: 0 !important;
+  background: transparent !important;
+}
+.flow-node .v-number-input__control .v-btn:first-child {
+  border-bottom: 1px solid var(--md-outline-variant) !important;
+}
+.flow-node .v-number-input__control .v-icon { font-size: calc(var(--flow-font) * 0.9); }
+
+
+/* ── 端口行（2026-11-14）──────────────────────────────────────────────
+ * 动态入口不再各写一套 Handle + 裸文字。一个端口一行：
+ *   Handle 贴节点边缘 | 标签 | 元信息（类型/role） | 删除
+ * 有正文的端口（LLM Prompt）把正文放在同一行下面。
+ * 端口身份是 data-port-id / Handle id；显示序号只是给人看的。
+ */
+.flow-node .flow-port-row {
+  position: relative;
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  min-width: 0;
+  padding: 0.28em 0 0.32em;
+  border: 0;
+  border-top: 1px solid var(--md-outline-variant);
+  border-radius: 0;
+  background: none;
+}
+.flow-node .flow-port-row:first-child { border-top: 0; }
+.flow-node .flow-port-row.flow-prompt-row,
+.flow-node .flow-port-row.flow-prompt-history {
+  padding: 0.35em 0 0.4em;
+  border: 0;
+  border-top: 1px solid var(--md-outline-variant);
+  border-radius: 0;
+  background: none;
+}
+.flow-node .flow-port-row.flow-prompt-row:first-child,
+.flow-node .flow-port-row.flow-prompt-history:first-child { border-top: 0; }
+
+.flow-port-head {
+  display: flex;
+  align-items: center;
+  gap: 0.35em;
+  min-height: 1.6em;
+  min-width: 0;
+}
+.flow-port-label {
+  flex: none;
+  color: var(--md-on-surface);
+  font-size: var(--flow-font);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.flow-port-meta {
+  flex: none;
+  color: var(--md-on-surface-variant);
+  font-size: calc(var(--flow-font) * 0.9);
+  white-space: nowrap;
+}
+.flow-port-row .flow-port-del {
+  flex: none;
+  margin-left: auto;
+}
+.flow-port-row.is-right .flow-port-head { justify-content: flex-end; }
+.flow-port-row.is-right .flow-port-del { margin-left: 0.15em; }
+.flow-port-body { margin-top: 0.25em; min-width: 0; }
+
+/* 有正文时 Handle 对齐标题行，而不是整行（含 textarea）的垂直中心。 */
+.flow-node .flow-port-row.has-body > .vue-flow__handle { top: 1.05em; }
+
+/* Prompt 列表是唯一的滚动容器（max-height + overflow-y:auto）。
+ * CSS 里只要一个轴是 auto，另一个轴就会被算成 auto ⇒ 行左侧的 Handle 会被裁掉，
+ * 表现是“点不到、看不见，但还能连”。给列表补一圈左内边距、再用等量负外边距抵消，
+ * 内容位置不动，裁切框却向左扩到节点边缘。 */
+.flow-node .flow-prompt-list {
+  margin-left: -1.4em;
+  padding-left: 1.4em;
+}
+
+/* 节点内的普通字段被统一压成一行高；Textarea 必须恢复自动高度，
+ * 否则内容被 .v-field 的固定 26px 裁掉（LLM Prompt 正文尤其明显）。 */
+.flow-node .v-textarea .v-field {
+  height: auto !important;
+}
+.flow-node .v-textarea .v-field__input {
+  height: auto !important;
+  min-height: var(--flow-control-height) !important;
+}
+.flow-node .flow-prompt-content .v-field {
+  height: auto !important;
+  min-height: calc(var(--flow-control-height) * 2.4);
+}
+
+/* 端点图案的半径 + 描边会吃掉内容边缘约 3–4px；节点内边距只留 0.75em 时，
+ * 左侧 Handle 会压住标签第一个字。把横向内边距与 Handle 偏移一起加一档：
+ * 内容仍在同一列，Handle 退到节点边缘外侧，文字与端点之间留出明确缝隙。 */
+.flow-node {
+  --flow-pad-x: 1.3em;
+  padding-left: 1.3em;
+  padding-right: 1.3em;
+}
+.flow-node .flow-prompt-row,
+.flow-node .flow-prompt-history,
+.flow-node .flow-output-row,
+.flow-node .flow-llm-output-row,
+.flow-node .flow-merge-row,
+.flow-node .flow-join-row {
+  --flow-pad-x: 1.3em;
+}
+
+/* 拼装 messages / 调试打印（2026-11-15） */
+.flow-node-assemble {
+  width: 21em; min-width: 21em; max-width: 21em; min-height: 12em;
+  display: flex; flex-direction: column;
+}
+.flow-node-assemble .flow-prompt-list { flex: 1 1 auto; min-height: 0; max-height: none; }
+.flow-node-debug { --flow-node-accent: var(--md-secondary); }
+.flow-canvas .flow-node .vue-flow__handle.flow-port-any {
+  background: var(--md-outline) !important;
+}
+.flow-canvas .vue-flow__edge.flow-edge-any .vue-flow__edge-path {
+  stroke: var(--md-outline);
+}
+.flow-node-debug .flow-node-body { line-height: 1.5; }
+

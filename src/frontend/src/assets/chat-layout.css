@@ -1,0 +1,37 @@
+/* 聊天、输入和上下文共用阅读列。 */
+#chat-col, .runner-pane {
+  --chat-inset: calc(3 * var(--chat-space));
+  --chat-column: min(calc(100% - 2 * var(--chat-space)), var(--read-col, 840px));
+  --chat-content-top: calc(var(--chat-controls-h, var(--chat-nav-size)) + var(--chat-space));
+  --chat-content-bottom: calc(var(--composer-h, 7em) + 2 * var(--chat-space));
+  flex: 1 1 auto; display: flex; flex-direction: column; min-width: 0; min-height: 0; width: 100%; position: relative; overflow: hidden;
+}
+/* 透明定位容器不吃点击：只有左侧按钮、模型浮板和右侧切换各自可交互。 */
+.workspace-controls { display: flex; align-items: center; padding: calc(var(--chat-space) / 2) calc(2 * var(--chat-space)) 0; gap: var(--chat-space); }
+#chat-controls { position: absolute; inset: 0 0 auto; z-index: 6; pointer-events: none; }
+#chat-controls :is(#sidebar-open, .model-btn, .model-menu, .workspace-tabs) { pointer-events: auto; }
+/* 滚动口占满工作区；阅读列和输入卡同宽，不再保留已不存在的头像占位。 */
+#messages-vue { flex: 1; overflow-y: auto; overscroll-behavior: contain; min-height: 0; }
+#messages-vue:focus-visible { outline: 2px solid var(--md-primary); outline-offset: -2px; }
+/* 让正文透出实际背景，不盖色块；上下界跟随两侧悬浮控件的收起位移。 */
+.workspace-pane:not(.empty-draft) > #messages-vue:not([aria-busy="true"], :focus-visible) {
+  --chat-fade-top: min(17.5%, max(var(--chat-space), calc((var(--chat-content-top) - var(--chrome-top, 0px)) / 2)));
+  --chat-fade-bottom: clamp(0px, calc(var(--composer-h, 7em) - var(--chrome-bottom, 0px)), 50%);
+  mask-image: linear-gradient(to bottom, transparent, black var(--chat-fade-top),
+    black calc(100% - var(--chat-fade-bottom) - min(5%, var(--chat-space))),
+    transparent calc(100% - var(--chat-fade-bottom)));
+}
+/* 跟输入卡让位，触屏藏栏时随之降到安全区上沿；自身不占消息列高度。 */
+.latest-jump { position: absolute; z-index: 5; left: 50%; translate: -50% 0;
+  bottom: calc(var(--composer-h, 7em) + var(--chat-space));
+  transform: translateY(min(var(--chrome-bottom, 0px), calc(var(--composer-h, 7em) - env(safe-area-inset-bottom, 0px))));
+  white-space: nowrap; }
+#app .latest-jump .v-btn { min-height: var(--chat-control); font-size: var(--md-type-label-large); letter-spacing: normal; }
+#app .latest-jump .v-btn:focus-visible { outline: 2px solid var(--md-primary); outline-offset: 2px; }
+.latest-arrow { display: inline-flex; margin-inline-end: calc(var(--chat-space) / 2); }
+.messages-inner { width: var(--chat-column); margin: 0 auto; box-sizing: border-box;
+  padding: var(--chat-content-top) var(--chat-inset) var(--chat-content-bottom); display: flex; flex-direction: column; gap: calc(var(--chat-space) / 2); }
+.session-transcript { display: flex; flex-direction: column; gap: inherit; min-width: 0; }
+/* 问答相邻；新一轮、续写或摘要用额外留白分隔。 */
+.session-transcript > :is(.msg-wrap, .answer-process, .sum-block) + :is(.msg-wrap, .answer-process, .sum-block) { margin-block-start: calc(2 * var(--chat-space)); }
+.session-transcript > .msg-wrap.user + :is(.msg-wrap.assistant, .answer-process) { margin-block-start: 0; }

@@ -29,7 +29,7 @@ test("流式 Markdown 增长时保留复制按钮焦点、正文节点和反向�
   // Vue 的 DOM 运行时在加载时读取 document，必须等测试 DOM 就绪。
   const { h, withDirectives, nextTick, ref } = await import("vue");
   const code = "```js\nconst sample = 1;\n```\n\n";
-  const source = ref(code + "正在生成");
+  const source = ref(code + "$x^2$\n\n正在生成");
   const streaming = ref(true);
   const fade = ref(false);
   await browser.mount({
@@ -39,7 +39,9 @@ test("流式 Markdown 增长时保留复制按钮焦点、正文节点和反向�
   });
 
   const copy = window.document.querySelector("button")!;
-  const paragraph = window.document.querySelector("p")!;
+  const math = window.document.querySelector(".katex")!;
+  assert.ok(math);
+  const paragraph = window.document.querySelector("p:last-child")!;
   const text = paragraph.firstChild!;
   copy.focus();
   const selection = window.getSelection()!;
@@ -48,7 +50,8 @@ test("流式 Markdown 增长时保留复制按钮焦点、正文节点和反向�
   await nextTick();
 
   assert.equal(window.document.activeElement, copy);
-  assert.equal(window.document.querySelector("p")?.firstChild, text);
+  assert.equal(window.document.querySelector(".katex"), math);
+  assert.equal(window.document.querySelector("p:last-child")?.firstChild, text);
   assert.equal(paragraph.textContent, "正在生成下一段");
   assert.equal(selection.toString(), "正在");
   assert.equal(selection.anchorOffset, 2);
@@ -83,6 +86,7 @@ test("流式 Markdown 增长时保留复制按钮焦点、正文节点和反向�
   streaming.value = false;
   await nextTick();
   assert.equal(window.document.activeElement, copy);
+  assert.equal(window.document.querySelector(".katex"), math);
   assert.equal(window.document.querySelector("code .token.keyword")?.textContent, "const");
 
   source.value = code + "表格\n\n|列|\n|---|\n|值|";
@@ -104,4 +108,23 @@ test("流式 Markdown 增长时保留复制按钮焦点、正文节点和反向�
   await nextTick();
   assert.equal(window.document.querySelector(".mermaid-diagram svg"), null);
   assert.match(window.document.querySelector(".mermaid-source")!.textContent!, /A-->C/);
+});
+
+test("重复公式保留显示模式、原始定界符及 Markdown 全文引用语义", () => {
+  const formula = String.raw`$x^2$、\(x^2\)、$$x^2$$、\[x^2\]`;
+  const text = `${formula}\n\n见[资料][ref]，未闭合 $a`;
+  const enabled = { enabled: true, typeOn: () => true };
+  const initial = renderMarkdown(text, enabled);
+  assert.equal(initial.match(/class="katex"/g)?.length, 4);
+  assert.equal(initial.match(/class="katex-display"/g)?.length, 2);
+  assert.match(initial, /\[资料\]\[ref\]，未闭合 \$a/);
+  const complete = `${text}$\n\n[ref]: https://example.com`;
+  const final = renderMarkdown(complete, enabled);
+  assert.equal(final.match(/class="katex"/g)?.length, 5);
+  assert.equal(final.match(/class="katex-display"/g)?.length, 2);
+  assert.match(final, /<a href="https:\/\/example\.com">资料<\/a>/);
+  const disabled = renderMarkdown(complete, { ...enabled, typeOn: id => id !== "katex" });
+  assert.ok(disabled.includes(formula));
+  assert.ok(disabled.includes("$a$"));
+  assert.equal(renderMarkdown(complete, enabled), final);
 });

@@ -1,0 +1,86 @@
+/* microchat web —— 语义色 tokens 见 assets/theme.css（组件只用 --tg-* / --line / --hover / --shadow-*）。
+ * 观感基线 2026-10-28 换过一次：早年是「照 TG 安卓客户端手写」（饱和蓝 + 色卡按钮 + 大光晕），
+ * 现在是**中性灰阶 + 发丝分隔 + 无边框按钮**（参考 OpenWebUI）。下面注释里还留着不少"TG 味"的
+ * 历史说明 —— 讲的是**形状**（气泡/分组列表），配色相关的以 theme.css 为准。 */
+
+/* —— 字体：自托管 Roboto Flex（MD3 官方默认字体，2026-11-06 从 Inter 切换）——
+ * `public/fonts/RobotoFlex-Latin.woff2`：84KB 可变字体（wght 100–900 + opsz），
+ * 只含拉丁/标点/常用符号；中文字形本来就不在 Roboto 里（自然落到 PingFang SC / Noto Sans SC）。
+ * 许可：SIL OFL 1.1，全文在 `public/fonts/RobotoFlex-OFL.txt`。
+ * 旧 Inter（81KB）已删：两套都带只会让首屏多背一份用不到的字。 */
+@font-face {
+  font-family: "Roboto Flex";
+  /* 用 `woff2` 而不是 `woff2-variations`：后者是早期写法，认不出它的浏览器会**整条 src 跳过**
+   * （字体静默不生效，页面悄悄退回 system-ui）；可变轴靠下面的 font-weight 区间表达即可。 */
+  src: url("/fonts/RobotoFlex-Latin.woff2") format("woff2");
+  font-weight: 100 900;
+  font-stretch: 100%;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* —— 全局细节三件：文字渲染、选中色、滚动条 ——
+ * 三样都是"不写就吃浏览器默认"的东西，而默认值恰恰是最显廉价的那一档：
+ * 系统滚动条在 Windows/Linux 上是一根带箭头的粗灰条，选中色是浏览器的默认蓝。
+ * 形状（宽度）写死，颜色一律从 --tg-* 派生 ⇒ 深浅两套自动对。 */
+body { -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }
+::selection { background: color-mix(in srgb, var(--tg-button) 32%, transparent); color: var(--tg-text); }
+* { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--tg-text) 22%, transparent) transparent; }
+::-webkit-scrollbar { width: 9px; height: 9px; }
+::-webkit-scrollbar-track { background: transparent; }
+/* border + background-clip 是给拇指"减重"的老技巧：靠透明边框把 9px 缩成视觉上的 5px，
+ * 又不影响可点击区域。 */
+::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--tg-text) 16%, transparent); border: 2px solid transparent; background-clip: content-box; border-radius: 999px; }
+::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--tg-text) 28%, transparent); background-clip: content-box; }
+::-webkit-scrollbar-corner { background: transparent; }
+
+/* 只在操作控件上防误选，不限制正文、表单和可复制的详情。 */
+:where(button, [role="tab"], [role="menuitem"], .vue-flow__handle) { -webkit-user-select: none; user-select: none; }
+
+/* —— 输入框统一基线（TG 味 = 无边框底色块 + focus 下蓝线；select 自绘箭头 ▾） —— */
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not(.v-field__input), select:not(.v-field__input), textarea:not(.v-field__input) { background: transparent; color: var(--md-on-surface); border: 1px solid var(--md-outline); border-radius: var(--md-shape-xs); padding: 0.55em 0.8em; font: inherit; box-sizing: border-box; outline: none; transition: border-color var(--md-dur-150) var(--md-ease-standard), box-shadow var(--md-dur-150) var(--md-ease-standard), background-color var(--md-dur-150) var(--md-ease-standard); }
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not(.v-field__input):hover, select:not(.v-field__input):hover, textarea:not(.v-field__input):hover { background-color: color-mix(in srgb, var(--md-on-surface) 4%, transparent); border-color: var(--md-on-surface); }
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not(.v-field__input):focus, select:not(.v-field__input):focus, textarea:not(.v-field__input):focus { border-color: var(--md-primary); box-shadow: inset 0 0 0 1px var(--md-primary); background-color: transparent; }
+input[type="number"]:not(.v-field__input) { text-align: right; -moz-appearance: textfield; }
+/* 复选框：跟主题走（accent-color 染原生勾选框：勾/点用 TG 蓝，底跟系统）。 */
+input[type="checkbox"], input[type="radio"] { accent-color: var(--tg-link); width: 1.1em; height: 1.1em; cursor: pointer; }
+/* 滑杆（界面缩放在用）：**不吃上面那条输入框基线** —— 给 range 加下边框会长出一条压在轨道上的蓝线。
+ * 轨道/拇指自己画：颜色全从 --tg-* 派生，深浅三套自动对（原生滑杆在暗色下是白底，很跳）。 */
+input[type="range"] { appearance: none; -webkit-appearance: none; width: 100%; height: 2em; background: none; border: none; padding: 0; cursor: pointer; }
+input[type="range"]::-webkit-slider-runnable-track { height: 4px; border-radius: 999px; background: var(--md-outline-variant); }
+input[type="range"]::-moz-range-track { height: 4px; border-radius: 999px; background: var(--md-outline-variant); }
+input[type="range"]::-webkit-slider-thumb { appearance: none; -webkit-appearance: none; width: 1em; height: 1em; margin-top: -0.3em; border-radius: 50%; background: var(--md-primary); border: none; box-shadow: 0 0 0 0 color-mix(in srgb, var(--md-primary) 20%, transparent); transition: box-shadow var(--md-dur-150) var(--md-ease-standard); }
+input[type="range"]::-moz-range-thumb { width: 1em; height: 1em; border: none; border-radius: 50%; background: var(--md-primary); }
+input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 0.5em color-mix(in srgb, var(--md-primary) 20%, transparent); }
+select { appearance: none; -webkit-appearance: none; padding-right: 1.8em;
+  background-image: linear-gradient(45deg, transparent 50%, var(--tg-hint) 50%), linear-gradient(135deg, var(--tg-hint) 50%, transparent 50%);
+  background-position: calc(100% - 1.1em) 55%, calc(100% - 0.75em) 55%;
+  background-size: 0.35em 0.35em; background-repeat: no-repeat; cursor: pointer; }
+textarea:not(.v-field__input) { resize: vertical; }
+#settings-view:not(.flow-agent-open) .v-textarea textarea.v-field__input {
+  resize: vertical !important;
+  overflow-y: auto !important;
+}
+/* 文档本身**不滚**（app 壳的标准姿势）：滚动全部发生在内部容器里。
+ * 不锁的话移动端会出正反馈：页面一滚 → visualViewport.offsetTop 变大 → viewport.js 再平移
+ * → transform 又撑大可滚动区域 → 越滚越"延展"（2026-10-10 真机症状）。overscroll-behavior
+ * 一并掐掉回弹与下拉刷新。 */
+html, body { height: 100%; overflow: hidden; overscroll-behavior: none; }
+/* 字族顺序 = MD3 优先：**Roboto Flex 排第一**（自托管，所有平台一致）；
+ * 之后的 `-apple-system`/`system-ui` 只是没有拉丁字形时的兜底（中文落 PingFang/Noto）。
+ * 字号拆出来单独写（不用 `font` 简写）：要吃 `--app-text-scale`，而简写里塞 calc 会把行高也一起吃掉。 */
+body { margin: 0; background: var(--tg-bg); color: var(--tg-text);
+  font-family: var(--app-font-body, "Roboto Flex", "Roboto", -apple-system, BlinkMacSystemFont, system-ui, "Segoe UI", "PingFang SC", "Noto Sans SC", sans-serif);
+  font-size: calc(15px * var(--app-text-scale, 1)); line-height: 1.65; }
+/* 代码 / 预格式文本单独一条字族（2026-11-04）：自定义等宽字体只影响这里与 pre，不污染正文。 */
+code, pre, kbd, samp { font-family: var(--app-font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace); }
+/* 高度跟**视觉视口**走（utils/viewport.ts 写 --vvh/--vvt）：键盘弹出时整盒变矮 ⇒ 输入框永远在
+ * 键盘上方；translateY 跟 iOS 的"可视窗上推"；顺带 #app 一带 transform 就收编了所有 fixed 浮层
+ * （命令面板/picker/确认框/toast/门板都以它为准 ⇒ 自动钉在键盘上沿）。没有 JS/var 时回落 100dvh→100vh。 */
+#app { display: flex; flex-direction: column; height: 100vh; height: var(--vvh, 100dvh); transform: translateY(var(--vvt, 0px)); gap: 0; padding: 0; box-sizing: border-box; position: relative; z-index: 1; }
+/* 主界面留白随文字缩放；重复操作与主控件各有一档命中尺寸。 */
+#app { --chat-space: calc(8px * var(--app-text-scale, 1)); --chat-action: 28px; --chat-control: 32px; --chat-nav-size: 40px;
+  --chat-action-inset: calc(var(--chat-action) / 5); }
+@media (pointer: coarse) {
+  #app { --chat-action: 36px; --chat-control: 40px; --chat-nav-size: 44px; }
+}

@@ -1,0 +1,101 @@
+/* 命令浮层进场（MD3 emphasized decelerate）。 */
+@keyframes md-dialog-in { from { opacity: 0; transform: translateY(8px) scale(0.98); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .palette, .picker { animation: none; }
+}
+/* Toast 的语义点（MD3 snackbar 不描边：用前导点区分 ok / error）。 */
+.toast::before { content: ""; flex: none; width: 0.6em; height: 0.6em; border-radius: 50%; background: var(--md-primary); }
+.toast.error::before { background: var(--md-error); }
+.toast.ok::before { background: var(--md-primary); }
+.toast.error { border-left: none; }
+.toast.ok { border-left: none; }
+
+/* 设置标签与表格沿用主题的文字和分隔线角色。 */
+#settings-view .field > span { color: var(--md-on-surface-variant); }
+#settings-view .settings-group-body .field > span { color: var(--md-on-surface); }
+#settings-view .plist th, #settings-view .plist td { border-bottom: 1px solid var(--md-outline-variant); padding: 0.75em 0.9em; }
+#settings-view .plist th { color: var(--md-on-surface-variant); font-size: var(--md-type-label-small); font-weight: 500; letter-spacing: 0.04em; }
+#settings-view .plist tr.clickable:hover td { background: color-mix(in srgb, var(--md-on-surface) 6%, transparent); }
+#settings-view .plist tr:last-child td { border-bottom: none; }
+
+
+.pv-head:hover { background: color-mix(in srgb, var(--md-on-surface) 6%, transparent); }
+.pv-head:focus-visible { outline: 2px solid var(--md-primary); outline-offset: 1px; }
+/* 上下文工作区收尾：原始载荷用 MD3 代码容器；空态用 on-surface-variant；
+ * 高级压缩的表单改成"标签在上、控件在下"（中文标签长，140px 一列会折成两行）。 */
+#outgoing-raw { margin: 0; padding: 1em; background: var(--md-surface-container-low); color: var(--md-on-surface);
+  border: 1px solid var(--md-outline-variant); border-radius: var(--md-shape-md);
+  font-size: var(--md-type-body-small); line-height: 1.55; overflow-x: auto; }
+#payload-pane .empty, #state-view .empty, #compact-tree .empty { color: var(--md-on-surface-variant); padding: 0.8em 0.2em; }
+.adv-config .field { grid-template-columns: 1fr; gap: 0.3em; align-items: start; }
+.adv-config .field > span { color: var(--md-on-surface-variant); font-size: var(--md-type-label-medium); }
+.adv-range { width: 100%; }
+
+/* 滚动条也跟主题走：细、outline-variant 滑块，不抢视线（MD3 的滚动条是"能用就行"）。 */
+* { scrollbar-width: thin; scrollbar-color: var(--md-outline-variant) transparent; }
+*::-webkit-scrollbar { width: 8px; height: 8px; }
+*::-webkit-scrollbar-thumb { background: var(--md-outline-variant); border-radius: 999px; }
+*::-webkit-scrollbar-track { background: transparent; }
+
+/* 展开与浮板只淡入；正文的位置和浮板的锚点不做入场位移。 */
+@keyframes md-fade-in { from { opacity: 0; } to { opacity: 1; } }
+.msg .think[open] .think-body,
+.sum-raw[open] > summary + div,
+.pv-content,
+.pv-extra { animation: md-fade-in var(--md-dur-200) var(--md-ease-standard); }
+@media (prefers-reduced-motion: reduce) {
+  .msg .think[open] .think-body, .sum-raw[open] > summary + div,
+  .pv-content, .pv-extra, .agent-menu { animation: none; }
+}
+
+/* ═══ 原生控件按下波纹（Vuetify 控件沿用自己的 ripple）═══
+ * 宿主只加两项：position: relative（给绝对定位的圆做坐标）与 overflow: hidden（裁圆）。
+ * 圆本身用 currentColor —— 主按钮上就是 on-primary 的暗波纹、普通按钮上是正文色淡波纹。 */
+.md-ripple-host { position: relative; overflow: hidden; }
+/* 宿主的专用裁剪层：即使宿主自己的 overflow 在某些组合下失效，这一层也会按圆角把波纹切掉。 */
+.md-ripple-host > .md-ripple-layer { position: absolute; inset: 0; border-radius: inherit; overflow: hidden; pointer-events: none; }
+.md-ripple { position: absolute; border-radius: 50%; background: currentColor; opacity: var(--md-state-pressed);
+  pointer-events: none; transform: scale(0); animation: md-ripple var(--md-dur-300) var(--md-ease-standard) forwards; }
+@keyframes md-ripple { to { transform: scale(1); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .md-ripple { display: none; } }
+
+.agent-menu { padding: 0.25em 0; }
+.model-item { min-height: 2.5em; padding: 0.4em 0.8em; }
+
+#settings-view .plist th, #settings-view .plist td { padding: 0.5em 0.7em; }
+.field { gap: 0.5em; }
+button { min-height: 2.25em; padding: 0 0.8em; }
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not(.v-field__input), select:not(.v-field__input), textarea:not(.v-field__input) { padding: 0.42em 0.65em; }
+
+.pv-msg { padding: 0.35em 0; }
+.pv-head { min-height: 2.1em; }
+.ctree-row { min-height: 2.1em; padding: 0.2em 0.3em; }
+.adv-chunk { min-height: 2.1em; padding: 0.35em 0.2em; }
+
+.palette-item, .picker-item { min-height: 2.5em; }
+.toast { padding: 0.6em 0.85em; }
+
+/* 左栏品牌头（Gemini 式）：品牌标题在顶，下面依次是新对话、对话/生图、列表。
+ * 品牌标用 primary 的小星芒；标题 title-small 量级，不抢新对话按钮。 */
+#sessions-bar .brand { display: flex; align-items: center; gap: 0.55em; min-width: 0; min-height: 0; padding: 0.15em 0.25em;
+  border: 0; border-radius: var(--r-sm); background: none; color: var(--md-on-surface);
+  font: inherit; text-align: left; cursor: pointer; }
+#sessions-bar .brand:hover { background: var(--hover); }
+#sessions-bar .brand:focus-visible { outline: 2px solid var(--md-primary); outline-offset: 2px; }
+#sessions-bar .brand-mark { display: inline-flex; flex: none; color: var(--md-primary); }
+#sessions-bar .brand-mark svg { width: 1.35em; height: 1.35em; display: block; }
+#sessions-bar .brand-name { font-size: 1.05em; font-weight: 500; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+
+
+/* 请求体覆盖（上下文圆环面板第三 tab，2026-11-10） */
+.ctx-overrides { display: flex; flex-direction: column; gap: 0.55em; }
+.ctx-overrides-input { width: 100%; box-sizing: border-box; min-height: 12em; resize: vertical;
+  padding: 0.6em 0.7em; border: 1px solid var(--md-outline-variant); border-radius: var(--r-sm);
+  background: var(--md-surface-container-high); color: var(--md-on-surface);
+  font-family: var(--app-font-mono, ui-monospace, monospace); font-size: 0.82em; line-height: 1.5; }
+.ctx-overrides-input:focus { outline: 1px solid var(--md-primary); outline-offset: 0; }
+.ctx-overrides-actions { display: flex; align-items: center; gap: 0.35em; }
+.ctx-overrides-state { margin-left: auto; color: var(--md-on-surface-variant); font-size: var(--md-type-label-small); }
+.ctx-overrides-state.error { color: var(--md-error); }
+

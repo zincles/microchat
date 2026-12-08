@@ -7,7 +7,7 @@ import { ICONS } from "./assets/icons.ts";
 import { createApi, probeHealth } from "./api/client.ts";
 import { parseCommand, filterCommands } from "./utils/commands.ts";
 import { uuidv7 } from "./utils/ids.ts";
-import { buildChatRows, olderCount, editRerollTarget, latestPromptFor } from "./utils/chatrows.ts";
+import { buildChatRows, olderCount, latestPromptFor } from "./utils/chatrows.ts";
 import { applyBackground } from "./utils/background.ts";
 import { installViewportFit } from "./utils/viewport.ts";
 import { thinkingOptions, thinkingLevelsForModel } from "./utils/thinking.ts";
@@ -16,7 +16,7 @@ import { createSessionDrafts, type DraftReceipt } from "./utils/sessionDrafts.ts
 import { sharedApi, previewOn, payloadPreviewOn, wantsSend, apiBaseCandidates, saveNetPrefs, lastSessionId, saveLastSession, commandMenuOn, applyTextScale, applyFonts, chromeHideOn, syncPrefs, prefsSnapshot, userName as macroUserName } from "./utils/prefs.ts";
 import { macroMap } from "./utils/macros.ts";
 import { formatDebugPayload } from "./utils/flow.ts";
-import { deletionPlanSummary, modelKey, modelLabel, parseModelKey, providerDisplayName } from "./utils/format.ts";
+import { modelKey, modelLabel, parseModelKey, providerDisplayName } from "./utils/format.ts";
 import ChatControls from "./components/ChatControls.vue";
 import ContextRing from "./components/ContextRing.vue";
 import AgentMenu from "./components/AgentMenu.vue";
@@ -63,18 +63,16 @@ import { provideRunnerControl } from "./composables/useRunnerControl.ts";
 import type { LiveSessionEvent } from "./api/types.ts";
 import { useSessionActions } from "./composables/useSessionActions.ts";
 import { useSessionIndex } from "./composables/useSessionIndex.ts";
+import { useHistoryActions } from "./composables/useHistoryActions.ts";
 import type {
-  CreateImageRequest, CreateSessionRequest, DeletionPlan, FlowRunTrace, Message,
+  CreateImageRequest, CreateSessionRequest, FlowRunTrace, Message,
   RunnerConversationTarget, RunnerConversationView, RunnerProjectAction, SessionStatus, SessionView, TurnStatus,
   Session, UpdateSessionRequest,
 } from "./api/types.ts";
-import type { ChatSummary } from "./utils/chatrows.ts";
 import type {
-  AppRow, ConfirmOptions, DraftPrefs, EditableSummary, PickerItem, QuickProvider, SessionInfo, ThinkPart,
+  AppRow, ConfirmOptions, DraftPrefs, PickerItem, QuickProvider, SessionInfo, ThinkPart,
 } from "./types/app.ts";
-import { errCode, errText } from "./types/app.ts";
-
-type ConfirmText = (plan: DeletionPlan) => string;
+import { errText } from "./types/app.ts";
 
 const api = sharedApi();
 const agentsLibrary = createAgentsLibraryResource(api);
@@ -719,25 +717,6 @@ async function regenerateNow(expectedId?: string | null): Promise<void> {
   catch (err) { if (openedAt === epoch) toast(`重新生成失败：${errText(err)}`, "error"); }
 }
 
-// 打开消息编辑器（新窗口，2026-11-02 用户定）：不再在气泡里就地换 textarea。
-// message 可以是消息列里的行，也可以是 /edit 从 vueMessages 里挑的原对象。
-function openMessageEditor(message: AppRow, startWithReasoning = false): void {
-  const mid = message?.messageId ?? message?.id;
-  const sid = sessionID.value;
-  if (!mid || !sid || loadingSession.value) return;
-  // 重摇只认尾条 assistant：编辑它自己、或编辑它前面那条 user，才能「保存并重摇」。
-  const rerollTargetId = editRerollTarget(vueMessages.value, mid);
-  messageEditTarget.value = {
-    key: ++editorKey, openedAt: epoch, sessionId: sid,
-    message: { ...message, id: mid },
-    startWithReasoning,
-    rerollable: !!rerollTargetId,
-    rerollTargetId,
-  };
-}
-const compactStarting = shallowRef(false);
-const undoSummaryAction = shallowRef<{ id: string; loading: boolean } | null>(null);
-const summaryCandidateAction = shallowRef<{ id: string; action: "refresh" | "previous" | "next" } | null>(null);
 const {
   payloadTab, onPayloadTab, onPayloadPreview, onAdvancedDone,
   historyWire, historyLoading, historyError, stateTables, stateLoading, stateError, tree, treeLoading, treeError,
@@ -761,15 +740,11 @@ const outgoingError = computed(() => inputPreview.value ? inputPreview.value.err
 function resetSessionRequests(): void {
   resetTurnView();
   resetRerollView();
-  messageEditTarget.value = null;
-  summaryEditTarget.value = null;
+  resetHistoryActions();
   sessionSettingsId.value = null;
   resetWindowRequests();
   resetContextRequests();
   resetPreviews();
-  compactStarting.value = false;
-  undoSummaryAction.value = null;
-  summaryCandidateAction.value = null;
 }
 const lastMsgId = computed(() => vueMessages.value.at(-1)?.messageId ?? null);
 // 最新 AI 回复对应的用户输入（A-B-C-D-E-F ⇒ E）——“编辑最新 Prompt”的入口目标。
@@ -808,17 +783,19 @@ const {
 });
 
 
-async function runSummaryCandidate(id: string, delta?: number): Promise<void> {
-  if (summaryCandidateAction.value) return;
-  const my = epoch;
-  summaryCandidateAction.value = { id, action: delta === undefined ? "refresh" : delta < 0 ? "previous" : "next" };
-  try {
-    if (delta === undefined) await summaryRefresh(id);
-    else await summaryVersion(delta);
-  } finally {
-    if (my === epoch) summaryCandidateAction.value = null;
-  }
-}
+const {
+  messageEditTarget, summaryEditTarget, compactStarting, undoSummaryAction, summaryCandidateAction,
+  messageDeletionRequests, openMessageEditor, openSummaryEdit, onMessageEdited, onSummaryEdited,
+  onBubbleEdit, onBubbleDelete, deleteMessagesFlow, compactNow, undoSummary, runSummaryCandidate, resetHistoryActions,
+} = useHistoryActions({
+  api, toast, askConfirm,
+  getSessionID: () => sessionID.value,
+  getEpoch: () => epoch,
+  markHistoryChanged: () => { localRev++; },
+  isFlow: () => currentAgentIsFlow.value,
+  loadingSession, vueMessages, applyMessageDeletion, reloadWindow, reloadWindowKeepingScroll,
+  refreshContext, refreshRerolls, refreshTasks, rerollNow, regenerateNow, summaryRefresh, summaryVersion,
+});
 const rerollingId = computed(() => rerollStarting.value || (rerollState.value.running ? rerollState.value.target_message_id : null));
 // 渲染行：气泡（带编号）+ 被顶层摘要折起来的卡（口径见 utils/chatrows.ts）。
 // 当前 agent 的"首段对话"（`first_message`，2026-10-11 用户定）—— **computed 只看响应式的两格**
@@ -897,222 +874,6 @@ const canContinue = computed(() => !!sessionInfo.value.id && !loadingSession.val
   !rerollBlocksGeneration.value && !submitting.value && !turnRunning.value && !vueMessages.value.some(row => row.stream) &&
   chatRows.value.some(row => row.kind === "summary" || row.msg.messageId));
 const olderSegments = computed(() => olderCount(vueSegments.value, windowFrom.value));
-function onBubbleEdit(mid: string | null | undefined): void {
-  if (!mid) return;
-  const m = vueMessages.value.find((x) => x.messageId === mid || x.id === mid);
-  if (!m) { toast("那条消息已经不在了（多半被删了）：重进会话看看", "error"); return; }
-  openMessageEditor(m);
-}
-// deleteMessagesFlow：消息级删除的唯一出口（气泡"删"与 /cut 共用）——预览 → 确认 → 执行；
-// 执行时 409（conflict：末尾变了，别人删过/改过）⇒ **重新预览再确认**（最多三轮），
-// 不是干弹一个错（AGENTS 的口径：核对字段不符 ⇒ 409 ⇒ 重新预览）。
-const messageDeletionRequests = reactive(new Map<string, "request" | "confirm">());
-async function deleteMessagesFlow(sid: string, mid: string, confirmTextFor: ConfirmText): Promise<void> {
-  if (messageDeletionRequests.has(mid)) return;
-  try {
-    for (let i = 0; i < 3; i++) {
-      messageDeletionRequests.set(mid, "request");
-      const plan = await api.deletionPreview(sid, mid).catch((err) => {
-        toast(`删除预览失败：${errText(err)}`, "error");
-        return null;
-      });
-      if (!plan || sid !== sessionID.value) return;
-      messageDeletionRequests.set(mid, "confirm");
-      if (!(await askConfirm(confirmTextFor(plan), { destructive: true, action: "删除消息" })) || sid !== sessionID.value) return;
-      messageDeletionRequests.set(mid, "request");
-      let deleted: DeletionPlan;
-      try {
-        deleted = await api.deleteMessages(sid, mid, plan.last_deleted_message_id);
-      } catch (err) {
-        if (errCode(err) === "conflict" && i < 2) { toast("末尾变了：重新预览一眼再删", "error"); continue; }
-        toast(`删除失败：${errText(err)}`, "error");
-        return;
-      }
-      if (sid === sessionID.value) localRev++;
-      applyMessageDeletion(sid, deleted);
-      if (sid !== sessionID.value) return;
-      const my = epoch;
-      if (!vueMessages.value.some(row => row.stream)) {
-        try { await reloadWindowKeepingScroll({ onlyIfUnchanged: true }); }
-        catch (err) {
-          if (my === epoch) toast(`消息已删除，但刷新历史失败：${errText(err)}`, "error");
-        }
-      }
-      if (my === epoch) {
-        refreshContext(sid);
-        refreshRerolls();
-      }
-      return;
-    }
-  } finally {
-    messageDeletionRequests.delete(mid);
-  }
-}
-async function onBubbleDelete(mid: string | null | undefined, isLast: boolean): Promise<void> {
-  if (!mid) return;
-  const sid = sessionID.value;
-  if (!sid) return;
-  await deleteMessagesFlow(sid, mid, (plan) => {
-    const suffix = isLast
-      ? "确认删除这条？"
-      : `这不是最后一条：删它会连同之后 ${plan.deleted_message_ids.length - 1} 条一起删，确认？`;
-    return `${deletionPlanSummary(plan)}，${suffix}`;
-  });
-}
-// —— 重摇（尾条气泡的 ⟳ / ◀ ▶ 与 /reroll 命令共用）——
-// 重摇就地换正文、UUID 不变；「续写」和 /resend 才会按现有历史追加一轮。
-//
-// 交互（2026-10-10 用户定）：⟳ = 摇新一版并**立刻切到最新那版**（无论当前看着哪一版），
-// 结果就地换正文；模式活着期间气泡下出现 `◀ n/N ▶`：◀▶ 翻版，**最右的 ▶ = 再摇一版**。
-let editorKey = 0;
-const summaryEditTarget = shallowRef<{ key: number; openedAt: number; sessionId: string; summary: EditableSummary } | null>(null);
-const messageEditTarget = ref<{
-  key: number;
-  openedAt: number;
-  sessionId: string;
-  message: AppRow & { id: string };
-  startWithReasoning: boolean;
-  rerollable: boolean;
-  rerollTargetId: string | null;
-} | null>(null); // 编辑中的消息（MessageEditor 模态）
-
-function openSummaryEdit(sum: EditableSummary | ChatSummary | null): void {
-  const sid = sessionID.value;
-  if (sid && sum?.id && !loadingSession.value) {
-    summaryEditTarget.value = { key: ++editorKey, openedAt: epoch, sessionId: sid, summary: sum as EditableSummary };
-  }
-}
-async function onSummaryEdited(result: { sessionId: string; summaryId: string }): Promise<void> {
-  const target = summaryEditTarget.value;
-  if (!target || target.openedAt !== epoch || target.sessionId !== result.sessionId ||
-      sessionID.value !== result.sessionId || target.summary.id !== result.summaryId) return;
-  summaryEditTarget.value = null;
-  localRev++;
-  const loaded = await reloadWindowKeepingScroll({ onlyIfUnchanged: true }).catch(() => false);
-  if (target.openedAt !== epoch) return;
-  refreshContext(target.sessionId);
-  toast(loaded ? "摘要已改" : "摘要已保存，但未能刷新历史", loaded ? "ok" : "error");
-}
-async function onMessageEdited(result: { sessionId: string; messageId: string; message?: Message; reroll: boolean }): Promise<void> {
-  const target = messageEditTarget.value;
-  if (!target || target.openedAt !== epoch || target.sessionId !== result.sessionId ||
-      sessionID.value !== result.sessionId || target.message.id !== result.messageId) return;
-  const sid = target.sessionId;
-  messageEditTarget.value = null;
-  // 先就地把这一行换成 PATCH 回来的正文（高延迟下别让旧字多挂一个来回），
-  // 再重拉一次窗口对账（摘要的 dirty / 区间可能跟着变了）。滚动位置保住。
-  localRev++; // 编辑也是本地先改：在飞的对账作废
-  const updated = result?.message;
-  if (updated) {
-    const row = vueMessages.value.find((r) => (r.messageId ?? r.id) === updated.id);
-    if (row) {
-      row.content = updated.content;
-      row.reasoning = updated.reasoning ?? "";
-      row.reasoningMs = updated.reasoning_ms ?? null;
-    }
-  }
-  const loaded = await reloadWindowKeepingScroll({ onlyIfUnchanged: true }).catch(() => false);
-  if (target.openedAt !== epoch || sessionID.value !== sid) return;
-  refreshContext(sid);
-  if (!loaded) { toast("消息已保存，但未能刷新历史", "error"); return; }
-  if (result.reroll && target.rerollTargetId) {
-    if (editRerollTarget(vueMessages.value, result.messageId) !== target.rerollTargetId) {
-      toast("消息已保存，会话末尾已变化，未重新生成", "error");
-      return;
-    }
-    if (currentAgentIsFlow.value) await regenerateNow(target.rerollTargetId);
-    else await rerollNow(target.rerollTargetId);
-    return;
-  }
-  toast("消息已保存", "ok");
-}
-// compactNow：受理一次压缩（命令面板与右栏压缩面板共用一条路）；`blocks` 空 = 用配置默认。
-async function compactNow(blocks?: number | null): Promise<void> {
-  const sid = sessionID.value;
-  if (!sid) { toast("先发一句话：草稿里还没有会话可压"); return; }
-  if (compactStarting.value) return;
-  const my = epoch;
-  compactStarting.value = true;
-  try {
-    const accepted = await api.compact(sid, blocks ?? undefined);
-    if (my !== epoch) return;
-    localRev++; // 压缩会改摘要/段结构：在飞的后台对账别把旧结构盖回去
-    refreshTasks();
-    toast(`压缩已受理${blocks ? `（${blocks} 块）` : ""}`, "ok");
-    pollCompact(sid, accepted?.at_ms).catch(() => {});
-  } catch (err) {
-    if (my === epoch) toast(`压缩失败：${errText(err)}`, "error");
-  } finally {
-    if (my === epoch) compactStarting.value = false;
-  }
-}
-
-// undoSummary：**撤销一次压缩**（2026-11-01 加，2026-11-05 支持级联）。
-//
-// 顶层摘要都可撤；撤更早的一条会连同**同层更晚的压缩**一起删。先问后端要 preview，
-// 超过一条就摊开警告（哪些区间会一起没），绝不静默删一串。
-async function undoSummary(summaryID: string): Promise<void> {
-  const sid = sessionID.value;
-  if (!sid || !summaryID || undoSummaryAction.value) return;
-  const my = epoch;
-  undoSummaryAction.value = { id: summaryID, loading: true };
-  try {
-    const preview = await api.undoPreview(sid, summaryID);
-    if (my !== epoch) return;
-    const items = preview.items ?? [];
-    if (preview.count > 1) {
-      const ranges = items.map((item) => `第 ${item.from_idx}–${item.to_idx} 条`).join("、");
-      undoSummaryAction.value = { id: summaryID, loading: false };
-      const ok = await overlaysRef.value?.confirmAsk(
-        `撤销这次压缩会同时撤销同层更晚的 ${preview.count - 1} 次压缩：${ranges}。` +
-        `这些摘要会被删除，对应内容回到原文，不可逆。继续？`,
-      );
-      if (!ok || my !== epoch) return;
-      undoSummaryAction.value = { id: summaryID, loading: true };
-    }
-    await api.undoSummary(sid, summaryID);
-    if (my !== epoch) return;
-    toast(preview.count > 1 ? `已撤销 ${preview.count} 次压缩` : "已撤销这次压缩", "ok");
-    // 装配会变长（那些段回到原文）⇒ 消息列、状态、环上的占用都要重算一遍。
-    try { await reloadWindow(); }
-    catch (err) {
-      if (my === epoch) toast(`已撤销，但刷新历史失败：${errText(err)}`, "error");
-    }
-    if (my !== epoch) return;
-    refreshContext(sid);
-  } catch (err) {
-    if (my === epoch) toast(`撤销失败：${errText(err)}`, "error");
-  } finally {
-    if (my === epoch) undoSummaryAction.value = null;
-  }
-}
-// pollCompact：盯一次压缩到收尾（拿受理时的 `at_ms` 对上这一发 —— 状态位是**持久**的，
-// 不认准 at_ms 会被上一次的旧结局骗），完了刷新消息列（装配变短）与压缩树。
-async function pollCompact(sid: string, atMS: number | undefined): Promise<void> {
-  const my = epoch;
-  for (let i = 0; i < 300; i++) {
-    await new Promise((r) => setTimeout(r, 700));
-    if (my !== epoch) return;
-    const st = await api.status(sid).catch(() => null);
-    if (my !== epoch) return;
-    const c = st?.compact;
-    if (!c || c.at_ms !== atMS || c.state === "running") continue;
-    if (c.state === "error") {
-      toast(`压缩失败：${c.error || "未知"}`, "error");
-      return;
-    }
-    // 按停（2026-11-01）：**不是失败**，也不是"完成" —— 库里什么都没变，重提交一次就行。
-    if (c.state === "canceled") {
-      toast("压缩已取消（一条都没写，重提交还是压同一段）");
-      return;
-    }
-    const span = c.from_idx ? `第 ${c.from_idx}–${c.to_idx} 条` : "";
-    toast(`压缩完成${span ? `：${span}` : ""}${c.merged ? "（合并）" : ""}`, "ok");
-    await reloadWindow();
-    refreshContext(sid);
-    return;
-  }
-}
 
 // ── 回到前台：把界面跟后端对齐（2026-11-01 用户定）──────────────────────
 //

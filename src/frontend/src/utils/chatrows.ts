@@ -163,6 +163,20 @@ export type ChatRow = ChatRowMessage | ChatRowSummary;
 const segStart = (seg: ChatSegment): number => (seg.kind === "summary" ? seg.b : seg.idx);
 const segEnd = (seg: ChatSegment): number => (seg.kind === "summary" ? seg.e : seg.idx);
 
+// 段按起点有序且互不相交。二分查询保留段间缺口，空间不随摘要跨度增长。
+function segmentCovers(segments: ChatSegment[], idx: number): boolean {
+  let low = 0;
+  let high = segments.length;
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    const seg = segments[mid];
+    if (idx < segStart(seg)) high = mid;
+    else if (idx > segEnd(seg)) low = mid + 1;
+    else return true;
+  }
+  return false;
+}
+
 // computeSegments(total, summaries)：把整条会话切成有序段（旧→新）。
 // 顶层摘要要求端点序号齐且落界内（悬空/缺 ⇒ 不折，那段照旧按消息段走）；后端给的总数快照
 // 可能偏小 ⇒ span 尾巴按 total 夹住（宁短勿越界）。
@@ -278,12 +292,11 @@ export function buildChatRows({
   for (const m of list) if (typeof m.idx === "number" && m.idx > 0) byIdx.set(m.idx, m);
 
   const rows: ChatRow[] = [];
-  const covered = new Set<number>();
+  const spans = segments ?? [];
   let last = Math.max(0, windowFrom - 1);
-  for (const seg of segments ?? []) {
+  for (const seg of spans) {
     if (segEnd(seg) < windowFrom) continue; // 窗口外的老段
     if (seg.kind === "summary") {
-      for (let i = seg.b; i <= seg.e; i++) covered.add(i);
       const entry = summaryMsgs?.get(seg.id);
       rows.push({
         kind: "summary", key: `sum-${seg.id}`, summary: seg.summary,
@@ -292,7 +305,6 @@ export function buildChatRows({
         loading: entry?.state === "loading",
       });
     } else {
-      covered.add(seg.idx);
       const m = byIdx.get(seg.idx);
       if (m) rows.push({ kind: "msg", key: m.id ?? `m${seg.idx}`, msg: m, displayIdx: seg.idx });
     }
@@ -302,7 +314,7 @@ export function buildChatRows({
   // 尾段已按追加顺序排列。受理回执可能没有 idx；不能因此把它排到后来的已存工具步之后。
   for (const m of list) {
     const idx = typeof m.idx === "number" ? m.idx : 0;
-    if (idx > 0 && (idx < windowFrom || covered.has(idx))) continue;
+    if (idx > 0 && (idx < windowFrom || segmentCovers(spans, idx))) continue;
     if (m.noIdx) rows.push({ kind: "msg", key: m.id ?? "err", msg: m, displayIdx: null });
     else if (typeof m.idx === "number" && m.idx > 0) {
       last = Math.max(last, m.idx);

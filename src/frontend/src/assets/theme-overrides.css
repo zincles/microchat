@@ -1,0 +1,262 @@
+/* 主题切换：Vuetify 与自定义 CSS 同时换色，关掉这两帧的过渡，避免整页渐变。 */
+body.theme-changing *,
+body.theme-changing *::before,
+body.theme-changing *::after {
+  transition: none !important;
+}
+
+/* 消息列：滚动条出现时左右不抖；移动端覆盖层滚动条不需要预留槽。 */
+#messages-vue {
+  scrollbar-gutter: stable both-edges;
+}
+@media (max-width: 700px) {
+  #messages-vue {
+    scrollbar-gutter: auto;
+  }
+}
+/* 长期滚动面板预留滚动槽：内容异步加载后即使开始溢出，也不再挤窄正文/列表。
+ * 不全局套到每个 overflow:auto（代码块/临时浮层各有自己的布局）；移动端 overlay scrollbar 不占槽。 */
+#session-list, .settings-body, .ctx-pane, #payload-pane, #state-view,
+.compact-preview-pane, #advanced-compact, #repair-compact, .agent-menu, .model-list, #image-task-list {
+  scrollbar-gutter: stable;
+}
+
+/* 设置/渠道/智能体列表：它们真的是表，不该只靠文字对齐假装成表。
+ * VTable 的 class 在**外层 .v-table** 上（不是 table 元素），所以这里从 .v-table.plist 收口：
+ * 外框、表头底色、列分隔线、最后一行去底边。 */
+#settings-view .v-table.plist,
+#settings-view .v-table.plist .v-table__wrapper {
+  border-radius: var(--md-shape-md);
+}
+#settings-view .v-table.plist {
+  border: 1px solid var(--md-outline-variant);
+  background: var(--md-surface-container-low);
+  overflow: hidden;
+  margin: 0 0 0.75em;
+}
+#settings-view .v-table.plist table {
+  border-collapse: separate;
+  border-spacing: 0;
+  width: 100%;
+}
+#settings-view .v-table.plist thead th {
+  background: var(--md-surface-container);
+  color: var(--md-on-surface-variant);
+  border-bottom: 1px solid var(--md-outline-variant);
+  font-weight: 600;
+}
+#settings-view .v-table.plist tbody td {
+  border-bottom: 1px solid var(--md-outline-variant);
+}
+#settings-view .v-table.plist th + th,
+#settings-view .v-table.plist td + td {
+  border-left: 1px solid var(--md-outline-variant);
+}
+#settings-view .v-table.plist tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+/* Miuix 页签共用轨道，只有轨道上的指示器移动。 */
+.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) :is(.workspace-tabs, .context-tabs, .compact-subtabs, .session-mode-tabs, .model-browse) {
+  --tab-count: 2;
+  --tab-index: 0;
+  --tab-indicator-inset: 3px;
+  --tab-indicator-bg: var(--md-surface-bright);
+  border: 0;
+  border-radius: var(--md-shape-full);
+  background: var(--md-surface-container);
+  overflow: hidden;
+}
+.v-application.v-theme--miuix-dark :is(.workspace-tabs, .context-tabs, .compact-subtabs, .session-mode-tabs, .model-browse) {
+  --tab-indicator-bg: var(--md-surface-container-highest);
+}
+#app .v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) :is(.session-mode-tabs, .model-browse) {
+  position: relative;
+  isolation: isolate;
+  gap: 0;
+}
+.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) #sessions-bar .session-mode-tabs {
+  --tab-count: 3;
+}
+.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) :is(.session-mode-tabs, .model-browse) {
+  background: color-mix(in srgb, var(--md-surface-dim), var(--md-surface-container-highest));
+  box-shadow: inset 0 6px 3px -2px rgb(0 0 0 / 32%);
+}
+.v-application.v-theme--miuix-dark :is(.session-mode-tabs, .model-browse) {
+  background: color-mix(in srgb, var(--md-surface-container-low) 85%, var(--md-surface-dim));
+  --tab-indicator-bg: color-mix(in srgb, var(--md-surface-container-high), var(--md-surface-container-highest));
+}
+#app .v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) :is(.session-mode-tabs, .model-browse) .v-btn {
+  flex: 1 1 0;
+  border-radius: var(--md-shape-full);
+  background: transparent;
+  color: var(--md-on-surface-variant);
+}
+#app .v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) :is(.session-mode-tabs, .model-browse) .v-btn--active { color: var(--md-on-surface); }
+.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) :is(.session-mode-tabs, .model-browse) :is(.v-btn--active > .v-btn__overlay, .v-ripple__container) { display: none; }
+.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) #context-workspace :is(.context-tabs, .compact-subtabs) {
+  width: calc(100% - 2 * var(--chat-inset));
+  max-width: calc(var(--tab-count) * 9em);
+  height: auto;
+  margin-inline: auto;
+  padding: 0;
+}
+.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) .context-tabs:has(.v-tab:nth-child(4)) { --tab-count: 4; }
+.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) :is(.compact-subtabs, .runner-tabs) { --tab-count: 3; }
+.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) :is(.workspace-tabs, .context-tabs, .compact-subtabs) .v-slide-group__content {
+  display: grid;
+  grid-template-columns: repeat(var(--tab-count), minmax(0, 1fr));
+  flex: 1 1 auto;
+  min-width: 0;
+  isolation: isolate;
+}
+.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) #context-workspace :is(.context-tabs, .compact-subtabs) .v-tab {
+  max-width: none;
+  height: auto;
+  min-height: var(--md-touch-target);
+  text-align: center;
+  line-height: 1.2;
+}
+.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) #context-workspace :is(.context-tabs, .compact-subtabs) .v-tab > .v-btn__content {
+  min-width: 0;
+  white-space: normal;
+  text-wrap: balance;
+}
+.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) :is(.workspace-tabs, .context-tabs, .compact-subtabs) .v-tab {
+  border-radius: var(--md-shape-full);
+  color: var(--md-on-surface-variant);
+}
+.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) :is(.workspace-tabs, .context-tabs, .compact-subtabs) .v-tab:focus-visible {
+  outline: 2px solid var(--md-primary);
+  outline-offset: -2px;
+}
+.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) :is(.workspace-tabs, .context-tabs, .compact-subtabs) .v-tab {
+  & > .v-btn__overlay { border-radius: inherit; }
+  &.v-tab--selected > .v-btn__overlay, & > .v-ripple__container { display: none; }
+}
+@media (forced-colors: none) {
+  .v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) :is(.workspace-tabs, .context-tabs, .compact-subtabs) .v-tab--selected {
+    color: var(--md-on-surface) !important;
+  }
+  .v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) :is(.workspace-tabs, .context-tabs, .compact-subtabs) .v-tab__slider { display: none; }
+  .v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) :is(:is(.workspace-tabs, .context-tabs, .compact-subtabs) .v-slide-group__content, .session-mode-tabs, .model-browse) {
+    &:has(> :nth-child(2):is(.v-tab[aria-selected="true"], .v-btn[aria-pressed="true"])) { --tab-index: 1; }
+    &:has(> :nth-child(3):is(.v-tab[aria-selected="true"], .v-btn[aria-pressed="true"])) { --tab-index: 2; }
+    &:has(> .v-tab:nth-child(4)[aria-selected="true"]) { --tab-index: 3; }
+    &::before {
+      content: "";
+      position: absolute;
+      z-index: -1;
+      inset-block: var(--tab-indicator-inset);
+      inset-inline-start: calc(100% / var(--tab-count) * var(--tab-index) + var(--tab-indicator-inset));
+      inline-size: calc(100% / var(--tab-count) - 2 * var(--tab-indicator-inset));
+      border-radius: var(--md-shape-full);
+      background: var(--tab-indicator-bg);
+      pointer-events: none;
+      @media (prefers-reduced-motion: no-preference) {
+        transition: inset-inline-start var(--md-dur-200) var(--md-ease-standard);
+      }
+    }
+  }
+}
+@media (forced-colors: active) {
+  :is(.session-mode-tabs, .model-browse) .v-btn[aria-pressed="true"] { outline: 1px solid Highlight; outline-offset: -2px; }
+}
+
+/* Miuix：outlined 字段使用独立中性填充底与圆角；
+   plain 留给聊天输入和整段编辑器，由各自的外层控制几何。 */
+.v-theme--miuix-light .v-field:not(.v-field--variant-plain),
+.v-theme--miuix-dark .v-field:not(.v-field--variant-plain),
+.v-field.v-theme--miuix-light:not(.v-field--variant-plain),
+.v-field.v-theme--miuix-dark:not(.v-field--variant-plain) {
+  --v-field-border-width: 0px;
+  background-color: rgb(var(--v-theme-miuix-field-surface));
+  border-radius: var(--v-miuix-control-radius);
+  color: rgb(var(--v-theme-on-surface));
+  transition: background-color var(--md-dur-150) var(--md-ease-standard), box-shadow var(--md-dur-150) var(--md-ease-standard);
+}
+.v-theme--miuix-light .v-field:not(.v-field--variant-plain) .v-field__outline,
+.v-theme--miuix-dark .v-field:not(.v-field--variant-plain) .v-field__outline,
+.v-field.v-theme--miuix-light:not(.v-field--variant-plain) .v-field__outline,
+.v-field.v-theme--miuix-dark:not(.v-field--variant-plain) .v-field__outline { --v-field-border-opacity: 0; }
+.v-theme--miuix-light .v-field--focused:not(.v-field--variant-plain),
+.v-theme--miuix-dark .v-field--focused:not(.v-field--variant-plain),
+.v-field--focused.v-theme--miuix-light:not(.v-field--variant-plain),
+.v-field--focused.v-theme--miuix-dark:not(.v-field--variant-plain) {
+  box-shadow: inset 0 0 0 var(--v-miuix-focus-width) rgb(var(--v-theme-primary));
+}
+.v-theme--miuix-light .v-field--error:not(.v-field--variant-plain),
+.v-theme--miuix-dark .v-field--error:not(.v-field--variant-plain),
+.v-field--error.v-theme--miuix-light:not(.v-field--variant-plain),
+.v-field--error.v-theme--miuix-dark:not(.v-field--variant-plain) {
+  box-shadow: inset 0 0 0 1px rgb(var(--v-theme-error));
+}
+.v-theme--miuix-light .v-field--error.v-field--focused:not(.v-field--variant-plain),
+.v-theme--miuix-dark .v-field--error.v-field--focused:not(.v-field--variant-plain),
+.v-field--error.v-field--focused.v-theme--miuix-light:not(.v-field--variant-plain),
+.v-field--error.v-field--focused.v-theme--miuix-dark:not(.v-field--variant-plain) {
+  box-shadow: inset 0 0 0 var(--v-miuix-focus-width) rgb(var(--v-theme-error));
+}
+
+/* 保留 MD3 部分窗口原有的实际遮罩浓度（45% × Vuetify 的 32%）。 */
+.v-dialog.dialog-soft-scrim { --v-overlay-opacity: 0.144; }
+
+/* Miuix 的模态统一用独立表面与遮罩；网页全屏不画悬浮窗口外框。 */
+.v-dialog:is(.v-theme--miuix-light, .v-theme--miuix-dark) {
+  --v-overlay-opacity: var(--v-miuix-window-dimming-opacity);
+}
+/* Miuix 浮层的外框统一落在容器上，列表滚动时外框留在原位。 */
+.v-dialog:is(.v-theme--miuix-light, .v-theme--miuix-dark):not(.v-dialog--fullscreen) > .v-overlay__content > :is(.v-card, .v-sheet),
+.v-overlay.v-menu:is(.v-theme--miuix-light, .v-theme--miuix-dark) > .v-overlay__content,
+.v-card:is(.v-theme--miuix-light, .v-theme--miuix-dark):is(.model-menu, .ctx-menu),
+.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) :is(.palette, .picker) {
+  border: 1px solid var(--md-outline-variant);
+}
+
+#app .model-menu:is(.v-theme--miuix-light, .v-theme--miuix-dark) .model-action {
+  color: var(--md-on-surface-variant);
+}
+.v-dialog:is(.v-theme--miuix-light, .v-theme--miuix-dark):not(.v-dialog--fullscreen) > .v-overlay__content > :is(.v-card, .v-sheet) {
+  background-color: var(--md-surface-bright);
+  border-radius: var(--v-miuix-dialog-radius);
+}
+
+/* VSelect 与 VMenu 共用圆角浮层；各项在面内缩进，选中态使用调色板容器色。 */
+.v-overlay.v-menu:is(.v-theme--miuix-light, .v-theme--miuix-dark) > .v-overlay__content {
+  overflow: hidden;
+  border-radius: var(--v-miuix-popup-radius);
+  background: rgb(var(--v-theme-surface-container));
+  box-shadow: var(--md-elev-2);
+}
+:is(.v-theme--miuix-light, .v-theme--miuix-dark).v-menu > .v-overlay__content .v-list {
+  padding: 0.25em;
+  border-radius: inherit;
+  background: transparent;
+  box-shadow: none;
+}
+.v-list:is(.v-theme--miuix-light, .v-theme--miuix-dark) .v-list-item {
+  min-height: 2.75em;
+  margin: 0.125em 0.25em;
+  border-radius: var(--v-miuix-option-radius);
+}
+.v-list:is(.v-theme--miuix-light, .v-theme--miuix-dark) .v-list-item--active {
+  background: rgb(var(--v-theme-primary-container));
+  color: rgb(var(--v-theme-on-primary-container));
+}
+.v-list:is(.v-theme--miuix-light, .v-theme--miuix-dark) .v-list-item::after,
+.v-list:is(.v-theme--miuix-light, .v-theme--miuix-dark) .v-list-item__overlay { border-radius: inherit; }
+.v-theme--miuix-light .v-btn[aria-haspopup="menu"],
+.v-theme--miuix-dark .v-btn[aria-haspopup="menu"] { border-radius: var(--v-miuix-control-radius); }
+
+#app .v-theme--miuix-light .model-anchor .model-search,
+#app .v-theme--miuix-dark .model-anchor .model-search,
+#app .session-search-dialog:is(.v-theme--miuix-light, .v-theme--miuix-dark) .session-search-field input {
+  border: 0;
+  border-radius: var(--v-miuix-control-radius);
+  background: rgb(var(--v-theme-miuix-field-surface));
+}
+#app .v-theme--miuix-light .model-anchor .model-search:focus,
+#app .v-theme--miuix-dark .model-anchor .model-search:focus,
+#app .session-search-dialog:is(.v-theme--miuix-light, .v-theme--miuix-dark) .session-search-field input:focus {
+  box-shadow: inset 0 0 0 var(--v-miuix-focus-width) rgb(var(--v-theme-primary));
+}
