@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "scripts": {
     "test": "node --import tsx --test test/*.test.ts",
+    "test:browser": "npm run build && playwright test --config test/browser/playwright.config.ts",
     "dev": "vite --port 5173 --strictPort",
     "build": "vite build",
     "preview": "vite preview",
@@ -11,6 +12,7 @@
   "type": "module",
   "private": "true",
   "devDependencies": {
+    "@playwright/test": "1.65.2",
     "@types/jsdom": "^28.0.3",
     "@types/node": "^24.19.4",
     "@types/prismjs": "^1.26.6",

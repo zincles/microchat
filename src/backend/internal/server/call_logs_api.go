@@ -27,10 +27,7 @@ func (s *Server) listCallLogs(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	page := struct {
-		Entries    []model.CallLog `json:"entries"`
-		NextBefore int64           `json:"next_before,omitempty"`
-	}{Entries: entries}
+	page := model.CallLogPage{Entries: entries}
 	if len(entries) > pageSize {
 		page.Entries = entries[:pageSize]
 		page.NextBefore = entries[pageSize-1].ID

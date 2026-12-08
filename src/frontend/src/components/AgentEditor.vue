@@ -14,13 +14,15 @@ import { assemblePrompt, abilityPrompt } from "../utils/prompt.ts";
 import { buildCartridge } from "../utils/cartridge.ts";
 import { downloadJSON } from "../utils/download.ts";
 import SegmentList from "./SegmentList.vue";
-import FlowEditor from "./FlowEditor.vue";
 import RequestLoading from "./RequestLoading.vue";
 import SettingsBack from "./SettingsBack.vue";
 import { emptyFlowGraph, normalizeFlowGraph } from "../utils/flow.ts";
 import type { SegmentItem } from "./SegmentList.vue";
 import { VTab, VTabs, VTabsWindow, VTabsWindowItem, VSwitch, VBtn, VTextField, VTextarea, VSelect } from "vuetify/components";
 import type { AbilityToggle, Agent, CreateAgentRequest, FlowGraph, TavernPreset, UpdateAgentRequest } from "../api/types.ts";
+import { loadWorkspace } from "../utils/loadWorkspace.ts";
+
+const FlowEditor = loadWorkspace("流程编辑器", () => import("./FlowEditor.vue"));
 
 export interface AgentTemplate {
   name?: string;

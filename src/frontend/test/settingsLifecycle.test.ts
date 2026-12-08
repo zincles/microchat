@@ -3,6 +3,7 @@ import test from "node:test";
 import { reactive } from "vue";
 import type { ModelDefineRule, ModelRule } from "../src/api/types.ts";
 import { requiredSettingsReads, settingsReadKeys, useSettingsReads } from "../src/composables/useSettingsReads.ts";
+import { useSettingsSessionList } from "../src/composables/useSettingsSessionList.ts";
 import { modelRuleIdentity } from "../src/utils/modelRuleIdentity.ts";
 import { settingsBackTarget } from "../src/utils/settingsNavigation.ts";
 
@@ -44,6 +45,31 @@ test("settings keep loaded drafts across page revisits and deduplicate first rea
   settings.ensureRead("chat", load);
   assert.equal(calls, 1);
   assert.equal(draft, "unsaved edit");
+});
+
+test("SillyTavern imports refresh an already requested session list without loading an unvisited one", async () => {
+  const first = Promise.withResolvers<[]>();
+  let requests = 0;
+  const list = useSettingsSessionList(() => ++requests === 1 ? first.promise : Promise.resolve([]));
+
+  await list.refreshIfLoaded();
+  assert.equal(requests, 0);
+
+  list.ensureLoaded();
+  list.ensureLoaded();
+  assert.equal(requests, 1);
+  assert.equal(list.status.value.waiting, true);
+
+  const afterImport = list.refreshIfLoaded();
+  first.resolve([]);
+  await afterImport;
+  list.ensureLoaded();
+  assert.equal(requests, 2);
+  assert.equal(list.status.value.ready, true);
+  assert.equal(list.status.value.waiting, false);
+
+  await list.refreshIfLoaded();
+  assert.equal(requests, 3);
 });
 
 test("a failed settings read can be retried without erasing already available data", async () => {

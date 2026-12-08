@@ -1,96 +1,97 @@
 // microchat web API 层 —— 与 TUI/TG 同一条 HTTP 契约（只调 /api/v1）。
 // 零运行时依赖：fetch 直调。提一个 createApi 工厂，方便测试注入 fetch。
 //
-// 2026-11-06：从 client.js 迁到 TypeScript（阶段 2）。响应形状全在 ./types.ts；
-// 这里只做 URL/方法/解析，不掺业务判断。
+// 请求和响应按领域引入。这里负责 HTTP 调用和轮询片段合并。
 import type {
   Accepted,
   AdvancedJob,
   AdvancedPreview,
   AdvancedRequest,
-  Agent,
-  AgentsConfig,
-  ApiError,
-  Background,
-  CancelTaskResult,
-  ChatConfig,
   CompactStatus,
   ContextUsage,
-  CreateAgentRequest,
-  CreateProviderRequest,
-  CreateSegmentRequest,
   CreateSessionRequest,
-  StartSessionResponse,
-  DefaultsConfig,
   DeletionPlan,
   DraftOutgoingRequest,
   EditMessageRequest,
-  EnqueueQueueRequest,
   ExportDocument,
-  FlowGraph,
-  FlowRunTrace,
-  FlowTestResult,
-  HealthResponse,
-  LiveHeartbeatResponse,
-  CreateImageRequest,
-  ImageJob,
-  ImagePage,
   ImportJsonResult,
   ImportStResult,
   LastPayload,
-  MacroReport,
-  MergedStream,
+  LiveHeartbeatResponse,
   Message,
+  PayloadPreview,
+  RerollAccepted,
+  RerollState,
+  Session,
   SessionCallLogPage,
+  SessionStatus,
+  SessionView,
+  StartSessionResponse,
+  StateView,
+  StopResult,
+  StreamSlice,
+  Summary,
+  TurnPoll,
+  UndoPreview,
+  UpdateSessionRequest,
+} from "./chat.ts";
+import type {
+  Agent,
+  AgentsConfig,
+  Background,
+  ChatConfig,
+  CreateAgentRequest,
+  CreateSegmentRequest,
+  DefaultsConfig,
+  Prefs,
+  PrefsView,
+  SecuritySettings,
+  Segment,
+  UpdateAgentRequest,
+  UpdateSegmentRequest,
+} from "./config.ts";
+import type { FlowGraph, FlowRunTrace, FlowTestResult } from "./flow.ts";
+import type { CreateImageRequest, ImageJob, ImagePage } from "./image.ts";
+import type {
+  CreateProviderRequest,
   ModelListItem,
   ModelRulesConfig,
   ModelRulesView,
   ModelView,
-  SetModelRequest,
-  PayloadPreview,
-  Prefs,
-  PrefsView,
   PresetInfo,
-  ProviderView,
   ProviderRefreshOutcome,
-  Queue,
+  ProviderView,
   RefreshRoutesResult,
-  RerollAccepted,
-  RerollState,
-  RunnerConversationJob,
-  RunnerConversationRequest,
-  RunnerDevice,
-  Segment,
-  SecuritySettings,
-  ServerStatus,
-  Session,
-  SessionStatus,
-  SessionView,
-  StateView,
-  StopResult,
-  StreamAccumulator,
-  StreamCursor,
-  StreamSlice,
-  Summary,
-  TavernEffective,
-  TavernPreview,
-  TavernPreset,
-  TaskBoard,
+  SetModelRequest,
   TestProviderRequest,
   TestProviderResult,
-  TurnPoll,
-  UndoPreview,
-  UpdateAgentRequest,
   UpdateProviderRequest,
-  UpdateSegmentRequest,
-  UpdateSessionRequest,
-  UpdatePullResult,
-  UpdateStatus,
-} from "./types.ts";
+} from "./models.ts";
+import type { RunnerConversationJob, RunnerConversationRequest, RunnerDevice } from "./runner.ts";
+import type { ApiError, HealthResponse, ServerStatus, UpdatePullResult, UpdateStatus } from "./system.ts";
+import type { CancelTaskResult, EnqueueQueueRequest, Queue, TaskBoard } from "./tasks.ts";
+import type { MacroReport, TavernEffective, TavernPreview, TavernPreset } from "./tavern.ts";
 
 export const DEFAULT_API_URL = "http://127.0.0.1:8787/api/v1";
 
 export type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+
+export interface StreamCursor {
+  from: number;
+  thinkFrom: number;
+}
+
+export interface StreamAccumulator {
+  text: string;
+  reasoning: string;
+}
+
+export interface MergedStream {
+  text: string;
+  reasoning: string;
+  cur: StreamCursor;
+  gap: boolean;
+}
 
 // 每条流只接受覆盖本地游标的字节区间。旧帧不回退，重叠只补尾巴，缺口由调用方补读。
 // 同一轮的步骤身份由 status 判定，不从字节长度推测是不是换了一轮。

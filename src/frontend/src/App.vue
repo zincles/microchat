@@ -21,9 +21,7 @@ import ChatControls from "./components/ChatControls.vue";
 import ContextRing from "./components/ContextRing.vue";
 import AgentMenu from "./components/AgentMenu.vue";
 import AccountPane from "./components/AccountPane.vue";
-import ImageWorkspace from "./components/ImageWorkspace.vue";
 import SessionBar from "./components/SessionBar.vue";
-import RunnerConversation from "./components/RunnerConversation.vue";
 import RunnerProjectDialog from "./components/RunnerProjectDialog.vue";
 import SidebarToggle from "./components/SidebarToggle.vue";
 import AnswerTranscript from "./components/AnswerTranscript.vue";
@@ -32,14 +30,12 @@ import SummaryCard from "./components/SummaryCard.vue";
 import SummaryEditor from "./components/SummaryEditor.vue";
 import MessageEditor from "./components/MessageEditor.vue";
 import Composer from "./components/Composer.vue";
-import ContextWorkspace from "./components/ContextWorkspace.vue";
 import Toast from "./components/Toast.vue";
-import SettingsModal from "./components/SettingsModal.vue";
 import SessionSettings from "./components/SessionSettings.vue";
 import Overlays from "./components/Overlays.vue";
 import UpdateBar from "./components/UpdateBar.vue";
 import { useTypewriter } from "./composables/useTypewriter.ts";
-import { useImageJobs } from "./composables/useImageJobs.ts";
+import { useImageWorkspace } from "./composables/useImageWorkspace.ts";
 import { useTasks } from "./composables/useTasks.ts";
 import { useSidePanels } from "./composables/useSidePanels.ts";
 import { useChrome } from "./composables/useChrome.ts";
@@ -65,7 +61,7 @@ import { useSessionActions } from "./composables/useSessionActions.ts";
 import { useSessionIndex } from "./composables/useSessionIndex.ts";
 import { useHistoryActions } from "./composables/useHistoryActions.ts";
 import type {
-  CreateImageRequest, CreateSessionRequest, FlowRunTrace, Message,
+  CreateSessionRequest, FlowRunTrace, Message,
   RunnerConversationTarget, RunnerConversationView, RunnerProjectAction, SessionStatus, SessionView, TurnStatus,
   Session, UpdateSessionRequest,
 } from "./api/types.ts";
@@ -73,6 +69,12 @@ import type {
   AppRow, ConfirmOptions, DraftPrefs, PickerItem, QuickProvider, SessionInfo, ThinkPart,
 } from "./types/app.ts";
 import { errText } from "./types/app.ts";
+import { loadWorkspace } from "./utils/loadWorkspace.ts";
+
+const ImageWorkspace = loadWorkspace("生图工作区", () => import("./components/ImageWorkspace.vue"));
+const RunnerConversation = loadWorkspace("项目工作区", () => import("./components/RunnerConversation.vue"));
+const ContextWorkspace = loadWorkspace("上下文工作区", () => import("./components/ContextWorkspace.vue"));
+const SettingsModal = loadWorkspace("设置", () => import("./components/SettingsModal.vue"));
 
 const api = sharedApi();
 const agentsLibrary = createAgentsLibraryResource(api);
@@ -83,7 +85,6 @@ applyTextScale();
 applyFonts();
 // —— 组件 refs（直调实例方法，替代桥） ——
 const toastRef = ref<InstanceType<typeof Toast> | null>(null);
-const contextRingRef = ref<InstanceType<typeof ContextRing> | null>(null);
 const composerRef = ref<InstanceType<typeof Composer> | null>(null);
 const overlaysRef = ref<InstanceType<typeof Overlays> | null>(null);
 const settingsModalRef = useTemplateRef<InstanceType<typeof SettingsModal>>("settingsModal");
@@ -177,25 +178,16 @@ const runnerTargetKey = computed(() => {
   return target ? JSON.stringify([target.runner_id, target.agent_id, target.workspace_id, target.session_id]) : "";
 });
 const imageOpened = shallowRef(false);
-const imageDraft = shallowRef(0);
-// 未选择时用首屏最新任务；group 为 null 表示独立草稿。
-type ImageWorkSelection = { group: string | null };
-const imageWork = shallowRef<ImageWorkSelection>();
-const imageSubmission = shallowRef<ImageWorkSelection>();
-const imageSubmissionError = shallowRef<{ work: ImageWorkSelection; message: string }>();
-const imageTab = shallowRef<"work" | "gallery">("work");
 const mainWorkspaceVisible = computed(() => !settingsOpen.value && !accountOpen.value);
 const chatVisible = computed(() => mainWorkspaceVisible.value && sidebarMode.value === "chat");
 const projectVisible = computed(() => mainWorkspaceVisible.value && sidebarMode.value === "project");
 const imageVisible = computed(() => mainWorkspaceVisible.value && sidebarMode.value === "image");
-const imageJobs = useImageJobs(imageVisible);
-const { history: imageHistory, current: imageCurrent, reading: imagesReading, nextBefore: imagesNextBefore, historyError: imagesError } = imageJobs;
-const imageEntries = computed(() => imageCurrent.value ? [imageCurrent.value, ...imageHistory.value] : imageHistory.value);
-watch(imageEntries, ([latest]) => {
-  if (!imageWork.value && latest) imageWork.value = { group: latest.group_id };
-});
-const imageGroupId = computed(() => imageWork.value?.group);
-const imageWorkJob = computed(() => imageEntries.value.find((job) => job.group_id === imageGroupId.value));
+const {
+  jobs: imageJobs, tab: imageTab, draftRevision: imageDraft, entries: imageEntries,
+  groupId: imageGroupId, workJob: imageWorkJob, workSubmitting: imageWorkSubmitting, submissionError: imageSubmissionError,
+  newDraft: resetImageDraft, openJob: selectImageJob, submit: submitImage,
+} = useImageWorkspace(imageVisible);
+const { reading: imagesReading, nextBefore: imagesNextBefore, historyError: imagesError } = imageJobs;
 watch([sidebarMode, accountOpen], () => { activeChatMenu.value = null; });
 watch(projectVisible, (visible) => { if (!visible) runnerProjectTask.value = undefined; });
 
@@ -229,30 +221,12 @@ function finishRunnerProject(view: RunnerConversationView, task: RunnerProjectAc
 
 function newImageDraft(): void {
   selectSidebarMode("image");
-  imageWork.value = { group: null };
-  imageTab.value = "work";
-  imageDraft.value++;
+  resetImageDraft();
 }
 
 function openImageJob(id: string): void {
   selectSidebarMode("image");
-  if (imageWork.value?.group !== id) imageWork.value = { group: id };
-  imageTab.value = "work";
-}
-
-async function submitImage(request: CreateImageRequest): Promise<void> {
-  const work = imageWork.value ?? (imageWork.value = { group: null });
-  if (imageJobs.busy.value || imageJobs.running.value) return;
-  imageSubmission.value = work;
-  imageSubmissionError.value = undefined;
-  try {
-    const job = await imageJobs.submit(request);
-    if (job && imageWork.value === work && job.group_id !== work.group) imageWork.value = { group: job.group_id };
-  } catch (error) {
-    if (imageWork.value === work) imageSubmissionError.value = { work, message: errText(error) };
-  } finally {
-    if (imageSubmission.value === work) imageSubmission.value = undefined;
-  }
+  selectImageJob(id);
 }
 
 function toggleLeftFromButton(event: MouseEvent): void {
@@ -335,7 +309,6 @@ const selectedModel = computed(() => {
 });
 const statusAgent = computed(() => agentLabelOf(sessionInfo.value.agent_id));
 watch([statusAgent, () => agentsLibrary.snapshot.value], () => {
-  paintStatusline();
   refreshPreview();
 });
 const persistedSession = computed(() => sessionIndex.persisted.value.find((item) => item.id === sessionID.value));
@@ -530,7 +503,6 @@ const {
   getSessionID: () => sessionID.value,
   getEpoch: () => epoch,
   patchSession,
-  contextRingRef,
   overlaysRef,
   refreshSessionsBar,
   getSessionsCache: () => sessionsCache.value,
@@ -1138,7 +1110,7 @@ async function boot() {
     // 从前这里弹的是一张要填地址/口令的**门板**，账号砍了之后那种门板没有意义了
     //（没有要填的东西），于是改成一句能照着查的提示。
     toast(`连不上后端（${errText(lastErr)}）。检查它起没起、地址对不对。`, "error");
-    connText = "未连接";
+    connText.value = "未连接";
     loadingSession.value = false;
     sessionsLoading.value = false;
     return;
@@ -1149,7 +1121,7 @@ async function boot() {
     location.reload();
     return;
   }
-  connText = `已连接 · v${health.version ?? "?"}`;
+  connText.value = `已连接 · v${health.version ?? "?"}`;
   // 回到"上次在看的那条会话"（2026-10-11 用户定）：刷新 / 被安卓丢弃后重载 ⇒ 不再是一张空草稿。
   // 首选候选赢 ⇒ 直接吃与探活并行拉回来的那份；它没赢（例如同源代理不存在、回落到 8787）就现拉。
   let chatCfg, sessions;
@@ -1171,16 +1143,11 @@ async function boot() {
   await startDraft();
 }
 
-let connText = "未连接";
-let displayedPhase = "idle";
-let displayedElapsed: number | null = null;
-function paintStatusline(): void {
-  contextRingRef.value?.setStatus({ conn: connText, agent: statusAgent.value, phase: displayedPhase, elapsedMs: displayedElapsed });
-}
+const connText = shallowRef("未连接");
+const displayedTurn = shallowRef<{ phase: string; elapsedMs: number | null }>({ phase: "idle", elapsedMs: null });
+const ringStatus = computed(() => ({ conn: connText.value, agent: statusAgent.value, ...displayedTurn.value }));
 function refreshStatusline(phase = "idle", elapsedMs: number | null = null): void {
-  displayedPhase = phase;
-  displayedElapsed = elapsedMs;
-  paintStatusline();
+  displayedTurn.value = { phase, elapsedMs };
 }
 // 命令执行器：键表在 utils/commands.ts，动作与前置条件收在 composable。
 const { runCommand } = useCommands({
@@ -1462,7 +1429,11 @@ function returnWithinApp(): void {
   if (overlaysRef.value?.isPickerOpen()) { overlaysRef.value.hidePicker(); return; }
   if (overlaysRef.value?.isPaletteOpen()) { overlaysRef.value.hidePalette(); return; }
   if (sessionSettingsId.value) { sessionSettingsId.value = null; return; }
-  if (settingsOpen.value) { settingsModalRef.value?.handleAppBack(); return; }
+  if (settingsOpen.value) {
+    if (settingsModalRef.value) settingsModalRef.value.handleAppBack();
+    else closeSettings();
+    return;
+  }
   if (accountOpen.value) { leaveAccount(); return; }
   if (activeChatMenu.value) { activeChatMenu.value = null; return; }
   if (window.matchMedia("(max-width: 700px)").matches && !leftHidden.value) { closeLeftDrawer(); return; }
@@ -1477,7 +1448,7 @@ onMounted(() => {
   uninstallViewportFit = installViewportFit();
   installOverlayLayout();
   boot().catch((err) => {
-    connText = "未连接";
+    connText.value = "未连接";
     loadingSession.value = false;
     refreshStatusline("idle");
     toast(`启动失败：${errText(err)}`, "error");
@@ -1562,8 +1533,7 @@ onUnmounted(() => {
       </AccountPane>
       <ImageWorkspace v-if="imageOpened" v-show="imageVisible" v-model:tab="imageTab" :active="imageVisible"
         :new-draft="imageDraft" :jobs="imageJobs" :work-job="imageWorkJob" :work-group="imageGroupId"
-        :work-submitting="!!imageSubmission && imageSubmission === imageWork"
-        :submission-error="imageSubmissionError?.work === imageWork ? imageSubmissionError?.message : undefined"
+        :work-submitting="imageWorkSubmitting" :submission-error="imageSubmissionError"
         :ask="askConfirm" :provider-revision="providerRevision" :refreshing-channels="refreshingChannels"
         @submit="submitImage" @open-work="openImageJob"
         @edit-channel="openQuickProvider" @add-channel="openQuickProvider()" @refresh-channels="refreshAllChannels">
@@ -1736,7 +1706,7 @@ onUnmounted(() => {
       </template>
       <template #status>
         <ContextRing
-          ref="contextRingRef"
+          :status="ringStatus"
           :flow="currentAgentIsFlow"
           :flow-calls="flowCalls"
           :flow-active-nodes="flowActiveNodes"
@@ -1753,7 +1723,7 @@ onUnmounted(() => {
           :context-usage-loading="contextUsageLoading"
           :context-usage-error="contextUsageError"
           @open-workflow="selectWorkspace('context')"
-          @save-overrides="saveRequestOverrides"
+          :save-request-overrides="saveRequestOverrides"
           @cancel-queue="cancelQueue"
           @cancel-task="cancelTask"
           @refresh-macros="openMacros"

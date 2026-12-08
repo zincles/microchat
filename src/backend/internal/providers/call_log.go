@@ -24,7 +24,7 @@ func (c *Client) WithCallLog(operation string, record func(model.CallLog)) *Clie
 func FinishCallLog(ctx context.Context, entry model.CallLog, started time.Time, exchange *model.Exchange, err error) model.CallLog {
 	entry.StartedAt = started.UnixMilli()
 	entry.DurationMS = time.Since(started).Milliseconds()
-	entry.Status = "done"
+	entry.Status = model.CallLogDone
 	if exchange != nil {
 		entry.ResponseID = exchange.ResponseID
 		entry.FinishReason = exchange.FinishReason
@@ -35,13 +35,13 @@ func FinishCallLog(ctx context.Context, entry model.CallLog, started time.Time, 
 	if err == nil {
 		return entry
 	}
-	entry.Status = "failed"
+	entry.Status = model.CallLogFailed
 	var sdkError *openai.Error
 	var upstream *UpstreamError
 	var network net.Error
 	switch {
 	case errors.Is(ctx.Err(), context.Canceled), errors.Is(err, context.Canceled):
-		entry.Status = "canceled"
+		entry.Status = model.CallLogCanceled
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(ctx.Err(), context.DeadlineExceeded), errors.As(err, &network) && network.Timeout():
 		entry.ErrorCode = "timeout"
 	case errors.Is(err, errResponseTerminal):

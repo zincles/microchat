@@ -18,17 +18,12 @@ interface OverlaySink {
   confirmAsk(text: string, options?: ConfirmOptions): Promise<boolean>;
 }
 
-interface OverridesSink {
-  setOverridesSaved(value: Record<string, unknown>): void;
-}
-
 export interface SessionActionsDeps {
   api: SessionActionApi;
   toast: (text: string, kind?: string) => void;
   getSessionID: () => string | null;
   getEpoch: () => number;
   patchSession(id: string, body: UpdateSessionRequest): Promise<Session>;
-  contextRingRef: Ref<OverridesSink | null>;
   overlaysRef: Ref<OverlaySink | null>;
   refreshSessionsBar: () => Promise<SessionView[] | null>;
   getSessionsCache: () => SessionView[];
@@ -39,28 +34,31 @@ export interface SessionActionsDeps {
 }
 
 export function useSessionActions({
-  api, toast, getSessionID, getEpoch, patchSession, contextRingRef, overlaysRef,
+  api, toast, getSessionID, getEpoch, patchSession, overlaysRef,
   refreshSessionsBar, getSessionsCache, enterSession, startDraft, backToChat, forgetCachedWindow,
 }: SessionActionsDeps) {
   const pendingSessionActions = shallowReactive(new Map<string, string>());
   const savingRequestOverrides = shallowReactive(new Set<string>());
 
-  async function saveRequestOverrides(overrides: Record<string, unknown>): Promise<void> {
+  async function saveRequestOverrides(overrides: Record<string, unknown>): Promise<Record<string, unknown> | null> {
     const sid = getSessionID();
-  if (!sid) {
+    if (!sid) {
       toast("先建立会话，才能保存请求体覆盖", "error");
-      return;
+      return null;
     }
-    if (savingRequestOverrides.has(sid)) return;
+    if (savingRequestOverrides.has(sid)) return null;
     const epoch = getEpoch();
     savingRequestOverrides.add(sid);
     try {
       const updated = await patchSession(sid, { request_overrides: overrides });
-      if (sid !== getSessionID() || epoch !== getEpoch()) return;
-      contextRingRef.value?.setOverridesSaved(updated.request_overrides ?? {});
+      if (sid !== getSessionID() || epoch !== getEpoch()) return null;
       toast("请求体覆盖已保存", "ok");
+      return updated.request_overrides ?? {};
     } catch (err: unknown) {
-      toast(`保存请求体覆盖失败：${err instanceof Error ? err.message : String(err)}`, "error");
+      if (sid === getSessionID() && epoch === getEpoch()) {
+        toast(`保存请求体覆盖失败：${err instanceof Error ? err.message : String(err)}`, "error");
+      }
+      return null;
     } finally {
       savingRequestOverrides.delete(sid);
     }

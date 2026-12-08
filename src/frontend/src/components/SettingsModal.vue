@@ -13,6 +13,7 @@ import type { AgentTemplate } from "./AgentEditor.vue";
 import UpdatePane from "./UpdatePane.vue";
 import SecurityPane from "./SecurityPane.vue";
 import ServerStatusPane from "./ServerStatusPane.vue";
+import SessionManagementPane from "./SessionManagementPane.vue";
 import TavernInspector from "./TavernInspector.vue";
 import SettingsHome from "./SettingsHome.vue";
 import SettingsBack from "./SettingsBack.vue";
@@ -20,16 +21,17 @@ import CloseButton from "./CloseButton.vue";
 import RequestLoading from "./RequestLoading.vue";
 import { ICONS } from "../assets/icons.ts";
 import { sharedApi } from "../utils/prefs.ts";
-import { groupModelsByProvider, modelOption, providerChoices, modelChoicesFor, modelKey, parseModelKey, providerDisplayName, sessionTitle } from "../utils/format.ts";
+import { groupModelsByProvider, modelOption, providerChoices, modelChoicesFor, modelKey, parseModelKey, providerDisplayName } from "../utils/format.ts";
 import type { ModelGroup } from "../utils/format.ts";
 import { SETTINGS_SECTIONS, type SettingsLocation } from "../utils/settingsCatalog.ts";
 import { settingsBackTarget } from "../utils/settingsNavigation.ts";
-import { downloadJSON, downloadBlob } from "../utils/download.ts";
+import { downloadBlob } from "../utils/download.ts";
 import { cartridgeAgent } from "../utils/cartridge.ts";
 import { previewBlock } from "../utils/payload.ts";
 import type { AgentsLibraryResource } from "../composables/agentsLibrary.ts";
 import { useDefaultSettings } from "../composables/useDefaultSettings.ts";
 import { useSettingsReads, settingsReadKeys, requiredSettingsReads } from "../composables/useSettingsReads.ts";
+import { useSettingsSessionList } from "../composables/useSettingsSessionList.ts";
 import { modelsLibrary } from "../composables/modelsLibrary.ts";
 import type { ConfirmOptions, QuickProvider } from "../types/app.ts";
 import type { Agent, AgentsConfig, ChatConfig, CreateAgentRequest, ProviderView, Segment, SessionView, TavernPreset } from "../api/types.ts";
@@ -77,7 +79,8 @@ const api = sharedApi();
 const modelLibrary = modelsLibrary(api);
 const errMsg = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
-const { reads, readSetting, ensureRead, awaitingFirstRead } = useSettingsReads(settingsReadKeys);
+const { reads, readSetting, ensureRead, awaitingFirstRead } = useSettingsReads(settingsReadKeys.filter((key) => key !== "sessions"));
+const sessionList = useSettingsSessionList(() => props.loadSessions());
 const formReads = {
   defaults: ["defaults", "providers", "models", "agents"],
   context: ["chat"],
@@ -474,8 +477,6 @@ async function backToDirectory(): Promise<void> {
   settingsHome.value?.restoreFocus();
 }
 const routesStatus = ref("");
-const pendingSessionExports = reactive(new Set<string>());
-const pendingSessionDeletes = reactive(new Set<string>());
 const pendingProviderDeletes = reactive(new Set<string>());
 const pendingTavernDownloads = reactive(new Set<string>());
 const pendingTavernDeletes = reactive(new Set<string>());
@@ -533,20 +534,6 @@ function saveDefaults(): void {
   void saveDefaultSettings();
 }
 
-// 会话行导出（2026-10-11）：与 ☰ 里那颗同一支笔（GET /sessions/{id}/export → 下载）。
-async function exportSessionRow(s: SessionView): Promise<void> {
-  if (pendingSessionExports.has(s.id)) return;
-  pendingSessionExports.add(s.id);
-  try {
-    const doc = await api.exportSession(s.id);
-    downloadJSON(doc, `${s.title || "新会话"}.json`);
-    // v3 起文件里还有整张摘要金字塔 ⇒ 说一声"压缩状态一起走了"，不然用户不知道它带没带。
-    const packed = doc.summaries?.length ? `，压缩块 ${doc.summaries.length} 个` : "";
-    sessionMgrStatus.value = `已导出 ${doc.messages.length} 条${packed}：${s.title || "新会话"}`;
-  } catch (e) { sessionMgrStatus.value = `导出失败：${errMsg(e)}`; }
-  finally { pendingSessionExports.delete(s.id); }
-}
-
 // Agent 卡带导入（2026-10-11）：卡带 = agent + 它引用到的用户段（id+原文）。
 // 合并规则（用户定）：系统里已有同 id 的段（用户段或内置）⇒ **丢弃卡带那份**；没有 ⇒ 建（打「导入」标记）。
 const cartridgeInput = ref<HTMLInputElement | null>(null);
@@ -580,44 +567,11 @@ async function importCartridge(event: Event): Promise<void> {
   }
 }
 
-// JSON 对话导入（2026-10-11）：与 ST 导入同口径 —— 文件框 → POST /sessions/import-json → 刷列表。
-const jsonStatus = ref("");
-const importingJSON = shallowRef(false);
-async function importJSONFile(event: Event): Promise<void> {
-  const input = event.target as HTMLInputElement;
-  const file = input.files?.[0];
-  if (!file || importingJSON.value) return;
-  importingJSON.value = true;
-  jsonStatus.value = "导入中…";
-  try {
-    const doc = JSON.parse(await file.text()) as Record<string, unknown>;
-    const out = await api.importJson(doc);
-    const bits = [`已导入 ${out.messages} 条：${out.session?.title || "新会话"}`];
-    // v3 起文件可能带着整张摘要金字塔（含被压缩消息的摘要，任意层级）。
-    if (out.summaries) bits.push(`压缩块 ${out.summaries} 个`);
-    // v2 起文件带着会话的三格绑定 ⇒ 回执里能看出"搬过来之后绑的是谁"。
-    const bound = [out.session?.provider, out.session?.model].filter(Boolean).join("/");
-    if (bound) bits.push(`渠道/模型 ${bound}`);
-    // agent 本机没有 ⇒ 照绑了 id（不静默换人），但人设会回落内置默认 —— 必须说出来 + 给出下一步。
-    if (out.agent_missing) {
-      bits.push(`⚠ 智能体「${doc?.agent_name || doc?.agent_id || "?"}」本机没有：已按名称绑上，人设会回落内置默认；要人设请从「智能体」导入它的文件`);
-    }
-    jsonStatus.value = bits.join(" · ");
-    emit("sessions-changed");
-    await loadSessions();
-  } catch (e) { jsonStatus.value = `导入失败：${errMsg(e)}`; }
-  finally {
-    input.value = "";
-    importingJSON.value = false;
-  }
-}
-
 // 已有对话管理器：ST 导入（文件框 → POST /sessions/import-st，导完刷会话 tab + 左栏）。
 const importTitle = ref("");
 const importStatus = ref("");
 const importingST = shallowRef(false);
 const stInput = ref<HTMLInputElement | null>(null);   // ST 的隐藏文件框（按钮负责长相，见下）
-const jsonInput = ref<HTMLInputElement | null>(null); // 对话 JSON 的隐藏文件框
 async function importSTFile(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
@@ -629,7 +583,7 @@ async function importSTFile(event: Event): Promise<void> {
     const out = await api.importSt(text, importTitle.value.trim() || undefined);
     importStatus.value = `已导入 ${out.messages} 条（跳过 ${out.skipped} 行）`;
     emit("sessions-changed");
-    if (reads.sessions.ready || reads.sessions.pending) await loadSessions();
+    await sessionList.refreshIfLoaded();
   } catch (e) { importStatus.value = `导入失败：${errMsg(e)}`; }
   finally {
     input.value = "";
@@ -718,10 +672,6 @@ async function removeTavernPreset(p: TavernPreset): Promise<void> {
   } catch (e) { tavernStatus.value = `删除失败：${errMsg(e)}`; }
   finally { pendingTavernDeletes.delete(p.id); }
 }
-
-// 会话 tab：列表 + 新建/进入/删除（编辑走左栏 ☰ 二级）。
-const sessions = ref<SessionView[]>([]);
-const sessionMgrStatus = ref("");
 
 function loadAgents(): Promise<void> {
 	return readSetting("agents", async () => {
@@ -823,31 +773,15 @@ async function askDeleteProvider(id: string): Promise<void> {
   finally { pendingProviderDeletes.delete(id); }
 }
 
-// 会话 tab 动作：进会话关设置面板（App 切；删除也要先确认 —— 与左栏同一个口）。
-function loadSessions(): Promise<void> {
-  return readSetting("sessions", props.loadSessions, (data) => { sessions.value = data; }, "拉列表失败");
-}
-function gotoSession(id: string): void {
-  emit("goto-session", id);
-}
-async function askDropSession(id: string, title: string): Promise<void> {
-  if (props.ask && !(await props.ask(`「${sessionTitle(title)}」及其消息和摘要将永久删除，无法恢复。`, { destructive: true, action: "删除会话" }))) return;
-  if (pendingSessionDeletes.has(id)) return;
-  pendingSessionDeletes.add(id);
-  try {
-    await api.deleteSession(id);
-    emit("sessions-changed", id);
-    await loadSessions();
-  } catch (e) { sessionMgrStatus.value = `删除失败：${errMsg(e)}`; }
-  finally { pendingSessionDeletes.delete(id); }
-}
-
 // 只在进入对应页面或编辑器时读取其依赖；离开后保留结果及草稿。
 watch([tab, providerTab, agentNeedsPresets, () => props.only, editProvider], ([page, channelTab, needsPresets, only, editor]) => {
   const listVisible = channelTab === "list" && !editor && (only !== "provider" || !props.quickProvider);
   const loads = { chat: loadChat, defaults: loadDefaults, agents: loadAgents, providers: readProviderList,
-    models: loadModels, sessions: loadSessions, tavern: loadTavernPresets };
-  for (const key of requiredSettingsReads(page, listVisible, needsPresets)) ensureRead(key, loads[key]);
+    models: loadModels, tavern: loadTavernPresets };
+  for (const key of requiredSettingsReads(page, listVisible, needsPresets)) {
+    if (key === "sessions") sessionList.ensureLoaded();
+    else ensureRead(key, loads[key]);
+  }
   if (page === "provider" && channelTab === "global") globalRulesVisited.value = true;
 }, { immediate: true });
 onMounted(() => {
@@ -1180,47 +1114,8 @@ defineExpose({ handleAppBack });
           />
         </section>
         <AppearancePane v-if="visited.has('appearance')" v-show="tab === 'appearance'" @prefs-saved="emit('prefs-saved')" />
-        <section v-if="visited.has('session')" v-show="tab === 'session'" id="panel-session" class="panel">
-          <p class="settings-lead">
-            管理已有会话：点击一行回到对话，或导出、删除；也可以从对话记录文件新建会话。
-          </p>
-          <RequestLoading v-if="awaitingFirstRead('sessions')" label="读取会话列表…" />
-          <h3 v-else-if="reads.sessions.ready">已有会话（{{ sessions.length }}）</h3>
-          <ul v-if="sessions.length" id="session-mgr-list" class="settings-list" aria-label="已有会话">
-            <li v-for="s in sessions" :key="s.id" class="settings-list-row">
-              <VBtn class="settings-list-entry manage-entry" variant="text" type="button" @click="gotoSession(s.id)">
-                <span class="settings-list-copy">
-                  <strong>{{ sessionTitle(s.title) }}</strong>
-                  <span class="manage-meta">
-                    <span>{{ s.messages }} 条消息</span>
-                    <span v-if="s.model" :title="`${s.provider}/${s.model}`">{{ s.model }}</span>
-                  </span>
-                </span>
-                <span class="settings-list-chevron" aria-hidden="true" v-html="ICONS.chevronRight"></span>
-              </VBtn>
-              <div class="manage-actions">
-                <VBtn variant="text" size="small" type="button" :loading="pendingSessionExports.has(s.id)" :disabled="pendingSessionExports.has(s.id)" @click="exportSessionRow(s)" :aria-label="`导出 ${sessionTitle(s.title)}`">导出</VBtn>
-                <VBtn variant="text" size="small" type="button" class="manage-delete" :loading="pendingSessionDeletes.has(s.id)" :disabled="pendingSessionDeletes.has(s.id)" @click="askDropSession(s.id, s.title)" :aria-label="`删除 ${sessionTitle(s.title)}`">删除</VBtn>
-              </div>
-            </li>
-          </ul>
-          <p v-else-if="reads.sessions.ready" class="manage-empty">还没有会话</p>
-          <p v-if="reads.sessions.error" class="status" role="alert">{{ reads.sessions.error }}</p>
-          <div class="row" v-if="sessionMgrStatus"><span class="status" role="status">{{ sessionMgrStatus }}</span></div>
-          <section class="settings-group">
-            <h3 id="setting-import-json" tabindex="-1">导入 MicroChat 对话</h3>
-            <div class="settings-group-body">
-              <div class="io-head"><b>MicroChat 对话记录</b><i class="io-tag">.json</i></div>
-              <p class="hint">本应用导出的对话记录：标题、每条消息的说话人和正文（消息里的状态块会保留，导回去后状态照常重算），以及这条会话当时使用的渠道、模型和智能体（本机没有那个智能体会提示，人设回落到内置默认）。</p>
-              <p class="hint">导入只会<b>新建一条会话</b>，不会改动现有会话。</p>
-              <div class="row">
-                <VBtn color="primary" variant="flat" size="small" type="button" :loading="importingJSON" :disabled="importingJSON" @click="jsonInput?.click()">选择 .json 文件…</VBtn>
-                <input ref="jsonInput" type="file" accept=".json" hidden @change="importJSONFile" />
-                <span class="status" role="status">{{ jsonStatus }}</span>
-              </div>
-            </div>
-          </section>
-        </section>
+        <SessionManagementPane v-if="visited.has('session')" v-show="tab === 'session'" :session-list="sessionList" :ask="ask"
+          @goto-session="emit('goto-session', $event)" @sessions-changed="(...args) => emit('sessions-changed', ...args)" />
         <SecurityPane v-if="visited.has('security')" v-show="tab === 'security'" />
         <ServerStatusPane v-if="tab === 'server'" />
         <UpdatePane v-if="visited.has('update')" v-show="tab === 'update'" :ask="ask"
@@ -1292,15 +1187,15 @@ defineExpose({ handleAppBack });
 </template>
 
 <style scoped>
-.manage-meta { display: flex; align-items: baseline; flex-wrap: wrap; min-width: 0; gap: 0.2em 0.75em; color: var(--md-on-surface-variant); font-size: var(--md-type-label-medium); }
+:deep(.manage-meta) { display: flex; align-items: baseline; flex-wrap: wrap; min-width: 0; gap: 0.2em 0.75em; color: var(--md-on-surface-variant); font-size: var(--md-type-label-medium); }
 .manage-name { font-size: inherit; }
 .manage-name code { font-size: var(--md-type-label-medium); }
 .manage-description { color: var(--md-on-surface-variant); font-size: var(--md-type-body-medium); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .manage-default { color: var(--md-primary); font-size: var(--md-type-label-medium); }
-.manage-actions { display: flex; flex: none; gap: calc(var(--chat-space) / 4); padding-inline-end: calc(var(--chat-space) / 2); }
-#app .manage-actions .v-btn { min-width: 0; min-height: var(--chat-control); padding-inline: calc(0.75 * var(--chat-space)); color: var(--md-on-surface-variant); font-size: var(--md-type-label-large); letter-spacing: normal; }
-#app .manage-actions .manage-delete:is(:hover, :focus-visible) { color: var(--md-error); }
-.manage-empty { color: var(--md-on-surface-variant); font-size: var(--md-type-body-medium); }
+:deep(.manage-actions) { display: flex; flex: none; gap: calc(var(--chat-space) / 4); padding-inline-end: calc(var(--chat-space) / 2); }
+#app .settings-cols :deep(.manage-actions .v-btn) { min-width: 0; min-height: var(--chat-control); padding-inline: calc(0.75 * var(--chat-space)); color: var(--md-on-surface-variant); font-size: var(--md-type-label-large); letter-spacing: normal; }
+#app .settings-cols :deep(.manage-actions .manage-delete:is(:hover, :focus-visible)) { color: var(--md-error); }
+:deep(.manage-empty) { color: var(--md-on-surface-variant); font-size: var(--md-type-body-medium); }
 #settings-view .segment-library-head { flex-direction: row; align-items: center; }
 .segment-library-hint { margin-block: 0 var(--chat-space); }
 .segment-origin { padding-inline: 0.45em; border-radius: var(--md-shape-xs); color: var(--md-on-secondary-container); background: var(--md-secondary-container); font-size: var(--md-type-label-small); white-space: nowrap; }

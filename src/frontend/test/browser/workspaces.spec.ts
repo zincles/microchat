@@ -1,0 +1,151 @@
+import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+
+async function openSidebar(page: Page): Promise<void> {
+  if (await page.locator("#sessions-bar").evaluate(el => el.hasAttribute("inert"))) {
+    await page.getByRole("button", { name: "打开会话栏", exact: true }).click();
+    await expect(page.locator("#sessions-bar")).not.toHaveAttribute("inert");
+  }
+}
+
+async function importSession(request: APIRequestContext, title: string, agent_id = "default"): Promise<string> {
+  const response = await request.post("/api/v1/sessions/import-json", { data: {
+    version: 4, title, agent_id, provider: "dummy", model: "dummy",
+    messages: [{ role: "user", content: `${title}的历史正文` }],
+  } });
+  expect(response.ok()).toBe(true);
+  return (await response.json()).session.id;
+}
+
+async function selectSession(page: Page, title: string): Promise<void> {
+  await openSidebar(page);
+  await page.getByRole("button", { name: title, exact: true }).click();
+  await expect(page.getByText(`${title}的历史正文`, { exact: true })).toBeVisible();
+}
+
+function gate() {
+  let open!: () => void;
+  const waiting = new Promise<void>(resolve => { open = resolve; });
+  return { waiting, open };
+}
+
+test("聊天按需加载设置、生图和项目，设置会话管理能回到原会话", async ({ page, request }, info) => {
+  const title = `导航验收 ${info.project.name}`;
+  await importSession(request, title);
+  const assets: string[] = [];
+  page.on("request", req => { if (req.resourceType() === "script") assets.push(new URL(req.url()).pathname); });
+  const settingsChunk = /\/assets\/SettingsModal-[^/]+\.js$/;
+  const imageChunk = /\/assets\/ImageWorkspace-[^/]+\.js$/;
+  const flowChunk = /\/assets\/FlowEditor-[^/]+\.js$/;
+  const runnerChunk = /\/assets\/RunnerConversation-[^/]+\.js$/;
+  const release = gate();
+  await page.route(settingsChunk, async route => {
+    await release.waiting;
+    await route.continue();
+  });
+  await page.goto("/");
+  await selectSession(page, title);
+  expect(assets.filter(p => [settingsChunk, imageChunk, runnerChunk, flowChunk].some(chunk => chunk.test(p)))).toEqual([]);
+  await openSidebar(page);
+  try {
+    await page.getByRole("button", { name: "设置", exact: true }).click();
+    await expect(page.getByRole("status").filter({ hasText: "正在加载设置" })).toBeVisible();
+  } finally {
+    release.open();
+  }
+  const directory = page.locator("#settings-home");
+  await directory.getByRole("button", { name: "会话", exact: true }).click();
+  const managed = page.getByRole("list", { name: "已有会话" });
+  await expect(managed.getByRole("button", { name: `导出 ${title}` })).toBeVisible();
+  await page.getByRole("button", { name: "返回设置目录" }).click();
+  await directory.getByRole("button", { name: "会话", exact: true }).click();
+  await managed.getByRole("button", { name: new RegExp(`^${title}`) }).click();
+  await expect(page.getByText(`${title}的历史正文`, { exact: true })).toBeVisible();
+  expect(assets.some(p => settingsChunk.test(p))).toBe(true);
+  expect(assets.some(p => flowChunk.test(p))).toBe(false);
+
+  await openSidebar(page);
+  const modes = page.getByRole("group", { name: "左栏模式" });
+  await modes.getByRole("button", { name: "生图", exact: true }).click();
+  await expect(page.locator("#image-workspace")).toBeVisible();
+  expect(assets.some(p => imageChunk.test(p))).toBe(true);
+  await openSidebar(page);
+  await modes.getByRole("button", { name: "对话", exact: true }).click();
+  await expect(page.getByText(`${title}的历史正文`, { exact: true })).toBeVisible();
+
+  await openSidebar(page);
+  await modes.getByRole("button", { name: "项目", exact: true }).click();
+  await expect(page.getByRole("region", { name: "项目会话" })).toBeVisible();
+  expect(assets.some(p => runnerChunk.test(p))).toBe(true);
+});
+
+test("Flow 画布在进入工作流时加载，执行视图可直达编辑设置", async ({ page, request }, info) => {
+  const title = `流程验收 ${info.project.name}`;
+  const response = await request.post("/api/v1/agents", { data: { name: title, kind: "flow", flow: {
+    version: 1,
+    nodes: [
+      { id: "in", type: "input", position: { x: 0, y: 0 }, data: {} },
+      { id: "out", type: "output", position: { x: 300, y: 0 }, data: {} },
+    ],
+    edges: [{ id: "e", source: "in", sourceHandle: "out", target: "out", targetHandle: "text" }],
+  } } });
+  expect(response.ok()).toBe(true);
+  await importSession(request, title, (await response.json()).id);
+  const flowRequests: string[] = [];
+  page.on("request", req => {
+    if (/\/assets\/FlowEditor-[^/]+\.js$/.test(new URL(req.url()).pathname)) flowRequests.push(req.url());
+  });
+  await page.goto("/");
+  await selectSession(page, title);
+  expect(flowRequests).toEqual([]);
+  await page.getByRole("tab", { name: "工作流", exact: true }).click();
+  await expect(page.locator("#flow-workspace .vue-flow__node")).toHaveCount(2);
+  expect(flowRequests).toHaveLength(1);
+  await page.getByRole("button", { name: "编辑助手流程" }).click();
+  await expect(page.locator(".agent-editor .vue-flow__node")).toHaveCount(2);
+  await expect(page.getByRole("button", { name: "添加节点" })).toBeVisible();
+});
+
+test("请求体覆盖的迟到回执保留另一会话的未保存输入", async ({ page, request }, info) => {
+  const first = `覆盖来源 ${info.project.name}`;
+  const next = `覆盖目标 ${info.project.name}`;
+  const firstId = await importSession(request, first);
+  const nextId = await importSession(request, next);
+  await page.goto("/");
+  await selectSession(page, first);
+  const panel = page.getByRole("dialog", { name: "上下文与任务" });
+  const openPanel = () => page.getByRole("button", { name: "上下文占用与后台任务" }).click();
+  await openPanel();
+  await expect(panel.getByText(/已连接/)).toBeVisible();
+  await panel.getByRole("tab", { name: "请求体覆盖" }).click();
+  const editor = panel.getByRole("textbox");
+  await editor.fill('"temperature": 0.42');
+  const release = gate();
+  const patchURL = `**/api/v1/sessions/${firstId}`;
+  await page.route(patchURL, async route => {
+    if (route.request().method() !== "PATCH") { await route.continue(); return; }
+    const response = await route.fetch();
+    await release.waiting;
+    await route.fulfill({ response });
+  });
+  const receipt = page.waitForResponse(res => res.url().endsWith(`/sessions/${firstId}`) && res.request().method() === "PATCH");
+  try {
+    await panel.getByRole("button", { name: "保存", exact: true }).click();
+    await expect(editor).toBeDisabled();
+    await panel.getByRole("button", { name: "关闭上下文与任务" }).click();
+    await selectSession(page, next);
+    await openPanel();
+    await panel.getByRole("tab", { name: "请求体覆盖" }).click();
+    await editor.fill('"temperature": 0.73');
+  } finally {
+    release.open();
+  }
+  expect((await receipt).ok()).toBe(true);
+  await expect(editor).toHaveValue('"temperature": 0.73');
+  await panel.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(panel.getByText("已保存", { exact: true })).toBeVisible();
+  const sessions = await (await request.get("/api/v1/sessions")).json();
+  expect(sessions.find((s: { id: string }) => s.id === firstId).request_overrides).toEqual({ temperature: 0.42 });
+  expect(sessions.find((s: { id: string }) => s.id === nextId).request_overrides).toEqual({ temperature: 0.73 });
+  await panel.getByRole("button", { name: "关闭上下文与任务" }).click();
+  await expect(page.getByRole("button", { name: "上下文占用与后台任务" })).toBeFocused();
+});

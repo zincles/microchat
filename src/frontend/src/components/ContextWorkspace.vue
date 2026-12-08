@@ -12,12 +12,14 @@
 import { shallowRef } from "vue";
 import { VTab, VTabs, VTabsWindow, VTabsWindowItem } from "vuetify/components";
 import PayloadBar from "./PayloadBar.vue";
-import FlowWorkspace from "./FlowWorkspace.vue";
 import RequestLoading from "./RequestLoading.vue";
 import SessionCallLog from "./SessionCallLog.vue";
 import type { Agent, LastPayload, PayloadPreview, StateView } from "../api/types.ts";
 import type { TreeNode } from "../utils/tree.ts";
 import type { FlowTraceState } from "../composables/useFlowTrace.ts";
+import { loadWorkspace } from "../utils/loadWorkspace.ts";
+
+const FlowWorkspace = loadWorkspace("工作流执行视图", () => import("./FlowWorkspace.vue"));
 
 const props = withDefaults(defineProps<{
   // hasSession：草稿态（还没建会话）时没有上下文可谈 —— 那句话要说，别让人以为坏了。

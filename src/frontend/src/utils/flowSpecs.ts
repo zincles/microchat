@@ -3,8 +3,14 @@
 // 以前这些事实散在 FlowNode.vue / FlowEditor.vue / flow.ts / flowtest.go 四份；
 // 加一个节点要改多处，漏一处就静默失效。这里先把前端这一侧的"一个节点长什么样"
 // 收成一张表；运行时执行仍由 flowtest.go 的 runner 负责。
-import type { FlowNode, FlowNodeData, FlowNodeType } from "../api/types.ts";
+import type { FlowNode, FlowNodeData, FlowNodeType } from "../api/flow.generated.ts";
 import type { FlowDataType, FlowPortType } from "./flow.ts";
+
+/** 画布视图专用的非持久化字段；保存前由 toGraph 删除。 */
+export interface FlowCanvasData extends FlowNodeData {
+  test?: { inputs?: string[]; reasoning?: string; output?: string; user?: string };
+  runState?: string;
+}
 
 export const TRIM_MODES = [
   { value: "tail", title: "保留最近 N 条" },

@@ -22,6 +22,8 @@ const props = defineProps<{
   flowActiveNodes?: FlowActiveNode[];
   sessionId?: string;
   requestOverrides?: Record<string, unknown> | null;
+  status: StatusInfo;
+  saveRequestOverrides: (overrides: Record<string, unknown>) => Promise<Record<string, unknown> | null>;
   contextUsage: ContextUsage | null;
   macroReport: MacroReport | null;
   taskBoard: TaskBoard | null;
@@ -35,7 +37,6 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{
   "open-workflow": [];
-  "save-overrides": [overrides: Record<string, unknown>];
   "cancel-queue": [id: string];
   "cancel-task": [id: string];
   "refresh-macros": [];
@@ -78,23 +79,25 @@ function validateOverrides(): Record<string, unknown> | null {
     return null;
   }
 }
-function saveOverrides(): void {
-  if (!overridesSessionId.value) {
+async function saveOverrides(): Promise<void> {
+  const sid = overridesSessionId.value;
+  if (!sid) {
     overridesError.value = "先建立会话，才能保存请求体覆盖";
     return;
   }
   const parsed = validateOverrides();
   if (!parsed) return;
-  emit("save-overrides", parsed);
+  const saved = await props.saveRequestOverrides(parsed);
+  if (saved && sid === overridesSessionId.value) resetOverrides(saved);
 }
-function setOverridesSaved(value?: Record<string, unknown> | null): void {
+function resetOverrides(value?: Record<string, unknown> | null): void {
   overridesText.value = formatOverrides(value);
   overridesDirty.value = false;
   overridesError.value = "";
   overridesNotice.value = "";
 }
 watch([overridesSessionId, () => props.requestOverrides], ([sid, overrides], previous) => {
-  if (sid !== previous?.[0] || !overridesDirty.value) setOverridesSaved(overrides);
+  if (sid !== previous?.[0] || !overridesDirty.value) resetOverrides(overrides);
 }, { immediate: true });
 // 弧长（含"用了就得看得见"的最小弧）在 `utils/format.ts` 的 `contextArc` 里 —— 那边才测得到。
 const ctxArc = computed(() => contextArc(props.contextUsage));
@@ -186,18 +189,15 @@ function taskSessionName(id?: string): string {
 // —— 连接 / 助手 / 相位（2026-10-28 用户定："已连接 v0.1.0｜默认助手｜idle 这个也塞那个环的面板里"）——
 // 从前它是输入框上方那行小字。搬进面板之后**分三行**给（而不是拼成一句话）：
 // 面板里每一格都是"标签 → 值"，拼成一行再拆出差错，也没必要（`formatStatusLine` 仍用来做悬停解释）。
-const status = ref<StatusInfo | null>(null);
 const statusRows = computed<Array<[string, string]>>(() => {
-  const s = status.value;
-  if (!s) return [];
+  const s = props.status;
   const phase = `${phaseText(s.phase)}${s.elapsedMs != null ? ` · ${formatDuration(s.elapsedMs)}` : ""}`;
   return [["连接状态", s.conn || "未连接"], ["当前助手", s.agent || "?"], ["运行状态", phase]];
 });
-function setStatus(s?: StatusInfo | null): void { status.value = s ?? null; }
 // 悬停解释 = 状态一句 + 预算一句（两处都是"一眼看不清、要解释"的东西）。
 const ringTitle = computed(() => {
   if (props.flow) return taskTitle.value;
-  return [formatStatusLine(status.value ?? {}), contextTitle(props.contextUsage), taskTitle.value].filter(Boolean).join("\n");
+  return [formatStatusLine(props.status), contextTitle(props.contextUsage), taskTitle.value].filter(Boolean).join("\n");
 });
 function focusPanel(): void {
   if (!ctxOpen.value) return;
@@ -212,7 +212,6 @@ function openWorkflow(): void {
   ctxOpen.value = false;
   emit("open-workflow");
 }
-defineExpose({ setStatus, setOverridesSaved });
 </script>
 
 <template>
