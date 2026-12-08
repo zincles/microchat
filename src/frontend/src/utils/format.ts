@@ -246,6 +246,17 @@ export function contextTitle(ctx?: ContextUsage | null): string {
   return `输入预算 ${num(ctx.budget_tokens)} tokens = 上下文上限 ${num(ctx.ctx_len)} − 输出预留 ${num(ctx.max_output)}`;
 }
 
+// 面板显示完整数值；后端用 0 表示历史尚无可识别的实报输入量。
+export function contextUsageRows(c: ContextUsage | null): Array<[string, string]> {
+  if (!c) return [];
+  const tokens = (n: number) => `${n.toLocaleString("en-US")} tokens`;
+  return [
+    ["剩余可用", tokens(Math.max(0, c.remaining_tokens))],
+    ["自动压缩阈值", c.trigger_tokens != null ? tokens(c.trigger_tokens) : "未知"],
+    ["上次实际用量", c.last_prompt_tokens > 0 ? tokens(c.last_prompt_tokens) : "暂无实报"],
+  ];
+}
+
 // formatCost：上游报的"这一发花了多少美元"（2026-10-20，OpenRouter 的 usage.cost）。
 //
 // 三档：< $0.01 给 4 位小数（便宜模型的单发就是 0.0004 这种量级，两位小数会全变成 $0.00）、

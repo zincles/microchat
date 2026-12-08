@@ -5,17 +5,15 @@ import { VBtn, VCard, VList, VListItem, VListSubheader, VOverlay, VProgressLinea
 import { useChatMenu } from "../composables/useChatMenu.ts";
 import CloseButton from "./CloseButton.vue";
 import RequestLoading from "./RequestLoading.vue";
-import { contextArc, contextOverBudget, contextPercentText, contextTitle, formatDuration, formatStatusLine, formatTokens, phaseText } from "../utils/format.ts";
-import type { ContextUsage, FlowActiveNode, MacroReport, Queue, TaskBoard, TaskRecord } from "../api/types.ts";
+import { contextArc, contextRatio, contextOverBudget, contextPercentText, contextTitle, contextUsageRows, formatDuration, formatStatusLine, phaseText, sessionTitle } from "../utils/format.ts";
+import type { ContextUsage, FlowActiveNode, MacroReport, Queue, SessionView, TaskBoard, TaskRecord } from "../api/types.ts";
+import { activeTaskGroups } from "../utils/tasks.ts";
 
 interface StatusInfo {
   conn?: string;
   agent?: string;
   phase?: string | null;
   elapsedMs?: number | null;
-}
-interface TaskRow extends TaskRecord {
-  depth: number;
 }
 
 const props = defineProps<{
@@ -27,6 +25,7 @@ const props = defineProps<{
   contextUsage: ContextUsage | null;
   macroReport: MacroReport | null;
   taskBoard: TaskBoard | null;
+  sessions: Pick<SessionView, "id" | "title">[];
   macrosLoading?: boolean;
   macrosError?: string;
   savingOverrides?: boolean;
@@ -44,6 +43,7 @@ const emit = defineEmits<{
 
 const ctxOpen = useChatMenu("context");
 const ctxCard = ref<InstanceType<typeof VCard> | null>(null);
+const ctxOverlay = ref<InstanceType<typeof VOverlay> | null>(null);
 const ctxTab = ref<"context" | "tasks" | "overrides" | "macros">("context");
 // 内容省略外层 {}：包装后再 JSON.parse；保存发给 App 做 PATCH。
 const overridesSessionId = computed(() => props.sessionId ?? "");
@@ -98,6 +98,7 @@ watch([overridesSessionId, () => props.requestOverrides], ([sid, overrides], pre
 }, { immediate: true });
 // 弧长（含"用了就得看得见"的最小弧）在 `utils/format.ts` 的 `contextArc` 里 —— 那边才测得到。
 const ctxArc = computed(() => contextArc(props.contextUsage));
+const ctxProgress = computed(() => contextOverBudget(props.contextUsage) ? 100 : contextRatio(props.contextUsage) * 100);
 const ctxOver = computed(() => contextOverBudget(props.contextUsage));
 const flowActiveNodes = computed(() => props.flow ? (props.flowActiveNodes ?? []) : []);
 const flowCallCount = computed(() => props.flow ? Math.max(0, Number(props.flowCalls ?? 0), flowActiveNodes.value.length) : 0);
@@ -109,24 +110,9 @@ const ringArc = computed(() => {
   return usage > 0 ? Math.min(usage, 92) : 18;
 });
 const ringCountText = computed(() => ringCount.value > 99 ? "99+" : String(ringCount.value));
-const ctxRows = computed<Array<[string, string]>>(() => {
-  const c = props.contextUsage;
-  if (!c) return [];
-  const rows: Array<[string, string]> = [
-    ["剩余可用", `${formatTokens(c.remaining_tokens)} tokens`],
-    ["自动压缩阈值", c.trigger_tokens != null ? `${formatTokens(c.trigger_tokens)} tokens` : "未启用"],
-  ];
-  // 上一次真发出去的 prompt_tokens（上游报的实数）—— 与本次估算值分开记。
-  if (c.last_prompt_tokens != null) rows.push(["上次实际用量", `${formatTokens(c.last_prompt_tokens)} tokens`]);
-  return rows;
-});
-// 预算这句是说给"为什么不是 100 万"的：只解释一次，不把算式塞进表格。
-const ctxBudgetNote = computed(() => {
-  const c = props.contextUsage;
-  if (!c) return "";
-  const num = (v?: number | null): string => Number(v ?? 0).toLocaleString("en-US");
-  return `输入预算 ${num(c.budget_tokens)} tokens = 上下文上限 ${num(c.ctx_len)} − 输出预留 ${num(c.max_output)}。`;
-});
+const tokenCount = (n: number): string => n.toLocaleString("en-US");
+const ctxRows = computed(() => contextUsageRows(props.contextUsage));
+const ctxBudgetNote = computed(() => props.contextUsage ? `${contextTitle(props.contextUsage)}。` : "");
 
 watch(() => props.flow, () => { ctxOpen.value = false; });
 watch([ctxOpen, ctxTab, () => props.flow, overridesSessionId], ([open, tab, flow, sid]) => {
@@ -145,12 +131,8 @@ function macroLabel(name: string): string { return `{{${name}}}`; }
 // ⚠ 0 个时环心不显示数字（2026-11-02 用户定），环本身仍在、不转；有任务才出现数字。
 const tasks = computed(() => props.taskBoard);
 const taskRunning = computed(() => tasks.value?.running ?? 0);
-// 浮板只列**正在跑**的（2026-11-02 用户定：这个 tab 是「正在运行的任务」）。
-// 后端已把跑着的排前面；最多 12 条，避免面板被历史记录撑长。
-const TASK_ROWS = 12;
-const taskRecords = computed<TaskRecord[]>(() => (tasks.value?.tasks ?? []).filter((t) => !t.finished_at).slice(0, TASK_ROWS));
 // taskElapsed：跑了多久 / 一共跑了多久。`now` 用**后端**那一份（前端时钟与它不一致也照样对）。
-function taskElapsed(t: TaskRecord): string {
+function taskElapsed(t: Pick<TaskRecord, "started_at">): string {
   const now = tasks.value?.now ?? Date.now();
   const ms = (now - (t.started_at ?? now));
   return formatDuration(ms);
@@ -174,41 +156,17 @@ const taskTitle = computed(() => {
   if (props.flow) {
     return flowCallCount.value > 0 ? `FlowAgent：${flowCallCount.value} 个 LLM 调用运行中` : "FlowAgent：当前没有 LLM 调用";
   }
+  if (!tasks.value) return "后台任务：状态不可用";
   if (!taskBusy.value) return "后台任务：当前无运行任务";
   const q = queueRunning.value ? ` · ${queueRunning.value} 个队列` : "";
   return `后台任务：${taskRunning.value} 个运行中${q}`;
 });
 
-// 大类的中文名 —— **只有这一份**。后端给 `group`（llm / plain），前端不按 kind 猜：
-// 猜就会与 `task.Kind.Group()` 分岔，而且不报错，只是"某类任务挂到了错的组里"。
-const GROUP_LABELS: Record<string, string> = { llm: "模型调用", plain: "其他任务" };
 // 任务种类的人话名（原始 kind 是给机器看的，`refresh_models` 这种不该出现在面板里）。
 const TASK_KIND_LABELS: Record<string, string> = {
   refresh_models: "刷新模型", turn: "对话", compact: "压缩", compact_job: "分段压缩",
   title: "起标题", reroll: "重摇", judgement: "判断", image: "生图",
 };
-// 复合作业的面板层级：父 Job 一行，子 Task 缩进挂在下面。
-// 只按 parent_id 排；不做“猜测式”归并（父不在这一屏就把它当独立行，别丢）。
-const taskRows = computed<TaskRow[]>(() => {
-  const list = taskRecords.value;
-  const ids = new Set(list.map((t) => t.id));
-  const children = new Map<string, TaskRecord[]>();
-  for (const t of list) {
-    if (t.parent_id && ids.has(t.parent_id)) {
-      if (!children.has(t.parent_id)) children.set(t.parent_id, []);
-      children.get(t.parent_id)!.push(t);
-    }
-  }
-  const out: TaskRow[] = [];
-  const walk = (t: TaskRecord, depth: number): void => {
-    out.push({ ...t, depth });
-    for (const child of children.get(t.id) ?? []) walk(child, depth + 1);
-  };
-  for (const t of list) {
-    if (!t.parent_id || !ids.has(t.parent_id)) walk(t, 0);
-  }
-  return out;
-});
 function taskRoleText(t: TaskRecord): string {
   if (t.kind === "compact_job") return "Job";
   return t.parent_id ? "任务" : "";
@@ -218,16 +176,11 @@ function taskKindText(t: { kind: string; title?: string }): string {
   const label = TASK_KIND_LABELS[t.kind] || "任务";
   return t.title && t.title.startsWith(label) ? "" : label;
 }
-const taskGroups = computed<Array<{ key: string; label: string; items: TaskRow[] }>>(() => {
-  const buckets = new Map<string, { key: string; label: string; items: TaskRow[] }>();
-  for (const t of taskRows.value) {
-    const key = t.group || "plain";
-    if (!buckets.has(key)) buckets.set(key, { key, label: GROUP_LABELS[key] || key, items: [] });
-    buckets.get(key)!.items.push(t);
-  }
-  // LLM 那组排前面：烧钱的那几发比"刷模型"更值得一眼看见。
-  return [...buckets.values()].sort((a, b) => (a.key === "llm" ? 0 : 1) - (b.key === "llm" ? 0 : 1));
-});
+const taskGroups = computed(() => activeTaskGroups(tasks.value));
+const sessionNames = computed(() => new Map(props.sessions.map(s => [s.id, sessionTitle(s.title)])));
+function taskSessionName(id?: string): string {
+  return id ? sessionNames.value.get(id) ?? "" : "";
+}
 
 
 // —— 连接 / 助手 / 相位（2026-10-28 用户定："已连接 v0.1.0｜默认助手｜idle 这个也塞那个环的面板里"）——
@@ -251,6 +204,10 @@ function focusPanel(): void {
   const el: HTMLElement | undefined = ctxCard.value?.$el;
   (el?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]') ?? el?.querySelector("button"))?.focus({ preventScroll: true });
 }
+function closePanel(): void {
+  ctxOpen.value = false;
+  ctxOverlay.value?.activatorEl?.focus({ preventScroll: true });
+}
 function openWorkflow(): void {
   ctxOpen.value = false;
   emit("open-workflow");
@@ -259,8 +216,9 @@ defineExpose({ setStatus, setOverridesSaved });
 </script>
 
 <template>
-  <VOverlay v-model="ctxOpen" attach="#app" :scrim="false" location-strategy="connected" location="top end"
-    scroll-strategy="reposition" :offset="8" min-width="0" width="min(30em, calc(100vw - 24px))" height="23.5em"
+  <VOverlay ref="ctxOverlay" v-model="ctxOpen" attach="#app" :scrim="false" location-strategy="connected" location="top end"
+    scroll-strategy="reposition" :offset="8" min-width="0" width="min(30em, calc(100vw - 24px))"
+    :height="flow ? '23.5em' : '27em'" max-height="calc(var(--vvh, 100dvh) - 24px)"
     @after-enter="focusPanel">
     <template #activator="{ props: activatorProps }">
       <button
@@ -287,7 +245,7 @@ defineExpose({ setStatus, setOverridesSaved });
         <div class="flow-calls-head">
           <b>并行 LLM 调用</b>
           <span class="flow-calls-count">{{ flowCallCount }} 个运行中</span>
-          <CloseButton label="关闭并行 LLM 调用" @click="ctxOpen = false" />
+          <CloseButton label="关闭并行 LLM 调用" @click="closePanel" />
         </div>
         <p v-if="!flowActiveNodes.length" class="agent-empty">当前没有运行中的 LLM 调用。</p>
         <VList v-else density="compact" class="flow-calls-list">
@@ -305,12 +263,17 @@ defineExpose({ setStatus, setOverridesSaved });
     </template>
     <template v-else>
       <VCard id="chat-context-panel" ref="ctxCard" color="surface-container" class="ctx-menu" :class="{ over: ctxOver }" role="dialog" aria-label="上下文与任务">
+        <div class="ctx-panel-head">
+          <b>上下文与任务</b>
+          <CloseButton label="关闭上下文与任务" @click="closePanel" />
+        </div>
         <VTabs
           v-model="ctxTab"
           class="ctx-tabs"
           density="compact"
           color="primary"
           align-tabs="start"
+          grow
           aria-label="上下文与任务"
         >
           <VTab value="context">上下文</VTab>
@@ -325,14 +288,17 @@ defineExpose({ setStatus, setOverridesSaved });
               <p v-else-if="contextUsageError" class="agent-empty" role="alert">{{ contextUsageError }}</p>
               <template v-else-if="contextUsage">
                 <div class="ctx-head">
-                  <b class="ctx-used">已用 {{ formatTokens(contextUsage.used_tokens) }} / {{ formatTokens(contextUsage.budget_tokens) }}</b>
+                  <span class="ctx-usage-title">{{ contextUsage.estimated ? "本次输入估算" : "本次输入用量" }}</span>
                   <b class="ctx-pct" :class="{ over: ctxOver }">{{ ctxOver ? "超出预算" : contextPercentText(contextUsage) }}</b>
                 </div>
+                <div class="ctx-used">{{ tokenCount(contextUsage.used_tokens) }} <span>/ {{ tokenCount(contextUsage.budget_tokens) }} tokens</span></div>
                 <VProgressLinear
                   class="ctx-progress"
-                  :model-value="ctxArc"
+                  :model-value="ctxProgress"
                   :color="ctxOver ? 'error' : 'success'"
                   rounded
+                  :stop-indicator="false"
+                  aria-label="输入预算占用比例"
                   height="6"
                 />
                 <VList density="compact" class="ctx-list">
@@ -353,15 +319,12 @@ defineExpose({ setStatus, setOverridesSaved });
           <VWindowItem value="tasks">
             <div class="ctx-pane ctx-tasks">
               <div class="task-head">
-                <b>{{ taskBusy ? "运行中" : "当前无运行任务" }}</b>
+                <b>{{ !tasks ? "任务状态不可用" : taskBusy ? "运行中" : "当前无运行任务" }}</b>
                 <span v-if="taskBusy" class="task-total">
                   {{ taskRunning }} 个任务<template v-if="queueRunning"> · {{ queueRunning }} 个队列</template>运行中
                 </span>
               </div>
-              <p v-if="!tasks" class="agent-empty">无法读取任务状态（服务未响应）。</p>
-              <p v-else-if="!taskBusy" class="agent-empty">
-                对话生成、上下文压缩、模型列表刷新等任务会显示在这里。
-              </p>
+              <p v-if="!tasks" class="agent-empty">暂时无法读取任务状态。</p>
               <template v-else>
                 <VList v-if="runningQueues.length" density="compact" class="task-list">
                   <VListSubheader>队列</VListSubheader>
@@ -372,22 +335,25 @@ defineExpose({ setStatus, setOverridesSaved });
                     :class="{ failed: !!q.error }"
                   >
                     <div class="task-row-inner">
-                      <span class="task-kind">{{ taskKindText(q) || "队列" }}</span>
-                      <span class="task-label" :title="q.title || '队列'">
-                        {{ q.title || "队列" }}
+                      <span class="task-label">{{ q.title || "队列" }}</span>
+                      <span v-if="taskSessionName(q.current?.session_id)" class="task-session">{{ taskSessionName(q.current?.session_id) }}</span>
+                      <div class="task-meta">
                         <b class="task-progress">第 {{ q.index }} / {{ q.total }} 步</b>
-                        <span v-if="q.error" class="task-why">{{ q.error }}</span>
-                      </span>
+                        <span class="task-time">{{ taskElapsed(q) }}</span>
+                      </div>
+                      <span v-if="q.error" class="task-why">{{ q.error }}</span>
                     </div>
                     <template #append>
                       <VBtn
                         class="task-cancel"
                         variant="text"
                         color="error"
-                        size="x-small"
+                        size="small"
+                        type="button"
                         :loading="cancelingTasks?.has(q.id)"
                         :disabled="cancelingTasks?.has(q.id)"
-                        title="取消这个队列（在飞的那一发也一起掐断）"
+                        :aria-label="`取消队列：${q.title || q.id} ${taskSessionName(q.current?.session_id)}`.trim()"
+                        title="请求取消此队列及当前步骤"
                         @click.stop="emit('cancel-queue', q.id)"
                       >取消</VBtn>
                     </template>
@@ -403,9 +369,14 @@ defineExpose({ setStatus, setOverridesSaved });
                       :class="{ failed: !!t.error, child: t.depth > 0 }"
                     >
                       <div class="task-row-inner">
-                        <span v-if="taskRoleText(t)" class="task-role">{{ taskRoleText(t) }}</span>
-                        <span v-if="taskKindText(t)" class="task-kind">{{ taskKindText(t) }}</span>
-                        <span class="task-label" :title="t.title">{{ t.title || "任务" }}</span>
+                        <span class="task-label">{{ taskSessionName(t.session) || t.title || "任务" }}</span>
+                        <span v-if="taskSessionName(t.session) && t.title" class="task-session">{{ t.title }}</span>
+                        <div class="task-meta">
+                          <span v-if="taskRoleText(t)" class="task-role">{{ taskRoleText(t) }}</span>
+                          <span v-if="taskKindText(t)" class="task-kind">{{ taskKindText(t) }}</span>
+                          <span class="task-time">{{ taskElapsed(t) }}</span>
+                        </div>
+                        <span v-if="t.error" class="task-why">{{ t.error }}</span>
                       </div>
                       <template #append>
                         <VBtn
@@ -413,13 +384,14 @@ defineExpose({ setStatus, setOverridesSaved });
                           class="task-cancel"
                           variant="text"
                           color="error"
-                          size="x-small"
+                          size="small"
+                          type="button"
                           :loading="cancelingTasks?.has(t.id)"
                           :disabled="cancelingTasks?.has(t.id)"
-                          title="按停这个任务（已经写下的东西不受影响：取消 = 没做过）"
+                          :aria-label="`取消任务：${taskSessionName(t.session)} ${t.title || t.id}`.trim()"
+                          title="请求停止此任务"
                           @click.stop="emit('cancel-task', t.id)"
                         >取消</VBtn>
-                        <span v-else class="task-time">{{ taskElapsed(t) }}</span>
                       </template>
                     </VListItem>
                   </VList>

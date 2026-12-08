@@ -16,27 +16,25 @@
 @keyframes ctx-ring-spin { from { transform: rotate(-90deg); } to { transform: rotate(270deg); } }
 @media (prefers-reduced-motion: reduce) { .ctx-ring-fill { transition: none; } }
 /* 后台任务明细现在住上下文环的浮板里（2026-11-02 合并）；任务行的样式继续用下面这组。 */
-.task-head { display: flex; align-items: baseline; justify-content: space-between; gap: 0.6em;
-  padding: 0.3em 0.55em 0.45em; border-bottom: 1px solid var(--mix-10); }
-.task-head b { font-weight: 600; color: var(--tg-text); }
-.task-total { flex: none; font-size: 0.85em; color: var(--tg-hint); }
-.task-list.v-list { margin: 0.25em 0 0; padding: 0; }
-.task-row.v-list-item { min-height: 0; padding: 0.25em 0.55em; border-radius: var(--r-btn);
-  display: flex; align-items: baseline; gap: 0.5em; }
-.task-row .v-list-item__content { display: flex; align-items: baseline; gap: 0.5em; padding: 0; overflow: visible; }
-.task-row-inner { display: flex; align-items: baseline; gap: 0.5em; width: 100%; min-width: 0; }
+.task-head { display: flex; align-items: baseline; flex-wrap: wrap; justify-content: space-between; gap: 0.3em 0.6em;
+  padding: 0.35em 0.55em 0.5em; border-bottom: 1px solid var(--md-outline-variant); }
+.task-head b { font-size: var(--md-type-title-medium); font-weight: 500; color: var(--md-on-surface); }
+.task-total { font-size: var(--md-type-body-medium); color: var(--md-on-surface-variant); }
+#app .task-list.v-list { margin: 0.25em 0 0; padding: 0; background: transparent; }
+.task-row.v-list-item { min-height: 0; padding: 0.55em; border-radius: var(--md-shape-sm);
+  display: flex; align-items: center; gap: 0.5em; }
+.task-row .v-list-item__content { flex: 1; min-width: 0; padding: 0; overflow: visible; }
+.task-row-inner { display: flex; flex-direction: column; gap: 0.2em; width: 100%; min-width: 0; }
 .task-row .v-list-item__append { margin-inline-start: 0.5em; padding: 0; display: flex; align-items: center; }
 .task-row:hover { background: var(--mix-6); }
-.task-kind { flex: none; width: 4.6em; font-size: 0.85em; color: var(--tg-hint);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.task-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--tg-text); }
-.task-time { flex: none; font-size: 0.85em; color: var(--tg-hint); }
-/* Job / Task 的层级：父 Job 一行，子 Task 缩进；角色牌只用来区分两层，不抢任务名。 */
-.task-role { flex: none; font-size: 0.7em; line-height: 1.5; padding: 0 0.35em; border-radius: var(--r-xs);
-  color: var(--tg-link); border: 1px solid color-mix(in srgb, var(--tg-link) 45%, transparent); }
-.task-row.child { padding-left: 1.55em; border-left: 2px solid var(--mix-10); margin-left: 0.45em; }
-/* 已结束的压暗一档（它还在这张表里只是"刚发生"，不是在跑）；失败的整行点名（红字）。 */
-.task-row.done { opacity: 0.6; }
+.task-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25em 0.55em; }
+.task-kind, .task-time { font-size: var(--md-type-label-medium); color: var(--md-on-surface-variant); }
+.task-label { color: var(--md-on-surface); font-size: var(--md-type-body-medium); line-height: 1.5; overflow-wrap: anywhere; }
+.task-session { color: var(--md-on-surface-variant); font-size: var(--md-type-label-medium); overflow-wrap: anywhere; }
+.task-role { flex: none; font-size: var(--md-type-label-small); line-height: 1.5; padding: 0 0.35em; border-radius: var(--r-xs);
+  color: var(--md-primary); border: 1px solid var(--md-outline-variant); }
+.task-row.child { padding-left: 1.05em; border-left: 2px solid var(--md-outline-variant); margin-left: 0.45em; }
+/* 失败原因与名称允许换行，触屏无需依赖悬停才能查看。 */
 .task-row.failed .task-label { color: var(--tg-destructive); }
 /* —— 队列任务（2026-11-01 用户定）——
  * 面板上"队列"与"原子任务"是**两层**：队列说"这一大批跑到第几步"，原子任务说"此刻在跑哪一发"。
@@ -44,20 +42,14 @@
  * ⚠ 队列跑着的时候两处会**同时**有东西（队列 12/100 + 一个 compact 原子任务）——
  *   那不是重复，是同一个事实的两层表述。别为了"看起来不重复"把原子任务那行藏掉：
  *   藏了就看不出"这一步卡在哪条会话上"。 */
-.task-group-head { padding: 0.55em 0.55em 0.2em; font-size: 0.85em; color: var(--tg-hint);
-  letter-spacing: 0.02em; }
-.task-queue .task-kind { color: var(--tg-link); }
-/* 进度 i/n：数字要能一眼扫（tabular-nums），且不跟名字挤在一起。 */
-.task-progress { flex: none; margin-left: 0.4em; color: var(--tg-link); font-weight: 600; }
-/* 失败原因（与原子任务的 `.task-row.failed .task-label` 同色，但队列行还要把原因本身写出来）。 */
-.task-why { display: block; margin-top: 0.1em; font-size: 0.85em; color: var(--tg-destructive);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* 取消：一颗**小而不抢眼**的按钮 —— 它在每一行右边，不能比任务名还重。
- * 触屏上给够 1.6em 的高度，否则点不准（点不中的按钮比没有更糟）。 */
-.task-cancel.v-btn { flex: none; min-height: 1.6em; height: auto; padding: 0 0.45em;
-  font-size: 0.8em; text-transform: none; letter-spacing: 0; }
-/* 已结束的队列那格显示结局（成功 / 取消 / 失败）—— 与原子任务的时长同一列。 */
-.task-queue.done { opacity: 0.7; }
+.task-group-head, .task-list .v-list-subheader { padding: 0.6em 0.55em 0.2em; font-size: var(--md-type-label-large); color: var(--md-on-surface-variant); font-weight: 500; }
+.task-progress { color: var(--md-primary); font-size: var(--md-type-label-medium); font-weight: 500; }
+.task-why { font-size: var(--md-type-body-medium); color: var(--md-error); overflow-wrap: anywhere; }
+#app .task-cancel.v-btn { flex: none; min-width: 40px; min-height: 40px; padding: 0 0.6em;
+  font-size: var(--md-type-label-large); text-transform: none; letter-spacing: 0; }
+@media (max-width: 700px), (pointer: coarse) {
+  #app .task-cancel.v-btn { min-width: 48px; min-height: 48px; }
+}
 /* 工作区切换共用一个胶囊表面，保留 Vuetify 的键盘交互与选中指示器。 */
 .workspace-tabs { flex: none; margin-inline-start: auto; border-radius: var(--md-shape-full);
   background: var(--md-surface-container); box-shadow: var(--md-elev-1); overflow: hidden; }
@@ -109,33 +101,38 @@
 /* 面板尺寸和位置由 VOverlay 决定，页签内容在卡内滚动。 */
 .ctx-menu { width: 100%; height: 100%; padding: var(--chat-space); border-radius: var(--md-shape-md);
   box-shadow: var(--md-elev-3); display: flex; flex-direction: column; overflow: hidden; box-sizing: border-box; }
-/* 环面板的两个 tab（2026-11-02）：上下文状态 / 任务。两堆东西不再上下叠。
- * 2026-11-09：换成 Vuetify VTabs + VWindow；窗口高度钉死，切 tab 不再让浮板跳高矮。 */
-.ctx-tabs { flex: none; align-self: stretch; margin: -0.35em 0 0.45em; }
-/* Vuetify 的 tab 默认有 90px 最小宽；四个 tab 在 24em 里会溢出，只露出后两个。
-   这里把最小宽交还给内容，并把浮板放宽到 30em —— 不缩字（2026-11-10 用户要求）。 */
-.ctx-tabs .v-tab { min-width: 0; padding-inline: 0.65em; white-space: nowrap; }
+.ctx-panel-head { display: flex; flex: none; align-items: center; justify-content: space-between; gap: var(--chat-space);
+  padding: 0 var(--chat-space) calc(var(--chat-space) / 2); }
+.ctx-panel-head b { font-size: var(--md-type-title-medium); font-weight: 500; }
+/* 固定页签与面板外框，只有各页内容滚动。 */
+.ctx-tabs { flex: none; align-self: stretch; margin: 0 0 var(--chat-space); }
+#app .ctx-tabs .v-tab { min-width: 0; padding-inline: 0.45em; white-space: nowrap; }
+@media (max-width: 700px), (pointer: coarse) {
+  #app .ctx-tabs .v-tab { padding-inline: 0.3em; }
+}
 .ctx-tab-count { margin-left: 0.35em; font-size: 0.86em; opacity: 0.8; font-variant-numeric: tabular-nums; }
 .ctx-window { flex: 1 1 auto; min-height: 0; }
 .ctx-window > .v-window__container { height: 100% !important; min-height: 0; }
 .ctx-window .v-window-item { height: 100% !important; min-height: 0; }
-.ctx-pane { height: 100%; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-right: 0.15em; }
-.ctx-tasks { padding-top: 0.1em; }
-.ctx-head { display: flex; align-items: baseline; justify-content: space-between; gap: 0.6em; }
-.ctx-used { font-size: 1.05em; font-weight: 600; }
+.ctx-pane { height: 100%; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-inline: var(--chat-space); }
+.ctx-tasks { padding-inline: 0; }
+.ctx-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0.3em 0.6em; }
+.ctx-usage-title { color: var(--md-on-surface-variant); font-size: var(--md-type-body-medium); }
+.ctx-used { font-size: 1.55em; font-weight: 500; line-height: 1.5; overflow-wrap: anywhere; }
+.ctx-used span { font-size: 0.7em; font-weight: 400; color: var(--md-on-surface-variant); }
 .ctx-pct { color: var(--tg-ok); font-weight: 600; }
-.ctx-pct.over { color: var(--tg-destructive); }
-.ctx-progress { margin: 0.5em 0 0.6em; }
-.ctx-list { margin: 0; padding: 0; }
-.ctx-row.v-list-item { min-height: 0; padding: 0.18em 0.55em; border-radius: var(--r-btn); }
+.ctx-pct.over { color: var(--md-error); }
+.ctx-progress { margin: 0.4em 0 0.75em; }
+#app .ctx-list { margin: 0; padding: 0; background: transparent; }
+#app .ctx-row.v-list-item { min-height: 0; padding: 0.35em 0; border-radius: var(--md-shape-sm); }
 .ctx-row-inner { display: flex; align-items: baseline; gap: 0.6em; width: 100%; }
-.ctx-key { flex: none; width: 6.8em; color: var(--tg-hint); }
-.ctx-val { flex: 1; margin: 0; text-align: right; word-break: break-word; }
+.ctx-key { flex: none; width: 6.8em; color: var(--md-on-surface-variant); }
+.ctx-val { flex: 1; margin: 0; min-width: 0; text-align: right; overflow-wrap: anywhere; }
 .ctx-note { margin: 0.5em 0 0; padding-top: 0.45em; border-top: 1px solid var(--line);
   color: var(--tg-hint); font-size: 0.85em; line-height: 1.4; }
 /* 「连接 / 助手 / 运行」三行：与上下文数字之间画一条分隔（两件事，别混成一张表）。 */
-.ctx-list-status { margin-top: 0.45em; padding-top: 0.4em; border-top: 1px solid var(--line); }
-.ctx-list-status .ctx-row.v-list-item { padding: 0.14em 0.55em; }
+#app .ctx-list-status { margin-top: 0.45em; padding-top: 0.4em; border-top: 1px solid var(--line); }
+#app .ctx-list-status .ctx-row.v-list-item { padding-block: 0.3em; }
 /* —— 已注册宏（2026-11-10）：注册表 + 本会话全文使用次数 —— */
 .macro-note { margin: 0 0 0.35em; color: var(--tg-hint); font-size: 0.78em; line-height: 1.45; }
 .macro-note code, .macro-empty code { background: var(--md-surface-container-low); border-radius: var(--r-xs);

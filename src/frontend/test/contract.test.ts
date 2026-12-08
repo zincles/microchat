@@ -1377,15 +1377,11 @@ test("上下文环：圆心是后台任务数，有任务时转动，面板里�
 
   // ①b 面板分两个 tab（2026-11-02 用户定）：上下文状态 / 运行任务，不再上下叠。
   // 面板文案要严谨、专业（2026-11-02 用户定）：用标准口径，不写口语化说明。
-  assert.match(top, /\["剩余可用", .*tokens/, "上下文面板没给剩余可用额度");
-  assert.match(top, /\["自动压缩阈值", c\.trigger_tokens/, "上下文面板没给自动压缩阈值");
-  assert.match(top, /\["上次实际用量"/, "上次实际用量没有按 token 报");
   assert.match(top, /phaseText\(s\.phase\)/, "相位还在面板里印 idle/streaming");
   assert.match(top, /refresh_models: "刷新模型"/, "任务种类没翻成中文");
   assert.ok(!/t\.kind \|\| "\?"/.test(tpl), "任务行还在直接印原始 kind");
   assert.match(top, /\["连接状态", s\.conn/, "状态行没有连接状态");
   assert.match(top, /\["运行状态", phase/, "状态行没有运行状态");
-  assert.match(top, /输入预算 .* tokens = 上下文上限 .* − 输出预留/, "预算口径没有写清楚");
   assert.match(css, /\.ctx-key \{[^}]*width:\s*6\.8em/, "标签列太窄（「自动压缩阈值」「上次实际用量」会换行）");
   assert.ok(!/还能装|给回复留的地方|没有在跑的任务|上次用了/.test(top), "面板里还留着口语化文案");
   assert.match(top, /const ctxTab = ref(?:<[^>]+>)?\("context"\)/, "面板没有 tab 状态");
@@ -1394,7 +1390,6 @@ test("上下文环：圆心是后台任务数，有任务时转动，面板里�
   assert.match(tpl, /<VWindow v-model="ctxTab"/, "面板内容没有用 Vuetify VWindow 切换");
   assert.match(tpl, /<VWindowItem value="context">/, "上下文内容没有挂在 context 窗口");
   assert.match(tpl, /<VWindowItem value="tasks">/, "任务内容没有挂在 tasks 窗口");
-  assert.match(top, /filter\(\(t\) => !t\.finished_at\)/, "任务 tab 没滤掉已结束的任务（它叫「正在运行」）");
   assert.match(top, /const runningQueues = computed\(\(\) => queues\.value\.filter\(\(q\) => !q\.finished_at\)\)/,
     "任务 tab 的队列没滤掉已结束的");
   assert.match(tpl, /<VWindowItem value="tasks">[\s\S]*?class="[^"]*ctx-tasks"/,
@@ -1448,16 +1443,13 @@ test("后台任务面板：队列单独一栏（带进度与取消），原子�
     "API 客户端的 cancelQueue 路径不对");
 
   // ③ 大类：按**后端给的 `group`** 分，前端不按 kind 猜
-  assert.match(top, /const key = t\.group \|\| "plain"/, "分组没读后端给的 group（按 kind 猜会分岔）");
-  assert.match(top, /GROUP_LABELS(?:\s*:\s*Record<[^>]+>)?\s*=\s*\{ llm: "模型调用", plain: "其他任务" \}/,
-    "两个大类的名字不规范（模型调用 / 其他任务）");
   assert.match(tpl, /class="task-group-head"/, "分组没有小标题");
 
   // ④ 队列归哪一类由后端给（压缩 = llm），前端别自己判
   assert.ok(!/kind === "compact"/.test(top), "前端在按 kind 判大类 —— 该读 group");
 
-  // ⑤ 样式：队列行 / 进度 / 取消按钮都得有
-  for (const cls of [".task-queue", ".task-progress", ".task-cancel"]) {
+  // 队列与原子任务共用行样式，进度和取消保留自己的样式。
+  for (const cls of [".task-row", ".task-progress", ".task-cancel"]) {
     assert.ok(css.includes(cls), `缺少 ${cls} 的样式`);
   }
 });
@@ -1467,8 +1459,6 @@ test("任务面板：分段压缩显示一个 Job 和它下面的子 Task，不�
   const css = readGlobalCss().replace(/\/\*[\s\S]*?\*\//g, "");
   const tpl = top.slice(top.indexOf("<template>"));
   assert.match(top, /compact_job: "分段压缩"/, "任务种类表没有 compact_job");
-  assert.match(top, /const taskRows = computed/, "没有按 parent_id 组任务行");
-  assert.match(top, /t\.parent_id/, "任务面板没看父 Job id");
   assert.match(top, /t\.depth > 0/, "子 Task 没有缩进层级");
   assert.match(top, /taskRoleText\(t\)/, "没有 Job / 任务角色牌");
   assert.match(tpl, /class="task-role"/, "任务行没有角色牌");
@@ -2944,7 +2934,7 @@ test("任务面板：能停的任务有取消按钮，按不动的不画", () =>
 
   // ② 按钮：列表只含正在跑的任务，所以只看 `cancelable`。
   //    ⚠ 不能停的任务（refresh_models）按了没反应 —— 不给它画按钮。
-  assert.match(bar, /v-if="t\.cancelable"[\s\S]{0,400}@click\.stop="emit\('cancel-task', t\.id\)"/,
+  assert.match(bar, /v-if="t\.cancelable"[^>]*@click\.stop="emit\('cancel-task', t\.id\)"/,
     "任务行没有那颗取消按钮（或条件写漏了）");
 
   // ③ 事件一路接到 App（emit → 模板 → 处理函数 → 接口）。

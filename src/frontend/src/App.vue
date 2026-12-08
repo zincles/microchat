@@ -1741,6 +1741,7 @@ onUnmounted(() => {
           :flow-calls="flowCalls"
           :flow-active-nodes="flowActiveNodes"
           :task-board="taskBoard"
+          :sessions="sessionsCache"
           :session-id="loadingSession ? '' : sessionInfo.id"
           :request-overrides="sessionInfo.request_overrides"
           :context-usage="contextUsage"
