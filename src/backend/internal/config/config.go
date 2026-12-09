@@ -128,10 +128,7 @@ func DefaultConfig() Config {
 	}
 }
 
-const (
-	DummyModelID   = "dummy" // chat::DUMMY_MODEL_ID
-	DefaultAgentID = "default"
-)
+const DummyModelID = "dummy" // chat::DUMMY_MODEL_ID
 
 // LoadConfig：读 `config.json`，缺字段用默认值（`#[serde(default)]` 的等价物）。
 func LoadConfig(paths Paths) (Config, error) {
@@ -346,14 +343,15 @@ type Segment struct {
 }
 
 type AgentsConfig struct {
-	DefaultAgent string    `json:"default_agent"`
-	Segments     []Segment `json:"segments,omitempty"`
-	Agents       []Agent   `json:"agents"`
+	DefaultAgent        string    `json:"default_agent"`
+	Segments            []Segment `json:"segments,omitempty"`
+	Agents              []Agent   `json:"agents"`
+	HiddenBuiltinAgents []string  `json:"hidden_builtin_agents,omitempty"`
 }
 
 // FirstMessageOf：这个 agent 的首段对话（trim；空 = 没配）。
 func (c AgentsConfig) FirstMessageOf(agentID string) string {
-	agent, ok := c.Get(agentID)
+	agent, ok := c.Resolve(agentID)
 	if !ok {
 		return ""
 	}
@@ -362,6 +360,11 @@ func (c AgentsConfig) FirstMessageOf(agentID string) string {
 
 // Validate 校验完整的智能体和片段目录，启动读取与保存使用同一份规则。
 func (c AgentsConfig) Validate() error {
+	for _, id := range c.HiddenBuiltinAgents {
+		if !IsBuiltinAgent(id) {
+			return fmt.Errorf("隐藏的内置智能体不存在：%s", id)
+		}
+	}
 	if err := c.ValidateSegments(); err != nil {
 		return err
 	}
@@ -369,6 +372,9 @@ func (c AgentsConfig) Validate() error {
 		return err
 	}
 	for _, agent := range c.Agents {
+		if IsBuiltinAgent(agent.ID) {
+			return fmt.Errorf("内置智能体 id 保留：%s", agent.ID)
+		}
 		switch agent.Kind {
 		case "", "prompt":
 		case "flow":
@@ -433,36 +439,23 @@ func (c AgentsConfig) Get(id string) (Agent, bool) {
 	return Agent{}, false
 }
 
-// DefaultAgentID 的内置 agent：`agents.json` 里没有 `default` 时补上它。
-//
-// 名字与提示词**照抄旧版**——它会进"生效的系统提示词"，两版必须一模一样。
-func BuiltinDefaultAgent() Agent {
-	return Agent{ID: "default", Name: "默认助手", SystemPrompt: "You are a helpful assistant."}
-}
-
-// Effective：生效的 agent 列表（文件里的那些；没有 `default` 就把内置的插在最前）。
+// Effective 返回完整目录，包括隐藏的内置智能体。
 func (c AgentsConfig) Effective() []Agent {
-	agents := make([]Agent, 0, len(c.Agents)+1)
-	hasDefault := false
-	for _, agent := range c.Agents {
-		if agent.ID == "default" {
-			hasDefault = true
-		}
-	}
-	if !hasDefault {
-		agents = append(agents, BuiltinDefaultAgent())
-	}
+	agents := make([]Agent, 0, len(c.Agents)+2)
+	agents = append(agents, BuiltinDefaultAgent(), builtinRolePlayerAgent())
 	return append(agents, c.Agents...)
 }
 
-// Resolve：按 id 解析（含内置默认）。找不到 ⇒ 空提示词（旧版也是静默的）。
+// Resolve 按 ID 解析已保存的引用，包括隐藏的内置智能体。
 func (c AgentsConfig) Resolve(id string) (Agent, bool) {
-	for _, agent := range c.Effective() {
-		if agent.ID == id {
-			return agent, true
-		}
+	switch id {
+	case DefaultAgentID:
+		return BuiltinDefaultAgent(), true
+	case RolePlayerAgentID:
+		return builtinRolePlayerAgent(), true
+	default:
+		return c.Get(id)
 	}
-	return Agent{}, false
 }
 
 // Provider：一个渠道（密钥就写在这一条里；接口只回 has_key）。
@@ -578,24 +571,17 @@ func Load(paths Paths) (chat ChatConfig, agents AgentsConfig, providers Provider
 
 // LoadAgents 读取并校验 agents.json。缺文件时使用默认配置。
 func LoadAgents(paths Paths) (AgentsConfig, error) {
-	raw, err := os.ReadFile(paths.Config("agents.json"))
-	if errors.Is(err, os.ErrNotExist) {
-		return AgentsConfig{}, nil
-	}
+	file, err := readAgentsFile(paths)
 	if err != nil {
 		return AgentsConfig{}, err
 	}
-	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-		return AgentsConfig{}, fmt.Errorf("agents.json：配置必须为 JSON 对象")
+	if len(file.BuiltinAgentMigration) != 0 {
+		return AgentsConfig{}, fmt.Errorf("agents.json：内置智能体迁移尚未完成")
 	}
-	var agents AgentsConfig
-	if err := json.Unmarshal(raw, &agents); err != nil {
+	if err := file.Validate(); err != nil {
 		return AgentsConfig{}, fmt.Errorf("agents.json：%w", err)
 	}
-	if err := agents.Validate(); err != nil {
-		return AgentsConfig{}, fmt.Errorf("agents.json：%w", err)
-	}
-	return agents, nil
+	return file.AgentsConfig, nil
 }
 
 // DefaultProviders：全新装（还没有 providers.json）的内置渠道表（目前只有 dummy 一条）。
@@ -633,6 +619,10 @@ func LoadProviders(paths Paths) (ProvidersConfig, error) {
 
 // SaveJSON 使用同目录的独占临时文件整体写回，文件权限为 0600。
 func SaveJSON(path string, value any) error {
+	return saveJSON(path, value, false)
+}
+
+func saveJSON(path string, value any, durable bool) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -646,6 +636,9 @@ func SaveJSON(path string, value any) error {
 	encoder.SetIndent("", "  ")
 	encoder.SetEscapeHTML(false) // 与 Rust 版的 serde 一致：文件里别出现 \u003c
 	encodeErr := encoder.Encode(value)
+	if encodeErr == nil && durable {
+		encodeErr = tmp.Sync()
+	}
 	closeErr := tmp.Close()
 	if encodeErr != nil {
 		return encodeErr
@@ -653,5 +646,13 @@ func SaveJSON(path string, value any) error {
 	if closeErr != nil {
 		return closeErr
 	}
-	return os.Rename(tmp.Name(), path)
+	if err := os.Rename(tmp.Name(), path); err != nil || !durable {
+		return err
+	}
+	directory, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer directory.Close()
+	return directory.Sync()
 }

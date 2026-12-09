@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -141,13 +142,19 @@ type segmentView struct {
 	Builtin bool `json:"builtin,omitempty"`
 }
 
-// agentsView：`GET /agents` 的响应 = AgentsConfig 全貌 + 段库（外层的 `segments` 盖过内嵌的那个）。
-type agentsView struct {
-	config.AgentsConfig
-	Segments []segmentView `json:"segments,omitempty"`
+type agentView struct {
+	config.Agent
+	Builtin bool `json:"builtin,omitempty"`
+	Hidden  bool `json:"hidden,omitempty"`
 }
 
-// listAgents：对外给“生效列表”——含内置默认 agent（文件里没有 `default` 时补上）。
+type agentsView struct {
+	DefaultAgent string        `json:"default_agent"`
+	Agents       []agentView   `json:"agents"`
+	Segments     []segmentView `json:"segments,omitempty"`
+}
+
+// listAgents 返回内置及自定义智能体，隐藏的内置条目仍供管理与现有会话使用。
 func (s *Server) listAgents(w http.ResponseWriter, r *http.Request) {
 	config.AgentWrites.Lock()
 	defer config.AgentWrites.Unlock()
@@ -168,8 +175,16 @@ func (s *Server) listAgents(w http.ResponseWriter, r *http.Request) {
 	for _, segment := range agents.Segments {
 		segments = append(segments, segmentView{Segment: segment})
 	}
+	effective := agents.Effective()
+	list := make([]agentView, 0, len(effective))
+	for _, agent := range effective {
+		list = append(list, agentView{
+			Agent: agent, Builtin: config.IsBuiltinAgent(agent.ID), Hidden: agents.IsAgentHidden(agent.ID),
+		})
+	}
 	view := agentsView{
-		AgentsConfig: config.AgentsConfig{DefaultAgent: config.EffectiveDefaultAgent(agents, cfg), Agents: agents.Effective()},
+		DefaultAgent: config.EffectiveDefaultAgent(agents, cfg),
+		Agents: list,
 		Segments: segments,
 	}
 	var buffer bytes.Buffer
@@ -253,6 +268,77 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, agent)
 }
 
+func (s *Server) copyAgent(w http.ResponseWriter, r *http.Request) {
+	config.AgentWrites.Lock()
+	defer config.AgentWrites.Unlock()
+	agents, ok := s.requireAgents(w)
+	if !ok {
+		return
+	}
+	agent, ok := agents.Resolve(r.PathValue("agent_id"))
+	if !ok {
+		writeError(w, http.StatusNotFound, "not_found", "agent 不存在")
+		return
+	}
+	agent.ID = uuid.Must(uuid.NewV7()).String()
+	agent.Name += "（副本）"
+	agents.Agents = append(agents.Agents, agent)
+	if err := s.saveAgents(agents); err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, agent)
+}
+
+func (s *Server) setAgentVisibility(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Hidden *bool `json:"hidden"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if req.Hidden == nil {
+		writeError(w, http.StatusBadRequest, "invalid", "请提供 hidden")
+		return
+	}
+	id := r.PathValue("agent_id")
+	config.AgentWrites.Lock()
+	defer config.AgentWrites.Unlock()
+	agents, ok := s.requireAgents(w)
+	if !ok {
+		return
+	}
+	if !config.IsBuiltinAgent(id) {
+		if _, found := agents.Get(id); !found {
+			writeError(w, http.StatusNotFound, "not_found", "agent 不存在")
+			return
+		}
+		writeError(w, http.StatusBadRequest, "invalid", "只有内置智能体支持隐藏或启用")
+		return
+	}
+	if *req.Hidden {
+		cfg, err := config.LoadConfig(s.paths)
+		if err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		if config.EffectiveDefaultAgent(agents, cfg) == id {
+			writeError(w, http.StatusBadRequest, "invalid", "请先在对话设置中更换默认智能体，再隐藏当前默认智能体")
+			return
+		}
+		if !agents.IsAgentHidden(id) {
+			agents.HiddenBuiltinAgents = append(agents.HiddenBuiltinAgents, id)
+		}
+	} else {
+		agents.HiddenBuiltinAgents = slices.DeleteFunc(agents.HiddenBuiltinAgents, func(hiddenID string) bool { return hiddenID == id })
+	}
+	if err := s.saveAgents(agents); err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
 func (s *Server) updateAgent(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("agent_id")
 	var req UpdateAgentReq
@@ -266,11 +352,9 @@ func (s *Server) updateAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 定位：文件里没有这个 id、但**能 resolve 出来**（内置默认 agent）⇒ 先把它落地到文件再改。
-	if _, ok := agents.Get(id); !ok {
-		if builtin, resolvable := agents.Resolve(id); resolvable {
-			agents.Agents = append([]config.Agent{builtin}, agents.Agents...)
-		}
+	if config.IsBuiltinAgent(id) {
+		writeError(w, http.StatusBadRequest, "invalid", "内置智能体只读，请先复制为自定义智能体")
+		return
 	}
 	if _, ok := agents.Get(id); !ok {
 		writeError(w, http.StatusNotFound, "not_found", "agent 不存在")
@@ -282,6 +366,10 @@ func (s *Server) updateAgent(w http.ResponseWriter, r *http.Request) {
 	if req.NewID != nil {
 		newID := strings.TrimSpace(*req.NewID)
 		if newID != "" && newID != current {
+			if config.IsBuiltinAgent(newID) {
+				writeError(w, http.StatusConflict, "conflict", "内置智能体 id 保留："+newID)
+				return
+			}
 			if _, taken := agents.Get(newID); taken {
 				writeError(w, http.StatusConflict, "conflict", "已有同名 agent")
 				return
@@ -377,6 +465,10 @@ func (s *Server) deleteAgent(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if config.IsBuiltinAgent(id) {
+		writeError(w, http.StatusBadRequest, "invalid", "内置智能体不能删除，可在智能体设置中隐藏")
+		return
+	}
 	kept := make([]config.Agent, 0, len(agents.Agents))
 	for _, agent := range agents.Agents {
 		if agent.ID == id {
@@ -385,19 +477,29 @@ func (s *Server) deleteAgent(w http.ResponseWriter, r *http.Request) {
 		kept = append(kept, agent)
 	}
 	if len(kept) == len(agents.Agents) {
-		// 内置默认 agent 不在文件里，删了也会立刻回来 —— 明确拒绝，别让用户以为删掉了
-		if _, resolvable := agents.Resolve(id); resolvable {
-			writeError(w, http.StatusBadRequest, "invalid", "内置默认 agent 不能删除")
-			return
-		}
 		writeError(w, http.StatusNotFound, "not_found", "agent 不存在")
 		return
 	}
-	if agents.DefaultAgent == id {
-		if len(kept) > 0 {
+	defaultID := strings.TrimSpace(agents.DefaultAgent)
+	if defaultID == "" {
+		cfg, err := config.LoadConfig(s.paths)
+		if err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		defaultID = config.EffectiveDefaultAgent(agents, cfg)
+	}
+	if defaultID == id {
+		switch {
+		case len(kept) > 0:
 			agents.DefaultAgent = kept[0].ID
-		} else {
-			agents.DefaultAgent = ""
+		case !agents.IsAgentHidden(config.DefaultAgentID):
+			agents.DefaultAgent = config.DefaultAgentID
+		case !agents.IsAgentHidden(config.RolePlayerAgentID):
+			agents.DefaultAgent = config.RolePlayerAgentID
+		default:
+			writeError(w, http.StatusBadRequest, "invalid", "请先启用内置智能体或在对话设置中指定另一默认智能体，再删除当前默认智能体")
+			return
 		}
 	}
 	agents.Agents = kept
@@ -496,6 +598,10 @@ func (s *Server) putDefaults(w http.ResponseWriter, r *http.Request) {
 		}
 		if _, found := agents.Resolve(agentID); !found {
 			writeError(w, http.StatusBadRequest, "invalid", "默认智能体不存在："+agentID)
+			return
+		}
+		if agents.IsAgentHidden(agentID) {
+			writeError(w, http.StatusBadRequest, "invalid", "默认智能体已隐藏，请先在智能体设置中启用")
 			return
 		}
 		agents.DefaultAgent = agentID

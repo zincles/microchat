@@ -115,8 +115,8 @@ func TestInvalidAgentsConfigRejectsChatOperations(t *testing.T) {
 		body string
 	}{
 		{name: "malformed", body: `{"agents": [`},
-		{name: "missing segment", body: `{"agents":[{"id":"default","segments":["missing"]}]}`},
-		{name: "unknown ability", body: `{"agents":[{"id":"default","abilities":{"unknown":{}}}]}`},
+		{name: "missing segment", body: `{"agents":[{"id":"custom","segments":["missing"]}]}`},
+		{name: "unknown ability", body: `{"agents":[{"id":"custom","abilities":{"unknown":{}}}]}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t, dummyProviders(), "dummy", "dummy")

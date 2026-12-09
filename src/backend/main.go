@@ -41,16 +41,6 @@ func main() {
 	if err != nil {
 		fatal("读配置失败: %v", err)
 	}
-	// `agents.json` 里的能力开关：未知的能力 id **在启动时就报清楚** ——
-	// 写了不生效（比如把 `abilities` 拼错、或写了个不存在的 id）是最难查的一类问题。
-	// 顺带把 `providers.json` 读进来：**一启动就要对每个渠道问一次模型列表**（见下面那段）。
-	agents, err := config.LoadAgents(paths)
-	if err != nil {
-		fatal("读 agents.json 失败: %v", err)
-	}
-	if err := abilities.Validate(agents); err != nil {
-		fatal("agents.json 的能力开关不合法: %v", err)
-	}
 	providerConfig, err := config.LoadProviders(paths)
 	if err != nil {
 		fatal("读 providers.json 失败: %v", err)
@@ -69,9 +59,6 @@ func main() {
 		fatal("单实例锁: %v", err)
 	}
 	defer releaseLock()
-	if err := config.MigrateDefaultAgent(paths); err != nil {
-		fatal("迁移默认智能体失败: %v", err)
-	}
 	gate, err := server.NewAccessGate(paths)
 	if err != nil {
 		fatal("读取安全设置失败: %v", err)
@@ -90,6 +77,12 @@ func main() {
 		fatal("打开数据库失败: %v", err)
 	}
 	defer st.Close()
+	if err := prepareAgentCatalog(paths, st); err != nil {
+		fatal("准备智能体目录失败: %v", err)
+	}
+	if err := config.MigrateDefaultAgent(paths); err != nil {
+		fatal("迁移默认智能体失败: %v", err)
+	}
 	for _, provider := range providerConfig.Providers {
 		if provider.Disabled {
 			if err := st.DeleteProviderData(provider.ID); err != nil {
@@ -186,6 +179,17 @@ func refreshModelsOnStart(paths config.Paths, st *store.Store, tasks *task.Regis
 	} else {
 		logx.Infof("启动刷新模型：%d 个渠道，失败 %d 个", len(outcomes), failed)
 	}
+}
+
+func prepareAgentCatalog(paths config.Paths, st *store.Store) error {
+	if err := config.MigrateBuiltinAgents(paths, abilities.Validate, st.MigrateBuiltinAgentReferences); err != nil {
+		return fmt.Errorf("迁移内置智能体：%w", err)
+	}
+	agents, err := config.LoadAgents(paths)
+	if err != nil {
+		return err
+	}
+	return abilities.Validate(agents)
 }
 
 // fatal：启动失败只输出一条规范错误日志到 stderr 后退出。

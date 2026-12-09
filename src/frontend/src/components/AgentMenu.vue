@@ -16,14 +16,18 @@ const emit = defineEmits<{ select: [id: string]; configure: [id: string] }>();
 
 interface AgentItem { id: string; label: string; configurable: boolean }
 const items = computed<AgentItem[]>(() => {
-  const list: AgentItem[] = (props.agents ?? [])
-    .map((agent) => ({ id: agent.id, label: agent.name || agent.id, configurable: true }));
-  if (props.modelValue && !list.some((agent) => agent.id === props.modelValue)) {
+  const list: AgentItem[] = props.agents.filter(agent => !agent.hidden)
+    .map((agent) => ({ id: agent.id, label: agent.name || agent.id, configurable: !agent.builtin }));
+  if (props.modelValue && !props.agents.some((agent) => agent.id === props.modelValue)) {
     list.unshift({ id: props.modelValue, label: `${props.modelValue}（不在列表）`, configurable: false });
   }
   return list;
 });
-const current = computed(() => items.value.find((agent) => agent.id === props.modelValue)?.label ?? (props.modelValue || "助手"));
+const current = computed(() => {
+  const agent = props.agents.find(item => item.id === props.modelValue);
+  if (agent?.hidden) return `${agent.name || agent.id}（已隐藏）`;
+  return items.value.find(item => item.id === props.modelValue)?.label ?? (props.modelValue || "助手");
+});
 function initial(label: string): string { return Array.from(label.trim())[0] ?? "?"; }
 function avatarColor(id: string): string {
   let hue = 0;

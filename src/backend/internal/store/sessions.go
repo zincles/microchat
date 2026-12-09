@@ -348,6 +348,15 @@ func mustJSON(value any) string {
 // RenameAgentReferences 迁移会话中的软引用。persist 在同一写事务内发布配置，
 // 返回错误则回滚 SQLite；回调不可再次调用 Store。提交失败由调用方恢复文件。
 func (s *Store) RenameAgentReferences(oldID, newID string, persist func() error) error {
+	return s.rewriteAgentReferences(map[string]string{oldID: newID}, persist)
+}
+
+// MigrateBuiltinAgentReferences remaps legacy agent IDs in a single transaction.
+func (s *Store) MigrateBuiltinAgentReferences(ids map[string]string) error {
+	return s.rewriteAgentReferences(ids, nil)
+}
+
+func (s *Store) rewriteAgentReferences(ids map[string]string, persist func() error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	tx, err := s.db.Begin()
@@ -355,11 +364,15 @@ func (s *Store) RenameAgentReferences(oldID, newID string, persist func() error)
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec("UPDATE sessions SET agent_id = ?1 WHERE agent_id = ?2", newID, oldID); err != nil {
-		return err
+	for oldID, newID := range ids {
+		if _, err := tx.Exec("UPDATE sessions SET agent_id = ?1 WHERE agent_id = ?2", newID, oldID); err != nil {
+			return err
+		}
 	}
-	if err := persist(); err != nil {
-		return err
+	if persist != nil {
+		if err := persist(); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }

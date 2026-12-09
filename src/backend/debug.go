@@ -98,6 +98,9 @@ func runDebug(paths config.Paths, cfg config.Config, args []string) int {
 		return fail("internal", "打开数据库失败: "+err.Error())
 	}
 	defer st.Close()
+	if err := prepareAgentCatalog(paths, st); err != nil {
+		return report(err)
+	}
 
 	services := application.New(st, paths)
 	// 直操只等待本次操作，自动压缩由常驻服务执行。
@@ -271,6 +274,9 @@ func (e *debugEnv) newSession(args []string) int {
 		return report(err)
 	}
 	agentID := config.EffectiveDefaultAgent(agents, e.cfg)
+	if agents.IsAgentHidden(agentID) {
+		return report(errf("invalid", "默认智能体已隐藏，请先在对话设置更换默认智能体"))
+	}
 	session, err := e.store.CreateSessionWithGreeting(model.Session{
 		Provider: provider, Model: modelID, AgentID: agentID, Title: values["title"],
 	}, agents.FirstMessageOf(agentID))

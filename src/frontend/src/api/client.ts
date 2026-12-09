@@ -537,6 +537,9 @@ export function createApi({ base, fetchFn = fetch }: CreateApiOptions) {
       call<Segment>("PATCH", `/segments/${enc(id)}`, body),
     deleteSegment: (id: string) => call<null>("DELETE", `/segments/${enc(id)}`),
     createAgent: (body: CreateAgentRequest) => call<Agent>("POST", "/agents", body),
+    copyAgent: (id: string) => call<Agent>("POST", `/agents/${enc(id)}/copy`),
+    setAgentVisibility: (id: string, hidden: boolean) =>
+      request(fetchFn, `${base}/agents/${enc(id)}/visibility`, callInit("PUT", { hidden }, {}), () => undefined),
     // testFlow：FlowAgent 编辑器的一次性测试发送（不建会话、不落库）。
     testFlow: (id: string, message: string, flow?: FlowGraph) =>
       call<FlowTestResult>("POST", id ? `/agents/${enc(id)}/flow/test` : "/agents/flow/test", { message, flow }),

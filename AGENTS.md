@@ -330,6 +330,7 @@ delete(AA)           # 删除
   **不悄悄回落全默认**（那等于"用户的开关自己全开了"，而他一点线索都没有）。
   写出的 `disabled` 按类型清单排序 ⇒ 同一个状态永远写同一份文件。
 - `agents.json` — `{ "default_agent": "跑团", "agents": [ { "id": "跑团", "name": "跑团主持人", "description": "负责旁白与 NPC", "kind": "prompt", "system_prompt": "你是跑团主持人。", "first_message": "你好！我是跑团主持人。", "preset_id": "" } ] }`
+  **内置助手**由 `src/backend/internal/config/builtin_agents.go` 定义。默认助手 (`default`) 和 `RolePlayer` (`roleplayer`) 的定义随程序发布，保留这两个标识。`agents` 只保存自定义定义，`hidden_builtin_agents` 只保存隐藏的内置标识。旧用户配置若占用内置标识，升级会为原定义分配自定义标识并迁移已有会话引用及默认选择。
   **存储**：`agents.json` 的 `flow` 原样保存节点表；每个节点有 `position {x,y}` 与 `data`（LLM 的 `data.height` 是用户调的高度；宽度固定，不落库），
   每条边有 `source/target` 与 `sourceHandle/targetHandle`。所以后端本来就能还原完整连接；节点侧栏的「文本」tab 是给人和日志看的可读视图。
   **`kind` / `flow`（2026-11-11）**：`kind` 空 / `prompt` = 传统提示词 Agent；`flow` = FlowAgent
@@ -478,11 +479,7 @@ delete(AA)           # 删除
   `TestCompactRPPromptCoversRoleplaySpecifics` 钉上面那几条 RP 专有内容（砍掉哪条都会说清"下一段会怎么错"）。
   挑中**任何一条候选**都算"我要这个模板" ⇒ **整份替换**默认，**不是叠加**：两份模板挂在同一条消息上必然互相打架
   （通用版写"不要复述原文"、RP 版写"细节不能丢"），模型只会挑一个执行、或者两头都不到。
-  **RP 预设默认就挑 RP 版**（2026-10-28 用户：「帮我改内置RPAgent」）：`src/frontend/presets/rp-agent.json`
-  的 `abilities.compact.segments = ["RP压缩提示词"]` —— 从「智能体 → 从模板创建 → 角色扮演助手」建出来的
-  RP Agent 一开始就用 RP 版的压缩口径，不必再手动去挑。⚠ 预设是**建的时候**烘进去的（段引用存进
-  `agents.json` 的 `abilities.compact.segments`），所以**已经建好的 agent 不会跟着变** —— 老的那些要手动
-  打开「智能体 → 压缩」那一页把 `RP压缩提示词` 挑上。
+  **内置 RolePlayer** 的 `abilities.compact.segments` 引用 `RP压缩提示词`。从内置助手面板复制时，副本带着这份定义；旧的自定义助手沿用自己的压缩设置。
   **能力拼装只有一处**（`abilities.AssemblePrompt`，`title` 与 `compact` 都调它）三条：
   ① base = `prompt` 覆盖 ?: **默认的那条**内置模板段（候选里的第一条）；② **段列表里已经挑了任何一条模板段 ⇒ 不再垫一份**
   （否则同一段说明文读两遍；挑候选的那条同理 —— 挑了 RP 版就不夹通用版）；
@@ -822,14 +819,16 @@ Mermaid chunk 在首次渲染时向已通过 Cookie 校验的网页入口请求�
 | PATCH | `/models` | `{provider, upstream_id, context_override, display_name, params}` | `ModelView` | 设/清模型的用户列（上下文覆盖 `null` = 清；显示名；采样参数）。**刷新永不覆盖用户列**；模型行被刷新删掉时这些覆盖也会没（规则不受影响） |
 | GET | `/config/model-rules` | — | `{model_define_rules:[…], builtin_model_rules:[{…,builtin:true,disabled}], disabled_builtin_model_rules:[…]}` | 用户规则 + 系统内置规则（含只读/停用标记） |
 | PUT | `/config/model-rules` | `{model_define_rules:[…], disabled_builtin_model_rules?:[…]}` | 同 GET | 用户规则**整份替换**（空数组 = 清空）；停用列表**省略 = 不改**、`[]` = 全部启用。用户规则复用内置 id / 未知停用 id ⇒ 422；先校验后落盘。写成功后 `GET /models` 立刻按新规则派生 |
-| GET | `/agents` | — | `{default_agent,agents,segments}` | 生效列表（含内置默认 agent 与提示词片段）。返回强 `ETag`（有效 JSON 响应字节的 SHA-256）；`If-None-Match` 支持弱比较与 `*`，未变化回无体 `304`。缓存策略 `no-cache, no-store`，片段变更也会改变 ETag。|
+| GET | `/agents` | — | `{default_agent,agents,segments}` | 智能体与提示词片段目录。内置助手带 `builtin:true`，隐藏时带 `hidden:true`。已有会话仍可解析隐藏助手。返回强 `ETag`，未变化回 `304`。|
 | POST | `/agents` | `CreateAgentReq` | `Agent` · 201 | 收 `name` / `description` / **`kind`（`prompt` / `flow`）** / **`flow`（FlowAgent 图）** / `system_prompt` / **`segments`（系统提示词追加段 id 列表）** / `latest_prompt_segments`（仅 PromptAgent：最新用户消息的出站补充段，FlowAgent 拒绝）/ `abilities` / `prepend_state`；id 由后端生成。**没有 `display_mode`** ✗（两边气泡 / roleplay 二选一已取消；老键是不认识的键） |
-| PATCH | `/agents/{agent_id}` | `UpdateAgentReq` | `Agent` | `new_id` = 重命名（搬 `default_agent` 与会话引用）；`description` 三态（nil 不动 / `""` 清空 / 非空写入）；`kind` / `flow` 三态（nil 不动）；`make_default` = 设默认；`segments` / `latest_prompt_segments` / `abilities` / `prepend_state` 给出即整段替换，省略不动，`[]` 清空。|
+| PATCH | `/agents/{agent_id}` | `UpdateAgentReq` | `Agent` | 修改自定义助手。`new_id` 同步迁移默认选择与会话引用，内置标识保留。内置助手的定义不可修改。|
 | POST | `/segments` | `{id,text,imported?,preset_id?}` | `Segment` · 201 | 建提示词段（id 非空唯一、≤64 字 ⇒ 重名 409；**与内置撞名 ⇒ 409**）。`preset_id` = 从哪份 ST 预设导入（服务端校验存在，并快照文件名进 `preset_name`；带它就强制 `imported:true`）|
 | POST | `/segments/{segment_id}/copy` | `{"id":"new-id"}` | `Segment` · 201 | 复制自定义或内置段；只铸新 id，正文、`imported`、`preset_id` 与 `preset_name` 原样保留，即使来源预设已删除也可复制。空/过长 id ⇒ 400，冲突 ⇒ 409，来源不存在 ⇒ 404。|
 | PATCH | `/segments/{segment_id}` | `{new_id?,text?}` | `Segment`| 改内容 / 改名（改名同步系统提示词、最新用户消息与能力的所有 Agent 引用）；**内置段 ⇒ 400（只读）**|
 | DELETE | `/segments/{segment_id}` | — | 204 | 删段；**还被 Agent（系统提示词、最新用户消息或能力）引用 ⇒ 400（列出引用者）**、**内置段 ⇒ 400（删不掉）**。读口不另开 —— 段库随 `GET /agents` 一起给（内置带 `builtin` 标记；ST 导入段带 `preset_id` / `preset_name`）|
-| DELETE | `/agents/{agent_id}` | — | 204 | 内置默认 agent 不可删 |
+| DELETE | `/agents/{agent_id}` | — | 204 | 删除自定义助手。内置助手只读。|
+| POST | `/agents/{agent_id}/copy` | — | `Agent` · 201 | 从内置助手创建独立的自定义副本，后端分配新标识。|
+| PUT | `/agents/{agent_id}/visibility` | `{hidden}` | — | 启用或隐藏内置助手。隐藏当前新会话默认助手前需先更换默认选择。|
 | POST | `/agents/{agent_id}/flow/test` | `{message,provider?,model?,flow?}` | `FlowTestResult` · 200 | 提供 `flow` 时测试当前草稿图，省略时执行已保存的 FlowAgent。只读，不建会话。模型缺省沿用全局配置。 |
 | POST | `/agents/flow/test` | `{message,provider?,model?,flow}` | `FlowTestResult` · 200 | 测试尚未保存的流程。草稿图使用与保存相同的结构校验。 |
 | GET | `/config/prefs` | — | `{prefs, markdown_types, defaults}` | **界面偏好**（2026-11-01 起住服务器）。<br>**`markdown_types` 是语法清单的唯一权威**（`[{id,name,kind,sample}]`）—— 界面据此排开关，**不许前端另抄一张**（少一条就留个点不动的死开关，多一条就是个后端不认识的选项）。<br>`defaults` = 出厂值（界面"恢复默认"与前端缺省都读它）。<br>⚠ 文件坏了（未知类型 / 坏背景）**直接报错**，不悄悄回落全默认 —— 那等于"用户的开关自己全开了"而他一点线索都没有 |
@@ -1466,7 +1465,7 @@ Flow 的 `judge` 节点吃左侧 `state` 输入，节点配置里填 `provider`/
   被 Agent 引用的片段拒绝一并删。
 - 智能体列表五列：**名称 / 标识 / 类型 / 描述 / 是否默认**；类型是从当前配置派生的
   （酒馆预设 / 提示词计划 / 基础提示词），不是手填字段；描述是纯展示，不参与提示词。
-  `default_agent` 为空时按内置 `default` 画「是否默认」（前端不把空串当成“没有默认”）。
+  「设为默认」是新会话偏好。「内置助手」面板可启用、隐藏和复制随应用发布的两位助手；隐藏后从新选择中移除，已有会话保留原助手。
   **新建**是菜单二选一：传统智能体 / FlowAgent；FlowAgent 暂时只打开**「流程 / 基本」**
   （流程是最左、也是默认页；起标题/压缩等能力页签对 FlowAgent 关闭，高级能力暂不参与；
   传统 Agent 仍是「基本 / 系统提示词 / 能力」）。

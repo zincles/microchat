@@ -335,12 +335,17 @@ func TestMaterialStripsStateAndSendsTemplate(t *testing.T) {
 		t.Fatalf("prompt_version = %d", result.PromptVersion)
 	}
 	// 换个模板 ⇒ 指纹就变（"改一个字就变"）
-	agent := config.Agent{ID: h.session.AgentID, Abilities: map[string]config.AbilityToggle{
+	const agentID = "custom-compact"
+	agent := config.Agent{ID: agentID, Abilities: map[string]config.AbilityToggle{
 		abilities.Compact: {Prompt: new("另一套模板")},
 	}}
 	if err := config.SaveJSON(h.paths.Config("agents.json"), config.AgentsConfig{Agents: []config.Agent{agent}}); err != nil {
 		t.Fatal(err)
 	}
+	if err := h.store.SetSessionAgent(h.sessionID, agentID); err != nil {
+		t.Fatal(err)
+	}
+	h.session.AgentID = agentID
 	h.turn(t, "第三句")
 	if _, err := h.service.Compact(context.Background(), h.session, Request{Blocks: 1}); err != nil {
 		t.Fatal(err)

@@ -414,7 +414,7 @@ func (s *Service) assembleMessages(session model.Session, messages []model.Messa
 // Agent 绑定预设时，预设接管系统提示词，但最新用户消息片段仍独立追加。
 // 第二个返回值表示预设是否生效；第三个是最新用户消息的临时补充。
 func (s *Service) promptEntries(session model.Session, messages []model.Message, agents config.AgentsConfig, values map[string]string) ([]config.PromptEntry, bool, string) {
-	agent, ok := agents.Get(session.AgentID)
+	agent, ok := agents.Resolve(session.AgentID)
 	if !ok {
 		return nil, false, ""
 	}
@@ -457,7 +457,7 @@ func (s *Service) promptEntries(session model.Session, messages []model.Message,
 // prependState：这个会话的 Agent 开了 `prepend_state` 才往用户句首贴 `<current_state>`。
 // 缺省关（只有 RP 这类 Agent 需要；`nil` = 没写 = 关）。
 func (files *configSnapshot) prependState(session model.Session) bool {
-	agent, ok := files.agents.Get(session.AgentID)
+	agent, ok := files.agents.Resolve(session.AgentID)
 	return ok && agent.PrependState != nil && *agent.PrependState
 }
 

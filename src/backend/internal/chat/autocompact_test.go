@@ -22,11 +22,16 @@ func TestContextUsageFollowsToolHistoryThroughSummaryMerge(t *testing.T) {
 			channels.Providers = append(channels.Providers, config.Provider{ID: "fixture", Vendor: "xai", Protocol: string(protocol)})
 			h := newHarness(t, channels, "fixture", "grok-fixture")
 			writeChatConfig(t, h.configDir, config.ChatConfig{ModelContextTokens: 8192, CompactTriggerTokens: new(2000), CompactBlocks: 1, AutoCompact: true})
-			agent := config.Agent{ID: h.session.AgentID, SystemPrompt: "Archive.", PrependState: new(true),
+			const agentID = "archive"
+			agent := config.Agent{ID: agentID, SystemPrompt: "Archive.", PrependState: new(true),
 				Abilities: map[string]config.AbilityToggle{"compact": {Provider: new("dummy"), Model: new("dummy")}}}
 			if err := config.SaveJSON(h.configDir+"/agents.json", config.AgentsConfig{Agents: []config.Agent{agent}}); err != nil {
 				t.Fatal(err)
 			}
+			if err := h.store.SetSessionAgent(h.session.ID, agentID); err != nil {
+				t.Fatal(err)
+			}
+			h.session.AgentID = agentID
 			messages := []model.Message{
 				{Role: model.RoleUser, Content: "检索"},
 				{Role: model.RoleAssistant, Kind: model.MessageKindToolRun, Tools: []model.MessageTool{{Source: "client", ToolName: "lookup", ItemID: "c1",

@@ -55,18 +55,21 @@ func (b *dummySandbox) writeAgents(t *testing.T, doc string) {
 	if err := config.SaveJSON(path, parsed); err != nil {
 		t.Fatal(err)
 	}
+	if err := b.store.SetSessionAgent(b.sessionID, parsed.DefaultAgent); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // 能力的段追加在模板后面，顺序 = 列表顺序（用倒序造数据，顺序才证得出来）。
 func TestCompactTemplateAppendsAbilitySegments(t *testing.T) {
 	box := newDummySandbox(t)
 	box.writeAgents(t, `{
-		"default_agent": "default",
+		"default_agent": "fixture",
 		"segments": [
 			{"id": "终章", "text": "【终章】收尾要短。"},
 			{"id": "风格", "text": "【风格】用第二人称。"}
 		],
-		"agents": [{"id": "default", "name": "默认", "system_prompt": "你是助手。",
+		"agents": [{"id": "fixture", "name": "默认", "system_prompt": "你是助手。",
 			"abilities": {"compact": {"segments": ["终章", "风格"]}}}]
 	}`)
 	box.seedTurn(t, "第一句")
@@ -115,7 +118,6 @@ func TestCompactDefaultTemplateIsTheBuiltinSegment(t *testing.T) {
 
 	// 端到端：什么都不配 ⇒ 那一发的 system 消息 == 内置段正文
 	box := newDummySandbox(t)
-	box.writeAgents(t, `{"default_agent": "default", "agents": [{"id": "default", "name": "默认"}]}`)
 	box.seedTurn(t, "第一句")
 	box.seedTurn(t, "第二句")
 	box.seedTurn(t, "第三句")
@@ -129,9 +131,9 @@ func TestCompactDefaultTemplateIsTheBuiltinSegment(t *testing.T) {
 func TestCompactTemplateSegmentCanBePlacedExplicitly(t *testing.T) {
 	box := newDummySandbox(t)
 	box.writeAgents(t, `{
-		"default_agent": "default",
+		"default_agent": "fixture",
 		"segments": [{"id": "风格", "text": "【风格】用第二人称。"}],
-		"agents": [{"id": "default", "name": "默认",
+		"agents": [{"id": "fixture", "name": "默认",
 			"abilities": {"compact": {"segments": ["风格", "压缩提示词"]}}}]
 	}`)
 	box.seedTurn(t, "第一句")
@@ -169,8 +171,8 @@ func TestCompactRPPromptReplacesTheDefault(t *testing.T) {
 
 	box := newDummySandbox(t)
 	box.writeAgents(t, `{
-		"default_agent": "default",
-		"agents": [{"id": "default", "name": "默认",
+		"default_agent": "fixture",
+		"agents": [{"id": "fixture", "name": "默认",
 			"abilities": {"compact": {"segments": ["RP压缩提示词"]}}}]
 	}`)
 	box.seedTurn(t, "第一句")
@@ -191,9 +193,9 @@ func TestCompactRPPromptReplacesTheDefault(t *testing.T) {
 func TestCompactKeepsDefaultWhenOnlyPlainSegmentsAreChosen(t *testing.T) {
 	box := newDummySandbox(t)
 	box.writeAgents(t, `{
-		"default_agent": "default",
+		"default_agent": "fixture",
 		"segments": [{"id": "风格", "text": "【风格】用第二人称。"}],
-		"agents": [{"id": "default", "name": "默认",
+		"agents": [{"id": "fixture", "name": "默认",
 			"abilities": {"compact": {"segments": ["风格"]}}}]
 	}`)
 	box.seedTurn(t, "第一句")
@@ -213,9 +215,9 @@ func TestCompactKeepsDefaultWhenOnlyPlainSegmentsAreChosen(t *testing.T) {
 func TestCompactPromptOverrideComesFirst(t *testing.T) {
 	box := newDummySandbox(t)
 	box.writeAgents(t, `{
-		"default_agent": "default",
+		"default_agent": "fixture",
 		"segments": [{"id": "风格", "text": "【风格】用第二人称。"}],
-		"agents": [{"id": "default", "name": "默认",
+		"agents": [{"id": "fixture", "name": "默认",
 			"abilities": {"compact": {"prompt": "【自定义模板】照我说的压。", "segments": ["风格"]}}}]
 	}`)
 	box.seedTurn(t, "第一句")
@@ -249,11 +251,11 @@ func TestCompactTemplateWithoutSegmentsIsUnchanged(t *testing.T) {
 // 口径与 agent 的段一致：**写了不生效是最难查的一类问题**。
 func TestAgentWriteRejectsUnknownAbilitySegment(t *testing.T) {
 	box := newDummySandbox(t)
-	box.writeAgents(t, `{"default_agent": "default", "segments": [{"id": "在库", "text": "x"}],
-		"agents": [{"id": "default", "name": "默认"}]}`)
+	box.writeAgents(t, `{"default_agent": "fixture", "segments": [{"id": "在库", "text": "x"}],
+		"agents": [{"id": "fixture", "name": "默认"}]}`)
 
 	body := `{"abilities": {"compact": {"segments": ["不在库"]}}}`
-	recorder := call(box.server, "PATCH", "/api/v1/agents/default", body)
+	recorder := call(box.server, "PATCH", "/api/v1/agents/fixture", body)
 	if recorder.Code != http.StatusBadRequest {
 		t.Fatalf("引用不存在的段该 400，得到 %d：%s", recorder.Code, recorder.Body.String())
 	}
@@ -263,7 +265,7 @@ func TestAgentWriteRejectsUnknownAbilitySegment(t *testing.T) {
 
 	// 改成一个**在库的**段 ⇒ 200，且 GET 回得来（JSON 键 `segments` 别写错 —— 写错就静默丢失）
 	okBody := `{"abilities": {"compact": {"segments": ["在库"]}}}`
-	if recorder := call(box.server, "PATCH", "/api/v1/agents/default", okBody); recorder.Code != http.StatusOK {
+	if recorder := call(box.server, "PATCH", "/api/v1/agents/fixture", okBody); recorder.Code != http.StatusOK {
 		t.Fatalf("在库的段该 200，得到 %d：%s", recorder.Code, recorder.Body.String())
 	}
 	got := call(box.server, "GET", "/api/v1/agents", "")

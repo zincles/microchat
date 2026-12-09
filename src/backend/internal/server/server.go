@@ -105,6 +105,8 @@ func New(st *store.Store, paths config.Paths, chatService *chat.Service,
 	s.mux.HandleFunc("POST /api/v1/agents", s.createAgent)
 	s.mux.HandleFunc("PATCH /api/v1/agents/{agent_id}", s.updateAgent)
 	s.mux.HandleFunc("DELETE /api/v1/agents/{agent_id}", s.deleteAgent)
+	s.mux.HandleFunc("POST /api/v1/agents/{agent_id}/copy", s.copyAgent)
+	s.mux.HandleFunc("PUT /api/v1/agents/{agent_id}/visibility", s.setAgentVisibility)
 	// FlowAgent 编辑器的测试发送：只跑一次图，不建会话 / 不落库。
 	s.mux.HandleFunc("POST /api/v1/agents/{agent_id}/flow/test", s.testFlowAgent)
 	s.mux.HandleFunc("POST /api/v1/agents/flow/test", s.testDraftFlowAgent)
@@ -490,6 +492,13 @@ func (s *Server) newSessionSeed(w http.ResponseWriter, req sessionSeedReq, agent
 	}
 	if seed.AgentID == "" {
 		seed.AgentID = config.EffectiveDefaultAgent(agents, cfg)
+		if agents.IsAgentHidden(seed.AgentID) {
+			writeError(w, http.StatusBadRequest, "invalid", "默认智能体已隐藏，请先在对话设置中更换默认智能体")
+			return model.Session{}, false
+		}
+	} else if agents.IsAgentHidden(seed.AgentID) {
+		writeError(w, http.StatusBadRequest, "invalid", "智能体已隐藏，请先在智能体设置中启用")
+		return model.Session{}, false
 	}
 	if req.ThinkingLevel != nil {
 		level, ok := normalizeThinkingLevel(seed.Model, *req.ThinkingLevel)
@@ -590,8 +599,19 @@ func (s *Server) updateSession(w http.ResponseWriter, r *http.Request) {
 	if req.AgentID != nil {
 		config.AgentWrites.Lock()
 		defer config.AgentWrites.Unlock()
-		if _, ok := s.requireAgents(w); !ok {
+		agents, ok := s.requireAgents(w)
+		if !ok {
 			return
+		}
+		if agents.IsAgentHidden(*req.AgentID) {
+			current, ok := s.requireSession(w, r)
+			if !ok {
+				return
+			}
+			if current.AgentID != *req.AgentID {
+				writeError(w, http.StatusBadRequest, "invalid", "智能体已隐藏，请先在智能体设置中启用")
+				return
+			}
 		}
 	}
 	patch := store.SessionPatch{

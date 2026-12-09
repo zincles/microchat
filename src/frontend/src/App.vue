@@ -262,13 +262,20 @@ const draft = computed(() => selection.value?.kind === "draft");
 const draftPrefs = reactive<DraftPrefs>({ provider: "", model: "", modelSelected: false, agent: "", thinking_level: "", native_tools_disabled: [] });
 let draftId: string | null = uuidv7();
 const fallbackDraftAgent = shallowRef("");
+const draftAgent = computed(() => {
+  const id = draftPrefs.agent;
+  return id && !agentsLibrary.snapshot.value?.agents.some(agent => agent.id === id && agent.hidden) ? id : "";
+});
+watch(() => agentsLibrary.snapshot.value, () => {
+  if (draftPrefs.agent && !draftAgent.value) draftPrefs.agent = "";
+});
 const startupComposerKey = lastSessionId() || draftId;
 const composerKey = computed(() => selection.value?.id ?? startupComposerKey);
 const sessionInfo = computed<SessionInfo>(() => {
   if (!draft.value) return sessionsCache.value.find((item) => item.id === sessionID.value) ?? {};
   return {
     id: "", provider: draftPrefs.provider, model: draftPrefs.model,
-    agent_id: draftPrefs.agent || agentsLibrary.snapshot.value?.default_agent || fallbackDraftAgent.value,
+    agent_id: draftAgent.value || agentsLibrary.snapshot.value?.default_agent || fallbackDraftAgent.value,
     thinking_level: draftPrefs.thinking_level, native_tools_disabled: draftPrefs.native_tools_disabled,
   };
 });
@@ -281,7 +288,7 @@ function draftSessionRequest(id: string): CreateSessionRequest {
     id,
     provider: draftPrefs.provider || undefined,
     model: draftPrefs.model || undefined,
-    agent_id: draftPrefs.agent || undefined,
+    agent_id: draftAgent.value || undefined,
     thinking_level: draftPrefs.thinking_level || undefined,
     native_tools_disabled: draftPrefs.native_tools_disabled.length ? draftPrefs.native_tools_disabled : undefined,
   };
@@ -1165,7 +1172,7 @@ const { runCommand } = useCommands({
   fillModelSelect: () => fillModelSelect(true),
   listAgents: async () => {
     await refreshAgents();
-    return vueAgents.value;
+    return vueAgents.value.filter(agent => !agent.hidden);
   },
   compactNow,
   rerollNow: () => currentAgentIsFlow.value ? regenerateNow() : rerollNow(),

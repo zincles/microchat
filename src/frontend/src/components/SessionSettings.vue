@@ -37,8 +37,16 @@ const modelChoices = computed(() => groupModelsByProvider(models.snapshot.value 
   const option = modelOption(item);
   return { label: `${g.provider} / ${option.label}`, value: option.value };
 })));
-const agentChoices = computed(() => (props.agentsLibrary.snapshot.value?.agents ?? []).map(agentOption)
-  .map((agent) => ({ label: agent.label, value: agent.id })));
+const agentChoices = computed(() => (props.agentsLibrary.snapshot.value?.agents ?? [])
+  .filter(agent => !agent.hidden || agent.id === info.value?.agent_id)
+  .map(agent => {
+    const { label, id } = agentOption(agent);
+    return {
+      label: agent.hidden ? `${label}（已隐藏）` : label,
+      value: id,
+      props: { disabled: !!agent.hidden },
+    };
+  }));
 
 async function load(): Promise<void> {
   const sid = props.sessionId;

@@ -286,7 +286,7 @@ test("设置移动端：表格行变卡片，字段标签来自 data-label", () 
 // 设置界面控件（2026-11-06 用户定）：可见按钮/下拉/多行输入全部 Vuetify；
 // 只允许保留隐藏的 file input（原生文件框的触发器是 VBtn）。
 test("设置界面：可见控件全部 Vuetify，旧 ToggleSwitch/TabBar 已删", () => {
-  const files = ["SettingsModal", "AgentEditor", "ProviderEditor", "SegmentEditor", "SegmentList", "AppearancePane", "SessionSettings", "SessionManagementPane"];
+  const files = ["SettingsModal", "BuiltinAgentsPanel", "AgentEditor", "ProviderEditor", "SegmentEditor", "SegmentList", "AppearancePane", "SessionSettings", "SessionManagementPane"];
   for (const f of files) {
     const code = readSource(`components/${f}.vue`)
       .replace(/<!--[\s\S]*?-->/g, "")

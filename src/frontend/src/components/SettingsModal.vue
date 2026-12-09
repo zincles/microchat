@@ -3,10 +3,10 @@
 import { ref, shallowRef, reactive, computed, nextTick, useTemplateRef, watch, onMounted, onUnmounted } from "vue";
 import { VTab, VTabs, VTabsWindow, VTabsWindowItem, VSwitch, VBtn, VTextField, VSelect, VTable, VMenu, VList, VListItem } from "vuetify/components";
 import AgentEditor from "./AgentEditor.vue";
+import BuiltinAgentsPanel from "./BuiltinAgentsPanel.vue";
 import AppearancePane from "./AppearancePane.vue";
 import SegmentEditor from "./SegmentEditor.vue";
 import assistantPreset from "../../presets/assistant.json";
-import rpPreset from "../../presets/rp-agent.json";
 import ProviderEditor from "./ProviderEditor.vue";
 import ModelRulesEditor from "./ModelRulesEditor.vue";
 import type { AgentTemplate } from "./AgentEditor.vue";
@@ -126,6 +126,7 @@ const agents = computed(() => {
   return source.map((agent) => pending.renames.reduce((current, rename) => remapSegmentReferences(current, rename.oldId, rename.newId), agent));
 });
 const segmentsLib = computed(() => props.agentsLibrary.snapshot.value?.segments ?? []);
+const builtinAgentsOpen = ref(false);
 const editAgent = ref<Agent | "new" | null>(null);
 const agentTemplate = ref<AgentTemplate | null>(null);
 const editorReloadKey = ref(0);
@@ -176,7 +177,7 @@ function focusRequestedAgent(): void {
   const target = agents.value.find((agent) => agent.id === pendingAgentFocus);
   if (!target) return;
   pendingAgentFocus = "";
-  editExistingAgent(target);
+  openAgent(target);
 }
 watch(() => props.focusAgentId, (id) => {
   pendingAgentFocus = id;
@@ -188,9 +189,20 @@ function startNewAgent(kind: "prompt" | "flow"): void {
   agentTemplate.value = null;
   editAgent.value = "new";
 }
-function editExistingAgent(agent: Agent): void {
+function openAgent(agent: Agent): void {
+  if (agent.builtin) {
+    closeAgentEditor();
+    builtinAgentsOpen.value = true;
+    return;
+  }
   agentTemplate.value = null;
   editAgent.value = agent;
+}
+function onBuiltinAgentCopied(agent: Agent): void {
+  if (!builtinAgentsOpen.value || tab.value !== "agent") return;
+  builtinAgentsOpen.value = false;
+  agentCopyStatus.value = `已创建副本「${agent.name}」`;
+  openAgent(agent);
 }
 function closeAgentEditor(): void {
   editAgent.value = null;
@@ -201,7 +213,7 @@ function reloadAgentEditor(): void {
 		closeAgentEditor();
 		return;
 	}
-	editAgent.value = remoteEditedAgent.value;
+	openAgent(remoteEditedAgent.value);
 	editorReloadKey.value++;
 }
 
@@ -241,7 +253,7 @@ async function copyPromptSegment(segment: Segment): Promise<void> {
 }
 
 async function copyAgent(agent: Agent): Promise<void> {
-  if (!reads.agents.ready || pendingAgentCopies.has(agent.id)) return;
+  if (agent.builtin || !reads.agents.ready || pendingAgentCopies.has(agent.id)) return;
   pendingAgentCopies.add(agent.id);
   agentCopyStatus.value = "";
   try {
@@ -262,7 +274,7 @@ async function copyAgent(agent: Agent): Promise<void> {
     const created = await api.createAgent(copy);
     agentCopyStatus.value = `已创建副本「${created.name}」`;
     await onLibrarySaved("agent");
-    editExistingAgent(created);
+    openAgent(created);
   } catch (e) { agentCopyStatus.value = `复制失败：${errMsg(e)}`; }
   finally { pendingAgentCopies.delete(agent.id); }
 }
@@ -690,16 +702,13 @@ async function onLibrarySaved(page: "agent" | "prompt"): Promise<void> {
 	finally { libraryRefreshes[page]--; }
 }
 
-// 预设模板（随 git 走：presets/*.json）：长提示词不硬编码，前端不存第二份真相。
+// 通用助手模板只提供创建自定义智能体的初始内容。
 const presetPick = ref("");
-function presetNew(value?: unknown): void {
-  const kind = value === undefined ? presetPick.value : String(value ?? "");
+function presetNew(value: string | null): void {
   presetPick.value = "";
-  if (!kind) return;
-  // 名字清空等你起；其余（提示词/prepend/能力）照模板带。
-  const src = kind === "rp" ? rpPreset : assistantPreset;
+  if (value !== "assistant") return;
   newAgentKind.value = "prompt";
-  agentTemplate.value = { ...src, name: "" };
+  agentTemplate.value = { ...assistantPreset, name: "" };
   editAgent.value = "new";
 }
 
@@ -710,14 +719,11 @@ const modelOpts = computed(() => modelChoicesFor(modelGroups.value, defaults.val
 const titleSelectOptions = computed(() => [{ label: "使用当前模型", value: "" }, ...titleModelOptions.value]);
 const providerSelectOptions = computed(() => [{ label: "内置默认（本地示例）", value: "" }, ...providerOpts.value]);
 const modelSelectOptions = computed(() => [{ label: "内置默认（本地示例）", value: "" }, ...modelOpts.value]);
-const agentSelectOptions = computed(() => [
-  { label: "内置默认", value: "" },
-  ...agents.value.map((a) => ({ label: a.name || a.id, value: a.id })),
-]);
+const agentSelectOptions = computed(() => agents.value.filter((a) => !a.hidden)
+  .map((a) => ({ label: a.name || a.id, value: a.id })));
 const presetOptions = [
   { label: "从模板创建…", value: "" },
   { label: "通用助手", value: "assistant" },
-  { label: "角色扮演助手", value: "rp" },
 ];
 
 function readProviderList(): Promise<void> {
@@ -799,6 +805,10 @@ const segmentEditor = useTemplateRef<InstanceType<typeof SegmentEditor>>("segmen
 const providerEditor = useTemplateRef<InstanceType<typeof ProviderEditor>>("providerEditor");
 const globalRules = useTemplateRef<InstanceType<typeof ModelRulesEditor>>("globalRules");
 function handleAppBack(): void {
+  if (builtinAgentsOpen.value) {
+    builtinAgentsOpen.value = false;
+    return;
+  }
   const target = settingsBackTarget({
     page: tab.value, direct: !!props.only, inspector: !!inspectingPreset.value,
     agentEditor: !!editAgent.value, segmentEditor: !!editSeg.value,
@@ -996,6 +1006,7 @@ defineExpose({ handleAppBack });
             <div class="panel-head">
               <h3>智能体</h3>
               <span class="head-btns">
+                <VBtn variant="text" size="small" type="button" aria-haspopup="dialog" @click="builtinAgentsOpen = true">内置助手</VBtn>
                 <VBtn variant="text" size="small" type="button" :loading="importingCartridge" :disabled="importingCartridge" @click="cartridgeInput?.click()" title="导入智能体文件（JSON；提示词片段会一起带进来）">导入智能体…</VBtn>
                 <input ref="cartridgeInput" type="file" accept=".json" hidden @change="importCartridge" />
                 <VMenu location="bottom end" origin="top end">
@@ -1017,11 +1028,13 @@ defineExpose({ handleAppBack });
             <RequestLoading v-if="libraryRefreshes.agent && !importingCartridge" label="刷新智能体列表…" />
             <ul v-if="agents.length" id="agent-list" class="settings-list" aria-label="智能体">
               <li v-for="a in agents" :key="a.id" class="settings-list-row">
-                <VBtn type="button" variant="text" class="settings-list-entry manage-entry" @click="editExistingAgent(a)">
+                <VBtn type="button" variant="text" class="settings-list-entry manage-entry" :aria-haspopup="a.builtin ? 'dialog' : undefined" @click="openAgent(a)">
                   <span class="settings-list-copy">
                     <span class="manage-meta manage-name">
                       <strong>{{ a.name || a.id }}</strong>
                       <span v-if="a.id === curDefault" class="manage-default">默认</span>
+                      <span v-if="a.builtin">内置 · 只读</span>
+                      <span v-if="a.hidden">已隐藏</span>
                     </span>
                     <span class="manage-meta">
                       <code>{{ a.id }}</code>
@@ -1031,7 +1044,7 @@ defineExpose({ handleAppBack });
                   </span>
                   <span class="settings-list-chevron" aria-hidden="true" v-html="ICONS.chevronRight"></span>
                 </VBtn>
-                <div class="manage-actions">
+                <div v-if="!a.builtin" class="manage-actions">
                   <VBtn variant="text" size="small" type="button" :loading="pendingAgentCopies.has(a.id)" :disabled="pendingAgentCopies.has(a.id)" :aria-label="`复制 ${a.name || a.id}`" @click.stop="copyAgent(a)">复制</VBtn>
                 </div>
               </li>
@@ -1174,6 +1187,12 @@ defineExpose({ handleAppBack });
       </div>
       </div>
     </div>
+    <BuiltinAgentsPanel
+      v-if="tab === 'agent' && builtinAgentsOpen"
+      :agents-library="agentsLibrary"
+      @close="builtinAgentsOpen = false"
+      @copied="onBuiltinAgentCopied"
+    />
     <TavernInspector
       v-if="tab === 'tavern' && inspectingPreset"
       :key="inspectingPreset.id"

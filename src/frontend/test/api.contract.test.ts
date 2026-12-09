@@ -73,6 +73,19 @@ test("提示词段接口形状：路径 / 方法 / 副本 id", async () => {
   assert.deepEqual(JSON.parse(String(seen[1].opts.body)), { id: "from-st-copy" });
 });
 
+test("内置智能体复制使用空请求体，隐藏接受 200 空响应", async () => {
+  const copy = { id: "copy-id", name: "RolePlayer（副本）", system_prompt: "prompt" };
+  const { api, seen } = captureRequests((url) => url.endsWith("/copy")
+    ? Response.json(copy, { status: 201 })
+    : new Response(null, { status: 200 }));
+  assert.deepEqual(await api.copyAgent("roleplayer"), copy);
+  await api.setAgentVisibility("roleplayer", true);
+  assert.deepEqual(seen.map(({ url, opts }) => [url, opts.method, opts.body]), [
+    [`${BASE}/agents/roleplayer/copy`, "POST", undefined],
+    [`${BASE}/agents/roleplayer/visibility`, "PUT", JSON.stringify({ hidden: true })],
+  ]);
+});
+
 test("draftOutgoing 保留草稿的模型、思考和工具开关，也允许省略配置", async () => {
   const { api, seen } = captureRequests();
   const id = "0198ba3c-1234-7abc-8def-0123456789ab";

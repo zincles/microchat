@@ -43,7 +43,7 @@ const (
 // 三级自上而下，落空就往上弹，**永不返回空串**：
 //
 //	会话自己写了（去空白后非空）⇒ 它的（整段覆盖），来源 PromptFromSession
-//	会话的 agent（`agents.json` 里真有这一条）拼装后非空 ⇒ agent 的，来源 PromptFromAgent
+//	会话的 agent 拼装后非空 ⇒ agent 的，来源按是否为内置智能体区分
 //	其余（agent 悬空 / 没写 / 只写了空白）⇒ `config.BuiltinDefaultAgent().SystemPrompt`，来源 PromptFromBuiltin
 //
 // "只写了空白" 与 "没写" 同待遇 —— 与 `<state>` 的"空值就是清掉"一个口径。
@@ -52,10 +52,11 @@ func ResolveSystemPrompt(session model.Session, agents config.AgentsConfig) (str
 	if own := strings.TrimSpace(session.SystemPrompt); own != "" {
 		return own, PromptFromSession
 	}
-	// 只用文件里**真有**的那条：`Resolve` 会把内置默认补进来，
-	// 那会把 builtin 那一级伪装成 agent 的（来源就报错了）⇒ 这里用 `Get`。
-	if agent, ok := agents.Get(session.AgentID); ok {
+	if agent, ok := agents.Resolve(session.AgentID); ok {
 		if prompt := AssembleSystemPrompt(agent, agents); strings.TrimSpace(prompt) != "" {
+			if config.IsBuiltinAgent(agent.ID) {
+				return prompt, PromptFromBuiltin
+			}
 			return prompt, PromptFromAgent
 		}
 	}
