@@ -768,7 +768,7 @@ const {
 
 const {
   messageEditTarget, summaryEditTarget, compactStarting, undoSummaryAction, summaryCandidateAction,
-  messageDeletionRequests, openMessageEditor, openSummaryEdit, onMessageEdited, onSummaryEdited,
+  messageDeletionRequests, openMessageEditor, openSummaryEdit, onMessageEdited, onSummaryEdited, messageEditSendable,
   onBubbleEdit, onBubbleDelete, deleteMessagesFlow, compactNow, undoSummary, runSummaryCandidate, resetHistoryActions,
 } = useHistoryActions({
   api, toast, askConfirm,
@@ -777,7 +777,8 @@ const {
   markHistoryChanged: () => { localRev++; },
   isFlow: () => currentAgentIsFlow.value,
   loadingSession, vueMessages, applyMessageDeletion, reloadWindow, reloadWindowKeepingScroll,
-  refreshContext, refreshRerolls, refreshTasks, rerollNow, regenerateNow, summaryRefresh, summaryVersion,
+  refreshContext, refreshRerolls, refreshTasks, canContinue: () => canContinue.value, resend,
+  rerollNow, regenerateNow, summaryRefresh, summaryVersion,
 });
 const rerollingId = computed(() => rerollStarting.value || (rerollState.value.running ? rerollState.value.target_message_id : null));
 // 渲染行：气泡（带编号）+ 被顶层摘要折起来的卡（口径见 utils/chatrows.ts）。
@@ -1826,6 +1827,8 @@ onUnmounted(() => {
       :message="messageEditTarget.message"
       :start-with-reasoning="messageEditTarget.startWithReasoning"
       :rerollable="messageEditTarget.rerollable"
+      :sendable="messageEditSendable"
+      :send-blocked="!canContinue"
       :flow="currentAgentIsFlow"
       @close="messageEditTarget = null"
       @saved="onMessageEdited"

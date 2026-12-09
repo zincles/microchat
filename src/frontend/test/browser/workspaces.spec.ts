@@ -1,4 +1,5 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import type { Message } from "../../src/api/types.ts";
 
 async function openSidebar(page: Page): Promise<void> {
   if (await page.locator("#sessions-bar").evaluate(el => el.hasAttribute("inert"))) {
@@ -148,4 +149,54 @@ test("请求体覆盖的迟到回执保留另一会话的未保存输入", async
   expect(sessions.find((s: { id: string }) => s.id === nextId).request_overrides).toEqual({ temperature: 0.73 });
   await panel.getByRole("button", { name: "关闭上下文与任务" }).click();
   await expect(page.getByRole("button", { name: "上下文占用与后台任务" })).toBeFocused();
+});
+
+test("编辑尾条用户输入可以保存并发送，已有回复时可以保存并重摇", async ({ page, request }, info) => {
+  const title = `编辑输入 ${info.project.name}`;
+  const id = await importSession(request, title);
+  const session = `/api/v1/sessions/${id}`;
+  async function messages(): Promise<Message[]> {
+    const response = await request.get(`${session}/messages`);
+    expect(response.ok()).toBe(true);
+    return response.json();
+  }
+  const [original] = await messages();
+  await page.goto("/");
+  await selectSession(page, title);
+  const user = page.locator(".msg-wrap.user", { has: page.getByRole("button", { name: "编辑消息", exact: true }) });
+  const dialog = page.getByRole("dialog", { name: "编辑 Prompt" });
+  const input = dialog.getByRole("textbox", { name: "Prompt" });
+  const save = dialog.getByRole("button", { name: "保存", exact: true });
+  const send = dialog.getByRole("button", { name: "保存并发送", exact: true });
+  const reroll = dialog.getByRole("button", { name: "保存并重摇", exact: true });
+
+  await user.getByRole("button", { name: "编辑消息", exact: true }).click();
+  await expect(send).toBeEnabled();
+  await expect(reroll).toHaveCount(0);
+  await input.fill("只改正文");
+  await save.click();
+  await expect(dialog).toBeHidden();
+  expect(await messages()).toMatchObject([{ id: original.id, role: "user", content: "只改正文" }]);
+
+  await user.getByRole("button", { name: "编辑消息", exact: true }).click();
+  await input.fill("用新正文发送");
+  const accepted = page.waitForResponse(response => response.url().endsWith(`${session}/resend`) && response.request().method() === "POST");
+  await send.click();
+  expect((await accepted).status()).toBe(202);
+  await expect(page.locator(".msg.assistant .text")).toHaveText("（测试用空模型）");
+  await expect.poll(async () => (await messages()).map(({ role }) => role)).toEqual(["user", "assistant"]);
+  const [sent, reply] = await messages();
+  expect(sent).toMatchObject({ id: original.id, content: "用新正文发送" });
+
+  await user.getByRole("button", { name: "编辑消息", exact: true }).click();
+  await expect(save).toBeEnabled();
+  await expect(send).toHaveCount(0);
+  await input.fill("用新正文重摇");
+  const switched = page.waitForResponse(response => response.url().endsWith(`${session}/reroll-message/switch`) && response.request().method() === "POST");
+  await reroll.click();
+  expect((await switched).ok()).toBe(true);
+  expect(await messages()).toMatchObject([
+    { id: original.id, role: "user", content: "用新正文重摇" },
+    { id: reply.id, role: "assistant" },
+  ]);
 });

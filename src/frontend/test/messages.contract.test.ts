@@ -282,7 +282,6 @@ test("消息编辑：应用内模态，不就地改气泡", () => {
   assert.match(modal, /ICONS\.maximize/, "全屏按钮没有图标");
   assert.ok(!/requestFullscreen|document\.fullscreenElement|fullscreenchange/.test(modal),
     "还在用浏览器 Fullscreen API（会占整块屏幕）");
-  assert.match(modal, /@click="save\(true\)"/, "「保存并重摇」没走带 reroll 的保存");
   assert.match(modal, /<VCardActions[^>]*class="message-edit-foot"/, "保存/退出没有 Vuetify 底栏");
   assert.match(history, /editRerollTarget\(vueMessages\.value, mid\)/, "没有判断这条编辑后能不能重摇");
   assert.match(history, /rerollable: !!rerollTargetId/, "没有把可重摇状态带给编辑器");

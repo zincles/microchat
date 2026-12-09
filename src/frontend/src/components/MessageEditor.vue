@@ -12,7 +12,8 @@ import { VBtn, VBtnToggle, VCard, VCardActions, VCardText, VCardTitle, VDialog, 
 import CloseButton from "./CloseButton.vue";
 import { messageEditorPrefs, saveMessageEditorPrefs, sharedApi } from "../utils/prefs.ts";
 import { ICONS } from "../assets/icons.ts";
-import type { EditMessageRequest, Message } from "../api/types.ts";
+import type { EditMessageRequest } from "../api/types.ts";
+import type { MessageEditFollowUp, MessageEditResult } from "../types/app.ts";
 
 interface EditableMessage {
   id: string;
@@ -27,6 +28,8 @@ const props = withDefaults(defineProps<{
   message: EditableMessage;
   startWithReasoning?: boolean;
   rerollable?: boolean;
+  sendable?: boolean;
+  sendBlocked?: boolean;
   flow?: boolean;
 }>(), {
   rerollable: false,
@@ -34,7 +37,7 @@ const props = withDefaults(defineProps<{
 });
 const emit = defineEmits<{
   close: [];
-  saved: [payload: { sessionId: string; messageId: string; reroll: boolean; message?: Message }];
+  saved: [payload: MessageEditResult];
 }>();
 // 草稿只对应打开时的消息。即使父组件复用实例，也不能把旧草稿写到新目标。
 const identity = { sessionId: props.sessionId, messageId: props.message.id };
@@ -48,7 +51,7 @@ const part = ref<"content" | "reasoning">(canEditReasoning && (props.startWithRe
 const original = { content: props.message.content ?? "", reasoning: props.message.reasoning ?? "" };
 const draft = reactive({ ...original });
 const status = ref("");
-const busy = ref<"save" | "reroll" | null>(null);
+const busy = ref<"save" | MessageEditFollowUp | null>(null);
 const expanded = ref(prefs.fullscreen);
 const label = computed(() => part.value === "reasoning" ? "思考" : props.message.role === "user" ? "Prompt" : "正文");
 const heading = props.message.role === "user" ? "编辑 Prompt" : "编辑消息";
@@ -68,21 +71,21 @@ function toggleExpanded(): void {
   saveMessageEditorPrefs({ fullscreen: expanded.value });
 }
 function close(): void { open.value = false; }
-async function save(reroll = false): Promise<void> {
+async function save(followUp?: MessageEditFollowUp): Promise<void> {
   if (busy.value || !open.value || props.sessionId !== identity.sessionId || props.message.id !== identity.messageId) return;
   const body: EditMessageRequest = {};
   if (draft.content !== original.content) body.content = draft.content;
   if (canEditReasoning && draft.reasoning !== original.reasoning) body.reasoning = draft.reasoning;
   if (body.content === undefined && body.reasoning === undefined) {
-    if (reroll) emit("saved", { ...identity, reroll: true });
+    if (followUp) emit("saved", { ...identity, followUp });
     else close();
     return;
   }
-  busy.value = reroll ? "reroll" : "save";
+  busy.value = followUp ?? "save";
   status.value = "";
   try {
     const updated = await api.editMessage(identity.sessionId, identity.messageId, body);
-    emit("saved", { ...identity, reroll, message: updated });
+    emit("saved", { ...identity, followUp, message: updated });
   } catch (e: unknown) {
     status.value = `保存失败：${e instanceof Error ? e.message : String(e)}`;
   } finally {
@@ -139,8 +142,9 @@ onMounted(() => {
       <VCardActions class="message-edit-foot">
         <span class="status" role="status">{{ status }}</span>
         <VBtn variant="text" size="small" @click="close">取消</VBtn>
-        <VBtn color="primary" variant="flat" size="small" :disabled="!!busy" :loading="busy === 'save'" @click="save(false)">保存</VBtn>
-        <VBtn v-if="rerollable" variant="tonal" size="small" :disabled="!!busy" :loading="busy === 'reroll'" @click="save(true)">{{ flow ? "保存并重新生成" : "保存并重摇" }}</VBtn>
+        <VBtn color="primary" variant="flat" size="small" :disabled="!!busy" :loading="busy === 'save'" @click="save()">保存</VBtn>
+        <VBtn v-if="sendable" variant="tonal" size="small" :disabled="!!busy || sendBlocked" :loading="busy === 'resend'" @click="save('resend')">保存并发送</VBtn>
+        <VBtn v-else-if="rerollable" variant="tonal" size="small" :disabled="!!busy" :loading="busy === 'reroll'" @click="save('reroll')">{{ flow ? "保存并重新生成" : "保存并重摇" }}</VBtn>
       </VCardActions>
     </VCard>
   </VDialog>

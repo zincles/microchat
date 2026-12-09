@@ -1,9 +1,9 @@
-import { ref, shallowRef, reactive, type Ref } from "vue";
+import { computed, ref, shallowRef, reactive, type Ref } from "vue";
 import type { createApi } from "../api/client.ts";
-import type { DeletionPlan, Message } from "../api/types.ts";
+import type { DeletionPlan } from "../api/types.ts";
 import { editRerollTarget, type ChatSummary } from "../utils/chatrows.ts";
 import { deletionPlanSummary } from "../utils/format.ts";
-import { errCode, errText, type AppRow, type ConfirmOptions, type EditableSummary } from "../types/app.ts";
+import { errCode, errText, type AppRow, type ConfirmOptions, type EditableSummary, type MessageEditResult } from "../types/app.ts";
 
 type ConfirmText = (plan: DeletionPlan) => string;
 
@@ -23,6 +23,8 @@ interface HistoryActionsDeps {
   refreshContext: (id: string) => void;
   refreshRerolls: () => void;
   refreshTasks: () => void;
+  canContinue: () => boolean;
+  resend: () => Promise<void>;
   rerollNow: (id: string) => Promise<void>;
   regenerateNow: (id: string) => Promise<void>;
   summaryRefresh: (id: string) => Promise<void>;
@@ -32,7 +34,7 @@ interface HistoryActionsDeps {
 export function useHistoryActions({
   api, toast, askConfirm, getSessionID, getEpoch, markHistoryChanged, isFlow,
   loadingSession, vueMessages, applyMessageDeletion, reloadWindow, reloadWindowKeepingScroll,
-  refreshContext, refreshRerolls, refreshTasks, rerollNow, regenerateNow, summaryRefresh, summaryVersion,
+  refreshContext, refreshRerolls, refreshTasks, canContinue, resend, rerollNow, regenerateNow, summaryRefresh, summaryVersion,
 }: HistoryActionsDeps) {
   const compactStarting = shallowRef(false);
   const undoSummaryAction = shallowRef<{ id: string; loading: boolean } | null>(null);
@@ -49,6 +51,17 @@ export function useHistoryActions({
     rerollable: boolean;
     rerollTargetId: string | null;
   } | null>(null); // 编辑中的消息（MessageEditor 模态）
+
+  function isUnansweredTail(id: string): boolean {
+    // 流式占位与错误提示没有存档 ID，尾条以实际消息为准。
+    const tail = vueMessages.value.findLast(row => !!row.messageId);
+    return tail?.role === "user" && tail.messageId === id;
+  }
+
+  const messageEditSendable = computed(() => {
+    const target = messageEditTarget.value;
+    return !!target && isUnansweredTail(target.message.id);
+  });
 
   // 打开消息编辑器（新窗口，2026-11-02 用户定）：不再在气泡里就地换 textarea。
   // message 可以是消息列里的行，也可以是 /edit 从 vueMessages 里挑的原对象。
@@ -159,7 +172,7 @@ export function useHistoryActions({
     refreshContext(target.sessionId);
     toast(loaded ? "摘要已改" : "摘要已保存，但未能刷新历史", loaded ? "ok" : "error");
   }
-  async function onMessageEdited(result: { sessionId: string; messageId: string; message?: Message; reroll: boolean }): Promise<void> {
+  async function onMessageEdited(result: MessageEditResult): Promise<void> {
     const target = messageEditTarget.value;
     if (!target || target.openedAt !== getEpoch() || target.sessionId !== result.sessionId ||
         getSessionID() !== result.sessionId || target.message.id !== result.messageId) return;
@@ -181,7 +194,22 @@ export function useHistoryActions({
     if (target.openedAt !== getEpoch() || getSessionID() !== sid) return;
     refreshContext(sid);
     if (!loaded) { toast("消息已保存，但未能刷新历史", "error"); return; }
-    if (result.reroll && target.rerollTargetId) {
+    if (result.followUp === "resend") {
+      if (!isUnansweredTail(result.messageId)) {
+        toast("消息已保存，会话末尾已变化，未发送", "error");
+        return;
+      }
+      if (!canContinue()) {
+        toast("消息已保存，当前会话正忙，未发送", "error");
+        return;
+      }
+      try { await resend(); }
+      catch (err) {
+        if (target.openedAt === getEpoch()) toast(`消息已保存，发送失败：${errText(err)}`, "error");
+      }
+      return;
+    }
+    if (result.followUp === "reroll" && target.rerollTargetId) {
       if (editRerollTarget(vueMessages.value, result.messageId) !== target.rerollTargetId) {
         toast("消息已保存，会话末尾已变化，未重新生成", "error");
         return;
@@ -290,7 +318,7 @@ export function useHistoryActions({
 
   return {
     messageEditTarget, summaryEditTarget, compactStarting, undoSummaryAction, summaryCandidateAction,
-    messageDeletionRequests, openMessageEditor, openSummaryEdit, onMessageEdited, onSummaryEdited,
+    messageDeletionRequests, openMessageEditor, openSummaryEdit, onMessageEdited, onSummaryEdited, messageEditSendable,
     onBubbleEdit, onBubbleDelete, deleteMessagesFlow, compactNow, undoSummary, runSummaryCandidate, resetHistoryActions,
   };
 }
