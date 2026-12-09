@@ -66,7 +66,7 @@ type Config struct {
 	Chat     ChatConfig     `json:"chat"`
 	// ModelDefineRules：**用户**规则（按模型 raw id 覆写展示/能力画像，2026-11-07）。
 	// 模型行会被刷新删掉，规则不会；它不执行代码，也不改 wire 协议。
-	// 系统内置规则住 builtin_model_rules.json，不写在这里；内置与用户规则合并生效。
+	// 系统内置规则随版本发布，与用户规则分开存放、按层生效。
 	ModelDefineRules []ModelDefineRule `json:"model_define_rules,omitempty"`
 	// DisabledBuiltinModelRules：被用户停用的系统内置规则 id（只读规则只能启停）。
 	DisabledBuiltinModelRules []string `json:"disabled_builtin_model_rules,omitempty"`
@@ -141,7 +141,7 @@ func LoadConfig(paths Paths) (Config, error) {
 		return config, err
 	}
 	// 旧配置里可能把系统内置规则也存进了 model_define_rules（升级前它们是普通规则）。
-	// 内置规则现在由 builtin_model_rules.json 提供；同 id 的用户项丢掉，避免重复/可编辑副本。
+	// 丢掉同 ID 的旧副本，避免重复规则和可编辑的内置规则副本。
 	config.ModelDefineRules = dropBuiltinRuleIDs(config.ModelDefineRules)
 	config.ApplyDefaults()
 	if err := ValidateModelDefineRules(config.ModelDefineRules); err != nil {

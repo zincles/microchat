@@ -10,7 +10,7 @@ import ComposerAction from "./ComposerAction.vue";
 import ModelPicker from "./ModelPicker.vue";
 import ToolbarMenu from "./ToolbarMenu.vue";
 import type { ConfirmOptions } from "../types/app.ts";
-import { modelKey, modelLabel, parseModelKey, providerDisplayName, type ModelGroup } from "../utils/format.ts";
+import { IMAGE_FAMILY_LABELS, modelKey, modelLabel, modelOption, parseModelKey, providerDisplayName, type ModelGroup } from "../utils/format.ts";
 import { apiBase, sharedApi } from "../utils/prefs.ts";
 
 const props = defineProps<{
@@ -34,23 +34,6 @@ const emit = defineEmits<{
 }>();
 const tab = defineModel<"work" | "gallery">("tab", { required: true });
 
-const familyOptions = [
-  { title: "GPT Image", value: "gpt-image" },
-  { title: "Grok Image", value: "grok-image" },
-] as const;
-const officialModels: Record<ImageFamily, string[]> = {
-  "gpt-image": [
-    "gpt-image-2.6-flare",
-    "gpt-image-2.6-sunburst",
-    "gpt-image-2.5-flare",
-    "gpt-image-2.5-sunburst",
-  ],
-  "grok-image": ["grok-imagine-image-2.0"],
-};
-const imageModelPatterns: Record<ImageFamily, RegExp> = {
-  "gpt-image": /(?:^|\/)gpt-image(?:[-.][a-z\d]+)*$/i,
-  "grok-image": /(?:^|\/)grok-imagine-image(?:[-.][a-z\d]+)*$/i,
-};
 const sizes = [
   { title: "自动", value: "auto" },
   { title: "方形 · 1024 × 1024", value: "1024x1024" },
@@ -100,59 +83,43 @@ let variantRequest = 0;
 const previewError = shallowRef(false);
 let providerRefresh = 0;
 
-function channelFamily(vendor?: string): ImageFamily | undefined {
-  if (vendor === "openai") return "gpt-image";
-  if (vendor === "xai") return "grok-image";
-}
-
-function imageFamilyOf(id: string): ImageFamily | undefined {
-  if (/[-.](?:chat|video)(?=[-.]|$)/i.test(id.split("/").at(-1) ?? "")) return;
-  if (imageModelPatterns["gpt-image"].test(id)) return "gpt-image";
-  if (imageModelPatterns["grok-image"].test(id)) return "grok-image";
-}
-
-const providerOptions = computed(() => providers.value.map((provider) => ({
+const availableProviders = computed(() => providers.value.filter((provider) => !provider.disabled && provider.image_families?.length));
+const providerOptions = computed(() => availableProviders.value.map((provider) => ({
   title: providerDisplayName(provider),
   value: provider.id,
 })));
-const selectedProvider = computed(() => providers.value.find((provider) => provider.id === draft.provider));
-const nativeFamily = computed(() => channelFamily(selectedProvider.value?.vendor));
-const compatibleProvider = computed(() => selectedProvider.value && (!nativeFamily.value || nativeFamily.value === draft.family));
-const manualProvider = computed(() => providers.value.find((provider) => provider.id === manualModel.provider));
-const selectedModel = computed(() => draft.provider && draft.model ? modelKey(draft.provider, draft.model) : "");
-const modelGroups = computed<ModelGroup[]>(() => providers.value.map((provider) => {
-  const family = channelFamily(provider.vendor);
-  const ids = new Map<string, ImageFamily>();
-  for (const option of familyOptions) {
-    if (!family || family === option.value) {
-      for (const id of officialModels[option.value]) ids.set(id, option.value);
-    }
-  }
-  const discovered = new Map((provider.models ?? []).map((model) => [model.upstream_id, model]));
-  for (const id of discovered.keys()) {
-    const detected = imageFamilyOf(id);
-    if (detected && (!family || family === detected)) ids.set(id, detected);
-  }
-  // 手动输入的网关别名也作为当前选项显示，保留它实际使用的请求格式。
-  if (provider.id === draft.provider && draft.model && compatibleProvider.value) ids.set(draft.model, draft.family);
-  return {
+const selectedProvider = computed(() => availableProviders.value.find((provider) => provider.id === draft.provider));
+const compatibleProvider = computed(() => selectedProvider.value?.image_families?.includes(draft.family));
+const manualFamilies = computed(() => availableProviders.value.find((provider) => provider.id === manualModel.provider)?.image_families ?? []);
+const manualFamily = computed<ImageFamily | undefined>({
+  get: () => manualFamilies.value.find((family) => family === manualModel.family) ?? manualFamilies.value[0],
+  set: (family) => { if (family) manualModel.family = family; },
+});
+const manualFamilyOptions = computed(() => manualFamilies.value.map((family) => ({ title: IMAGE_FAMILY_LABELS[family], value: family })));
+const selectedModel = computed(() => selectedProvider.value?.image_models?.some((model) =>
+  model.upstream_id === draft.model && model.image_family === draft.family) ? modelKey(draft.provider, draft.model) : "");
+const currentModelChoice = computed(() => {
+  if (selectedModel.value || !draft.provider || !draft.model) return;
+  const channel = providers.value.find((provider) => provider.id === draft.provider);
+  const model = channel?.image_models?.find((item) => item.upstream_id === draft.model)
+    ?? channel?.models?.find((item) => item.upstream_id === draft.model);
+  return modelOption({
+    ...model,
+    provider: draft.provider,
+    provider_name: channel?.name ?? null,
+    alias: channel?.alias,
+    upstream_id: draft.model,
+  });
+});
+const modelGroups = computed<ModelGroup[]>(() => availableProviders.value.map((provider) => ({
+  provider: provider.id,
+  items: (provider.image_models ?? []).map((model) => modelOption({
+    ...model,
     provider: provider.id,
-    items: Array.from(ids, ([id, imageFamily]) => {
-      const model = discovered.get(id);
-      const brand = model?.brand || (imageFamily === "gpt-image" ? "OpenAI" : "xAI");
-      return {
-        value: modelKey(provider.id, id),
-        label: modelLabel(model) || id,
-        upstream_id: id,
-        provider_name: provider.name || provider.id,
-        alias: provider.alias,
-        brand,
-        owner: brand,
-        icon: model?.icon || (imageFamily === "gpt-image" ? "gpt" : "grok"),
-      };
-    }),
-  };
-}));
+    provider_name: provider.name,
+    alias: provider.alias,
+  })),
+})));
 const qualityOptions = computed(() => draft.family === "grok-image" ? grokQualities : qualities);
 const sizeLabel = computed(() => sizes.find((option) => option.value === draft.size)?.title.split(" · ")[0]);
 const aspectRatioLabel = computed(() => draft.aspect_ratio === "auto" ? "自动" : draft.aspect_ratio);
@@ -178,13 +145,18 @@ const gallery = computed(() => history.value.map((job) => ({ job, url: sharedApi
 const resultModel = computed(() => {
   const job = selected.value;
   const channel = providers.value.find((provider) => provider.id === job?.provider);
-  return modelLabel(channel?.models?.find((row) => row.upstream_id === job?.model)) || job?.model;
+  const model = channel?.image_models?.find((row) => row.upstream_id === job?.model)
+    ?? channel?.models?.find((row) => row.upstream_id === job?.model);
+  return modelLabel(model) || job?.model;
 });
-const resultProvider = computed(() => providerOptions.value.find((provider) => provider.value === selected.value?.provider)?.title ?? selected.value?.provider);
+const resultProvider = computed(() => {
+  const job = selected.value;
+  return providerDisplayName(providers.value.find((provider) => provider.id === job?.provider)) || job?.provider;
+});
 const resultOptions = computed(() => {
   const job = selected.value;
   if (!job) return "";
-  const family = familyOptions.find((option) => option.value === job.family)?.title;
+  const family = IMAGE_FAMILY_LABELS[job.family];
   const quality = qualities.find((option) => option.value === job.quality)?.title;
   const dimensions = job.family === "grok-image"
     ? `比例 ${!job.aspect_ratio || job.aspect_ratio === "auto" ? "自动" : job.aspect_ratio} · 分辨率 ${(job.resolution ?? defaultOptions.resolution).toUpperCase()}`
@@ -202,8 +174,11 @@ const visibleActionError = computed(() => {
 });
 const canSubmit = computed(() => !busy.value && !running.value && !loadingProviders.value && !providerError.value
   && (!props.workGroup || !!workSource.value) && !!compatibleProvider.value && !!draft.model.trim() && !!draft.prompt.trim());
-const canRegenerate = computed(() => !busy.value && !running.value && !loadingProviders.value && !providerError.value
-  && !!selected.value && providers.value.some((provider) => provider.id === selected.value?.provider));
+const canRegenerate = computed(() => {
+  const job = selected.value;
+  return !!job && !busy.value && !running.value && !loadingProviders.value && !providerError.value
+    && availableProviders.value.some((provider) => provider.id === job.provider && provider.image_families?.includes(job.family));
+});
 
 async function readVariants(before?: string) {
   const group = props.workGroup;
@@ -237,13 +212,13 @@ function selectModel(provider: string, model: string, family: ImageFamily) {
 function pickModel(key: string) {
   const choice = parseModelKey(key);
   if (!choice) return;
-  const channel = providers.value.find((provider) => provider.id === choice.provider);
-  const family = channelFamily(channel?.vendor) ?? imageFamilyOf(choice.model);
-  if (channel && family) selectModel(choice.provider, choice.model, family);
+  const channel = availableProviders.value.find((provider) => provider.id === choice.provider);
+  const family = channel?.image_models?.find((model) => model.upstream_id === choice.model)?.image_family;
+  if (family) selectModel(choice.provider, choice.model, family);
 }
 
 function openManualModel(close: () => void) {
-  const provider = selectedProvider.value ?? providers.value[0];
+  const provider = selectedProvider.value ?? availableProviders.value[0];
   if (!provider) return;
   Object.assign(manualModel, { provider: provider.id, model: draft.model, family: draft.family });
   close();
@@ -252,9 +227,9 @@ function openManualModel(close: () => void) {
 
 function saveManualModel() {
   const model = manualModel.model.trim();
-  const provider = manualProvider.value;
-  if (!model || !provider) return;
-  selectModel(provider.id, model, channelFamily(provider.vendor) ?? manualModel.family);
+  const family = manualFamily.value;
+  if (!model || !family) return;
+  selectModel(manualModel.provider, model, family);
   modelDialog.value = false;
 }
 
@@ -271,9 +246,7 @@ async function refreshProviders() {
   try {
     const configured = await sharedApi().providers();
     if (request !== providerRefresh || address !== apiBase()) return;
-    providers.value = configured.filter((provider) =>
-      !provider.disabled && (provider.vendor === "openai" || provider.vendor === "xai" || provider.vendor === "custom") && provider.protocol !== "systemone",
-    );
+    providers.value = configured;
   } catch (error) {
     if (request === providerRefresh && address === apiBase()) {
       providerError.value = error instanceof Error ? error.message : String(error);
@@ -420,7 +393,8 @@ onUnmounted(() => {
   <section id="image-workspace" class="image-workspace" aria-label="图片生成">
     <header class="workspace-controls image-header">
       <slot name="sidebar-toggle" />
-      <ModelPicker :groups="modelGroups" :selected="selectedModel" :loading="loadingProviders && !providers.length"
+      <ModelPicker :groups="modelGroups" :selected="selectedModel" :current-choice="currentModelChoice"
+        :loading="loadingProviders && !providers.length"
         :refreshing="refreshingChannels" placeholder="选择绘图模型" menu-name="image-model" trigger-id="image-model-btn"
         @select="pickModel" @edit-channel="emit('edit-channel', $event)"
         @add-channel="emit('add-channel')" @refresh-channels="emit('refresh-channels')">
@@ -432,11 +406,11 @@ onUnmounted(() => {
         <VSheet tag="form" class="image-panel image-model-dialog" @submit.prevent="saveManualModel">
           <h2 id="image-model-title" class="image-section-title">输入绘图模型 ID</h2>
           <VSelect v-model="manualModel.provider" :items="providerOptions" label="渠道" variant="outlined" hide-details />
-          <VSelect v-if="manualProvider?.vendor === 'custom'" v-model="manualModel.family" :items="familyOptions"
+          <VSelect v-if="manualFamilyOptions.length > 1" v-model="manualFamily" :items="manualFamilyOptions"
             label="图像模型系列" variant="outlined" hide-details />
           <VTextField v-model="manualModel.model" label="图像模型 ID" maxlength="256" variant="outlined" hide-details />
           <VBtn type="submit" variant="text" color="primary" class="image-model-done"
-            :disabled="!manualProvider || !manualModel.model.trim()">使用模型</VBtn>
+            :disabled="!manualFamily || !manualModel.model.trim()">使用模型</VBtn>
         </VSheet>
       </VDialog>
 
@@ -469,8 +443,8 @@ onUnmounted(() => {
               {{ providerError }}
               <VBtn type="button" variant="text" @click="refreshProviders">重试</VBtn>
             </VAlert>
-            <p v-else-if="!loadingProviders && !providerOptions.length" class="image-muted">请在设置中配置支持图像生成的 OpenAI、xAI 或自定义渠道。</p>
-            <p v-else-if="!loadingProviders && draft.provider && !compatibleProvider" class="image-muted">原渠道 {{ draft.provider }} 不可用，请选择其他渠道。</p>
+            <p v-else-if="!loadingProviders && !providerOptions.length" class="image-muted">请在设置中配置支持图像生成的渠道。</p>
+            <p v-else-if="!loadingProviders && draft.provider && !compatibleProvider" class="image-muted">渠道 {{ draft.provider }} 当前无法使用所选图像模型系列，请重新选择绘图模型。</p>
             <section v-if="workRunning || workSubmitting" class="image-panel image-generation">
               <div class="image-status" role="status" :title="workRunning?.prompt">
                 {{ workRunning ? (cancelRequested ? '正在取消…' : `正在生成 · ${workRunning.model}`) : '正在提交…' }}

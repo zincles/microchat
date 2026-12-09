@@ -7,7 +7,7 @@ import { VBtn, VTextField, VSelect, VTextarea } from "vuetify/components";
 import { sharedApi } from "../utils/prefs.ts";
 import type { AgentsLibraryResource } from "../composables/agentsLibrary.ts";
 import { modelsLibrary } from "../composables/modelsLibrary.ts";
-import { groupModelsByProvider, modelKey, parseModelKey, modelOption, agentOption } from "../utils/format.ts";
+import { agentOption, groupModelsByProvider, modelKey, modelLabel, parseModelKey } from "../utils/format.ts";
 import ModalShell from "./ModalShell.vue";
 import RequestLoading from "./RequestLoading.vue";
 import type { Session, UpdateSessionRequest } from "../api/types.ts";
@@ -33,10 +33,21 @@ const loading = ref(true);
 const loadError = ref("");
 const saving = ref(false);
 let loadSeq = 0;
-const modelChoices = computed(() => groupModelsByProvider(models.snapshot.value ?? []).flatMap((g) => g.items.map((item) => {
-  const option = modelOption(item);
-  return { label: `${g.provider} / ${option.label}`, value: option.value };
-})));
+const modelChoices = computed(() => {
+  const all = models.snapshot.value ?? [];
+  const choices = groupModelsByProvider(all.filter((model) => !model.image_family))
+    .flatMap(({ provider, items }) => items.map((model) => ({
+      label: `${provider} / ${modelLabel(model)}`,
+      value: modelKey(provider, model.upstream_id),
+    })));
+  const value = modelValue.value;
+  if (!value || choices.some((choice) => choice.value === value)) return choices;
+  const route = parseModelKey(value);
+  const existing = all.find((model) => model.provider === route?.provider && model.upstream_id === route?.model);
+  const label = existing ? `${existing.provider} / ${modelLabel(existing)}（生图模型）`
+    : `${route ? `${route.provider} / ${route.model}` : value}（不在列表里）`;
+  return [...choices, { label, value, props: { disabled: true } }];
+});
 const agentChoices = computed(() => (props.agentsLibrary.snapshot.value?.agents ?? [])
   .filter(agent => !agent.hidden || agent.id === info.value?.agent_id)
   .map(agent => {

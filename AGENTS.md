@@ -264,8 +264,8 @@ delete(AA)           # 删除
   （客户端执行）是**两个独立字段**，都是**追加**语义、各自按规则顺序去重；它们只把候选写进画像，
   真正发请求前还要经过 provider/协议/模型能力闸。
   `match_protocol` 可限定 `openai-chat-completion` / `openai-response`（`chat` / `response` 是写入简写）。
-  **系统内建全局规则**住 `src/backend/internal/config/builtin_model_rules.json`（`go:embed` 进二进制，和内置提示词段同性质），
-  **只读、不可编辑/删除**；当前 28 条全部是内置：品牌/图标/思考档，以及 grok / GPT / Gemini / DeepSeek 的搜索与本地工具。
+  **系统内置全局规则**定义在 `src/backend/internal/config/builtin_model_rules.go`，随二进制发布。规则只读，可启停。
+  `image_family` 取 `gpt-image`、`grok-image` 或空串，分别标记生图系列或清除已有分类。省略时继承。聊天与生图选择器共用后端分类，生图目录还按渠道端点能力筛选。
   **用户规则**才是 `config.json` 的 `model_define_rules`（可编辑/新增/删除/排序）；用户规则 id 不能复用内置 id。
   生效顺序 = **内置（未停用）→ 用户 → 渠道规则**；后两层可覆盖内置字段，`is_final` 只在各自层停止。
   内置规则用 `config.json` 的 **`disabled_builtin_model_rules: ["id", …]`** 启停；写入时未知 / 重复 id ⇒ 422，启动读取只保留仍存在且不重复的 id（内置规则会随版本增删，旧 id 不该阻塞启动）。
@@ -804,7 +804,7 @@ Mermaid chunk 在首次渲染时向已通过 Cookie 校验的网页入口请求�
 
 | 方法 | 路径 | 请求体 | 响应 | 说明 |
 |---|---|---|---|---|
-| GET | `/providers` | — | `[ProviderView]` | **含 `has_key`，绝不含密钥内容**；`base_url` 回**生效值**（预设供给的也补上）；`alias` = 显示别名（空 = 旧回退），`id` 永远不变 |
+| GET | `/providers` | — | `[ProviderView]` | `has_key` 表示密钥是否已配置。`base_url` 是生效地址，`alias` 是显示别名。支持生图的渠道返回 `image_families` 和可选的 `image_models`，从发现结果与随版本提供的官方型号派生。|
 | GET | `/providers/presets` | — | `[PresetInfo]` | **内建预设清单**（kind / 端点 / 密钥环境变量 / 会话头 / 可选身份）—— 界面靠它生成"选一个内置 provider"的下拉 |
 | GET | `/providers/{provider_id}/api-key` | — | `{"api_key":"…"}` | 编辑器按渠道读取已保存的密钥。浏览器须同源，响应不缓存。未配置时为空串，运行时使用的环境变量不回传，渠道不存在返回 404。 |
 | POST | `/providers` | `CreateProviderReq` | `ProviderView` · 201 | `api_key` 写进 `providers.json`；重名 → 409 |
@@ -815,7 +815,7 @@ Mermaid chunk 在首次渲染时向已通过 Cookie 校验的网页入口请求�
 | POST | `/providers/{provider_id}/test` | 可选 `{vendor,protocol,base_url,api_key,model_filter}` | `{ok,models,filtered,note?,error?}` | **测试连通性**（2026-11-02）：只拉一次 `/models`，**不落库、不保存**；请求体可带编辑器里尚未保存的值（api_key 空 = 用已存的）。返回 200 + `ok:false` 表示"连不上"（不是接口 500）；dummy 直接回 ok+note |
 | POST | `/providers/{provider_id}/refresh-routes` | — | `{provider, models}` | 只刷路由表：拉 models.dev 快照 ⇒ `model_route` 落库（只认聚合站；**启动时不跑**，一周手跑一次）|
 | GET | `/providers/{provider_id}/usage` | — | `ProviderUsageView` | **套餐余量**（只读）：**只对 `vendor = opencode-go` 的渠道有义** ⇒ 别的 vendor **400**（`invalid`）、没配 key 也 **400**；上游错原样传（`upstream`）。形状 = `plan` / `windows[].label/percent/resets_at` + `provider_id`（`-debug usage` 就是它；web 界面还没入口） |
-| GET | `/models` | — | `[ModelListItem]` | 跨渠道拍平；身份是 `(provider, upstream_id)`。`owned_by` 是上游发现的归属（可为 `null`），`brand` 等来自模型规则。`thinking_levels` 是合法档位；`server_tools` / `local_tools` 是候选，发请求前仍要经过能力校验。|
+| GET | `/models` | — | `[ModelListItem]` | 跨渠道拍平，身份是 `(provider, upstream_id)`。`owned_by` 是上游归属。品牌、`image_family` 与合法思考档来自后端画像，工具候选在发请求前继续经过能力校验。|
 | PATCH | `/models` | `{provider, upstream_id, context_override, display_name, params}` | `ModelView` | 设/清模型的用户列（上下文覆盖 `null` = 清；显示名；采样参数）。**刷新永不覆盖用户列**；模型行被刷新删掉时这些覆盖也会没（规则不受影响） |
 | GET | `/config/model-rules` | — | `{model_define_rules:[…], builtin_model_rules:[{…,builtin:true,disabled}], disabled_builtin_model_rules:[…]}` | 用户规则 + 系统内置规则（含只读/停用标记） |
 | PUT | `/config/model-rules` | `{model_define_rules:[…], disabled_builtin_model_rules?:[…]}` | 同 GET | 用户规则**整份替换**（空数组 = 清空）；停用列表**省略 = 不改**、`[]` = 全部启用。用户规则复用内置 id / 未知停用 id ⇒ 422；先校验后落盘。写成功后 `GET /models` 立刻按新规则派生 |

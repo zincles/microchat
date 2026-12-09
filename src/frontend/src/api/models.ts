@@ -1,3 +1,5 @@
+import type { ImageFamily } from "./image.ts";
+
 export interface ModelView {
   upstream_id: string;
   name: string;
@@ -12,6 +14,7 @@ export interface ModelView {
   // model_define_rules 的派生结果（后端算，不落库）。
   brand?: string;
   icon?: string;
+  image_family?: ImageFamily;
   thinking_levels?: string[];
   server_tools?: string[];
   local_tools?: string[];
@@ -32,6 +35,7 @@ export interface ModelListItem {
   thinking_levels: string[];
   replay_reasoning: boolean;
   icon?: string;
+  image_family?: ImageFamily;
   server_tools?: string[];
   local_tools?: string[];
   matched_rules?: string[];
@@ -57,6 +61,8 @@ export interface ModelDefineRule {
   thinking_levels?: string[];
   brand?: string;
   icon?: string;
+  // 缺省沿用先前规则，空串清除已设置的系列。
+  image_family?: ImageFamily | "";
   server_tools?: string[];
   local_tools?: string[];
   replay_reasoning?: boolean;
@@ -73,7 +79,7 @@ export interface ModelRuleGroup {
 export type ModelRule = ModelDefineRule | ModelRuleGroup;
 
 export type BuiltinModelRule =
-  | (ModelDefineRule & { builtin: boolean; disabled: boolean })
+  | (ModelDefineRule & { builtin: boolean; disabled: boolean; match_description?: string })
   | { kind: "group"; id: string; name: string; rules: BuiltinModelRule[] };
 
 export interface ModelRulesView {
@@ -126,6 +132,8 @@ export interface ProviderView {
   identity: string;
   last_refresh_at: number | null;
   models: ModelView[];
+  image_families?: ImageFamily[];
+  image_models?: ModelView[];
   // 当前渠道自己的覆盖规则（应用在全局规则之后，优先）。
   model_define_rules?: ModelRule[];
 }

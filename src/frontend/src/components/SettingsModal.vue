@@ -21,7 +21,7 @@ import CloseButton from "./CloseButton.vue";
 import RequestLoading from "./RequestLoading.vue";
 import { ICONS } from "../assets/icons.ts";
 import { sharedApi } from "../utils/prefs.ts";
-import { groupModelsByProvider, modelOption, providerChoices, modelChoicesFor, modelKey, parseModelKey, providerDisplayName } from "../utils/format.ts";
+import { groupModelsByProvider, modelOption, modelLabel, providerChoices, modelChoicesFor, modelKey, parseModelKey, providerDisplayName } from "../utils/format.ts";
 import type { ModelGroup } from "../utils/format.ts";
 import { SETTINGS_SECTIONS, type SettingsLocation } from "../utils/settingsCatalog.ts";
 import { settingsBackTarget } from "../utils/settingsNavigation.ts";
@@ -399,10 +399,11 @@ function agentTypeTitle(a: Agent): string {
   return "基础提示词 + 片段";
 }
 const providers = ref<ProviderView[]>([]);
-// 顶栏/会话设置用的是同一份 `GET /models`（跨渠道拍平那一条）：默认值那两格的下拉也从它取。
-const modelGroups = computed<ModelGroup[]>(() => groupModelsByProvider(modelLibrary.snapshot.value ?? []).map((g) => ({
+// 新会话默认值跟顶栏一样，只提供聊天模型。标题能力继续使用完整模型清单。
+const allModelGroups = computed(() => groupModelsByProvider(modelLibrary.snapshot.value));
+const modelGroups = computed<ModelGroup[]>(() => allModelGroups.value.map((g) => ({
   provider: g.provider,
-  items: g.items.map(modelOption),
+  items: g.items.filter((model) => !model.image_family).map(modelOption),
 })));
 const {
   defaults, currentAgent: curDefault, status: defStatus, saving: savingDefaults,
@@ -410,8 +411,8 @@ const {
   pickAgent: pickDefaultAgent, save: saveDefaultSettings,
 } = useDefaultSettings(props.agentsLibrary, modelGroups, api.putDefaults);
 // 全局标题模型的下拉：跨渠道拍平（显示名带渠道前缀，两个渠道有同名模型时才分得清）。
-const titleModelOptions = computed<Array<{ value: string; label: string }>>(() => modelGroups.value.flatMap((g) =>
-  (g.items ?? []).map((item) => ({ value: item.value, label: `${g.provider} / ${item.label}` }))));
+const titleModelOptions = computed<Array<{ value: string; label: string }>>(() => allModelGroups.value.flatMap((g) =>
+  g.items.map((item) => ({ value: modelKey(g.provider, item.upstream_id), label: `${g.provider} / ${modelLabel(item)}` }))));
 const editProvider = ref<ProviderView | "new" | null>(null); // null | 'new' | provider（二级编辑器）
 const providerEditorKey = shallowRef(0);
 function startProviderEdit(provider: ProviderView | "new"): void {
@@ -715,7 +716,16 @@ function presetNew(value: string | null): void {
 // 默认值那两格的下拉选项（纯函数在 format.js，测试直引）。
 // 模型跟着渠道走：换了渠道却留着上一家的模型 id，等于存了一对配不上的值。
 const providerOpts = computed(() => providerChoices(providers.value, defaults.value.provider));
-const modelOpts = computed(() => modelChoicesFor(modelGroups.value, defaults.value.provider, defaults.value.model));
+const modelOpts = computed(() => {
+  const { provider, model } = defaults.value;
+  const choices = modelChoicesFor(modelGroups.value, provider, model);
+  const historical = allModelGroups.value.find((group) => group.provider === provider)?.items
+    .find((item) => item.upstream_id === model && item.image_family);
+  if (!historical) return choices;
+  return choices.map((choice) => choice.value === model
+    ? { ...choice, label: `${modelLabel(historical)}（生图模型）`, props: { disabled: true } }
+    : choice);
+});
 const titleSelectOptions = computed(() => [{ label: "使用当前模型", value: "" }, ...titleModelOptions.value]);
 const providerSelectOptions = computed(() => [{ label: "内置默认（本地示例）", value: "" }, ...providerOpts.value]);
 const modelSelectOptions = computed(() => [{ label: "内置默认（本地示例）", value: "" }, ...modelOpts.value]);

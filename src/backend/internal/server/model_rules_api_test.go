@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"microchat/internal/config"
+	"microchat/internal/model"
 	"microchat/internal/store"
 )
 
@@ -174,6 +175,87 @@ func TestBuiltinModelRulesViewAndDisable(t *testing.T) {
 	if recorder.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("未知停用 id 该 422，得到 %d", recorder.Code)
 	}
+}
+
+func TestImageModelCatalogFollowsRules(t *testing.T) {
+	srv, st := newProvidersServer(t, `{"providers":[
+		{"id":"gateway","vendor":"custom","base_url":"https://example.test/v1","model_define_rules":[
+			{"id":"alias","match_exact":"studio","image_family":"grok-image"},
+			{"id":"chat","match_exact":"ns/gpt-image-3","image_family":""}
+		]},
+		{"id":"official","vendor":"openai"},
+		{"id":"decision","vendor":"custom","protocol":"systemone","base_url":"https://example.test/systemone"}
+	]}`)
+	for _, provider := range []string{"gateway", "official", "decision"} {
+		_, _, _, err := st.RefreshDiscovered(provider, []store.Discovered{
+			{UpstreamID: "ns/gpt-image-3"}, {UpstreamID: "ns/grok-imagine-image-3"},
+			{UpstreamID: "ns/grok-imagine-image-video"}, {UpstreamID: "studio"},
+		}, time.Now().UnixMilli())
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	check := func(grokBuiltinEnabled bool) {
+		t.Helper()
+		providerResponse := call(srv, "GET", "/api/v1/providers", "")
+		var channels []ProviderView
+		if providerResponse.Code != http.StatusOK || json.Unmarshal(providerResponse.Body.Bytes(), &channels) != nil || len(channels) != 3 {
+			t.Fatalf("GET providers = %d：%s", providerResponse.Code, providerResponse.Body.String())
+		}
+		modelResponse := call(srv, "GET", "/api/v1/models", "")
+		var models []ModelListItem
+		if modelResponse.Code != http.StatusOK || json.Unmarshal(modelResponse.Body.Bytes(), &models) != nil || len(models) != 12 {
+			t.Fatalf("GET models = %d：%s", modelResponse.Code, modelResponse.Body.String())
+		}
+		for _, channel := range channels {
+			var families []string
+			want := map[string]string{}
+			switch channel.ID {
+			case "gateway":
+				families = []string{model.ImageFamilyGPT, model.ImageFamilyGrok}
+				want["studio"] = model.ImageFamilyGrok
+				if grokBuiltinEnabled {
+					want["ns/grok-imagine-image-3"] = model.ImageFamilyGrok
+					want["grok-imagine-image-2.0"] = model.ImageFamilyGrok
+				}
+			case "official":
+				families = []string{model.ImageFamilyGPT}
+				want["ns/gpt-image-3"] = model.ImageFamilyGPT
+			}
+			if !slices.Equal(channel.ImageFamilies, families) {
+				t.Fatalf("%s 生图端点系列 = %v，预期 %v", channel.ID, channel.ImageFamilies, families)
+			}
+			if slices.Contains(families, model.ImageFamilyGPT) {
+				for _, id := range []string{"gpt-image-2.6-flare", "gpt-image-2.6-sunburst", "gpt-image-2.5-flare", "gpt-image-2.5-sunburst"} {
+					want[id] = model.ImageFamilyGPT
+				}
+			}
+			for _, item := range channel.ImageModels {
+				if item.ImageFamily == "" || item.ImageFamily != want[item.UpstreamID] {
+					t.Fatalf("%s 生图目录含意外型号：%s %s", channel.ID, item.UpstreamID, item.ImageFamily)
+				}
+				delete(want, item.UpstreamID)
+			}
+			if len(want) != 0 {
+				t.Fatalf("%s 生图目录缺少型号：%v", channel.ID, want)
+			}
+			for _, row := range channel.Models {
+				index := slices.IndexFunc(models, func(item ModelListItem) bool {
+					return item.Provider == channel.ID && item.UpstreamID == row.UpstreamID
+				})
+				if index < 0 || models[index].ImageFamily != row.ImageFamily {
+					t.Fatalf("两个目录的 %s/%s 画像不一致", channel.ID, row.UpstreamID)
+				}
+			}
+		}
+	}
+	check(true)
+	response := call(srv, "PUT", "/api/v1/config/model-rules", `{"model_define_rules":[],"disabled_builtin_model_rules":["xai-image"]}`)
+	if response.Code != http.StatusOK {
+		t.Fatalf("停用生图规则 = %d：%s", response.Code, response.Body.String())
+	}
+	check(false)
 }
 
 // 渠道规则：存在 providers.json 里，应用在全局之后，优先覆盖；视图要能回读。

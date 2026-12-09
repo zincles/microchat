@@ -16,7 +16,7 @@ import { createSessionDrafts, type DraftReceipt } from "./utils/sessionDrafts.ts
 import { sharedApi, previewOn, payloadPreviewOn, wantsSend, apiBaseCandidates, saveNetPrefs, lastSessionId, saveLastSession, commandMenuOn, applyTextScale, applyFonts, chromeHideOn, syncPrefs, prefsSnapshot, userName as macroUserName } from "./utils/prefs.ts";
 import { macroMap } from "./utils/macros.ts";
 import { formatDebugPayload } from "./utils/flow.ts";
-import { modelKey, modelLabel, parseModelKey, providerDisplayName } from "./utils/format.ts";
+import { modelKey, modelLabel, modelOption, parseModelKey, providerDisplayName } from "./utils/format.ts";
 import ChatControls from "./components/ChatControls.vue";
 import ContextRing from "./components/ContextRing.vue";
 import AgentMenu from "./components/AgentMenu.vue";
@@ -307,7 +307,7 @@ const { inputPreview, compactInfo, compactPreviewLoading, resetPreviews, preview
 });
 watch(inputPreviewEnabled, (enabled) => { if (enabled) refreshPreview(); });
 
-const { vueAgents, vueModels, modelGroups, fillModelSelect, fillAgentSelect, agentLabelOf, refreshAgents } = useModelsAgents({
+const { vueAgents, vueModels, modelsReady, modelGroups, fillModelSelect, fillAgentSelect, agentLabelOf, refreshAgents } = useModelsAgents({
   models: modelsLibrary(api), agentsLibrary, toast,
 });
 const selectedModel = computed(() => {
@@ -389,6 +389,10 @@ const currentModelRow = computed(() => {
   const model = String(sessionInfo.value.model ?? "");
   if (!provider || !model) return null;
   return vueModels.value.find((m) => m.provider === provider && m.upstream_id === model) ?? null;
+});
+const currentModelChoice = computed(() => {
+  const row = currentModelRow.value;
+  return row?.image_family ? modelOption(row) : undefined;
 });
 // 规则给的是**可用**工具；会话里的 native_tools_disabled 是用户手动关掉的。
 const currentAllTools = computed<string[]>(() => [
@@ -1560,6 +1564,8 @@ onUnmounted(() => {
     <ChatControls
       :model-groups="modelGroups"
       :selected-model="selectedModel"
+      :current-model-choice="currentModelChoice"
+      :models-ready="modelsReady"
       :workspace="workspace"
       :loading="loadingSession"
       :default-model="defaultModel"

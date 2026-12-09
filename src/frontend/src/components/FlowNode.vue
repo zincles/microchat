@@ -52,13 +52,21 @@ const testInfo = computed<FlowTestInfo | null>(() => {
   return value && typeof value === "object" ? value as FlowTestInfo : null;
 });
 
-const modelOptions = computed(() => [
-  { title: "跟随默认模型", value: "" },
-  ...models.value.map((m) => ({
-    title: `${m.provider} / ${m.display_name || m.upstream_id}`,
-    value: `${m.provider}/${m.upstream_id}`,
-  })),
-]);
+const modelOptions = computed(() => {
+  const options = [
+    { title: "跟随默认模型", value: "" },
+    ...models.value.filter((model) => !model.image_family).map((m) => ({
+      title: `${m.provider} / ${m.display_name || m.upstream_id}`,
+      value: `${m.provider}/${m.upstream_id}`,
+    })),
+  ];
+  const value = modelValue.value;
+  if (!value || options.some((option) => option.value === value)) return options;
+  const existing = models.value.find((model) => model.provider === props.data.provider && model.upstream_id === props.data.model);
+  const title = existing ? `${existing.provider} / ${existing.display_name || existing.upstream_id}（生图模型）`
+    : `${value}（不在列表里）`;
+  return [...options, { title, value, props: { disabled: true } }];
+});
 const modelValue = computed({
   get: () => props.data.provider && props.data.model ? `${props.data.provider}/${props.data.model}` : "",
   set: (value: string) => {

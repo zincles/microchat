@@ -1,12 +1,14 @@
 <script setup lang="ts">
 // 左上角模型选择和侧栏开关，右上角切换聊天与工作区。
 import { VTab, VTabs } from "vuetify/components";
-import type { ModelGroup } from "../utils/format.ts";
+import type { ModelChoice, ModelGroup } from "../utils/format.ts";
 import ModelPicker from "./ModelPicker.vue";
 
 withDefaults(defineProps<{
   modelGroups: ModelGroup[];
   selectedModel: string;
+  currentModelChoice?: ModelChoice;
+  modelsReady?: boolean;
   // 当前工作区仍由顶栏切换，状态圆环在输入卡。
   workspace?: string;
   // loading：会话正在加载（模型列表也还没就位）⇒ 不拿旧/裸 id 闪一下，直接骨架。
@@ -41,6 +43,8 @@ function setWorkspace(v: unknown): void {
     <ModelPicker
       :groups="modelGroups"
       :selected="selectedModel"
+      :current-choice="currentModelChoice"
+      :list-ready="modelsReady"
       :loading="loading"
       :default-model="defaultModel"
       :saving-default="savingModelDefault"

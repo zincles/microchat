@@ -1,5 +1,5 @@
 // 纯函数（无 DOM）：测试直引这里。DOM 构造已迁 MessageBubble.vue。
-import type { ContextUsage, DeletionPlan, ModelListItem, ProviderView } from "../api/types.ts";
+import type { ContextUsage, DeletionPlan, ImageFamily, ModelListItem, ProviderView } from "../api/types.ts";
 
 // —— 模型/Agent 的键与标签（唯一出口，别在组件里手拼） ——
 // 模型键 `provider|||upstream_id`：下拉 <option> 的 value 用它（分隔符是 magic 串，解析只在这里）。
@@ -18,6 +18,11 @@ export interface ModelLike {
 
 // 显示名三级回退（与后端两列同义：用户覆盖 → 上游名 → 上游 id）。
 export function modelLabel(m?: ModelLike | null): string { return m?.display_name || m?.name || m?.upstream_id || ""; }
+
+export const IMAGE_FAMILY_LABELS: Record<ImageFamily, string> = {
+  "gpt-image": "GPT Image",
+  "grok-image": "Grok Image",
+};
 
 // provider-native tool 的中文名：id 是契约，标签只给界面。未知 id 原样显示（不要悄悄吞掉）。
 export const NATIVE_TOOL_LABELS: Record<string, string> = {
@@ -132,9 +137,12 @@ export interface ModelGroup {
   [key: string]: unknown;
 }
 
+type ModelOptionSource = ModelLike & Pick<ModelListItem,
+  "provider" | "provider_name" | "upstream_id" | "alias" | "brand" | "owned_by" | "icon">;
+
 // 下拉项（`/models` 的行 → {value,label}）。
 // 渠道只决定请求走哪条路；归属优先采用模型规则的品牌，未配置时才读上游发现字段。
-export function modelOption(m: ModelListItem): ModelChoice {
+export function modelOption(m: ModelOptionSource): ModelChoice {
   return {
     value: modelKey(m.provider, m.upstream_id),
     label: modelLabel(m),

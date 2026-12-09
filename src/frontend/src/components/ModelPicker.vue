@@ -9,9 +9,11 @@ import type { ModelBrowseMode, ModelChoice, ModelGroup } from "../utils/format.t
 import CloseButton from "./CloseButton.vue";
 import ModelIcon from "./ModelIcon.vue";
 
-const { groups, selected, loading, placeholder = "选择模型", menuName = "model", triggerId, defaultModel, savingDefault, refreshing } = defineProps<{
+const { groups, selected, currentChoice, listReady, loading, placeholder = "选择模型", menuName = "model", triggerId, defaultModel, savingDefault, refreshing } = defineProps<{
   groups: ModelGroup[];
   selected: string;
+  currentChoice?: ModelChoice;
+  listReady?: boolean;
   loading?: boolean;
   placeholder?: string;
   menuName?: "model" | "image-model";
@@ -60,7 +62,7 @@ const knownChoice = computed(() => {
 });
 const orphanModel = computed<ModelChoice | null>(() => {
   // 模型列表还没到时不要把 provider/upstream_id 裸串闪到顶栏。
-  if (!groups.length || !selected || knownChoice.value) return null;
+  if ((!listReady && !groups.length) || !selected || knownChoice.value || currentChoice) return null;
   const parsed = parseModelKey(selected);
   return {
     value: selected,
@@ -69,7 +71,7 @@ const orphanModel = computed<ModelChoice | null>(() => {
     upstream_id: parsed?.model ?? "",
   };
 });
-const curModelChoice = computed(() => knownChoice.value ?? orphanModel.value);
+const curModelChoice = computed(() => knownChoice.value ?? currentChoice ?? orphanModel.value);
 const curModelLabel = computed(() => curModelChoice.value?.label ?? (selected ? curModelLabelOf(groups, selected) : placeholder));
 const triggerTitle = computed(() => {
   const action = menuName === "model" ? "改当前会话的模型" : placeholder;

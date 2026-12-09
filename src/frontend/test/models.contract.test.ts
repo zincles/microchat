@@ -374,12 +374,10 @@ test("渠道最大并发：编辑器可设，0 = 不限，高级压缩会与它�
   assert.match(api, /providerPresets/, "API 客户端丢了预设入口");
 });
 
-// 模型规则：内置规则与用户规则分开；grok-4 × response 等工具规则住在内置 JSON 里。
+// 模型规则编辑器对接只读目录、用户规则和启停状态。
 test("模型规则：内置只读规则 + 用户规则，支持 match_protocol 与工具追加", () => {
   const editor = readSource("components/ModelRulesEditor.vue");
   const types = readSource("api/models.ts");
-  const builtin = readBackend("internal/config/builtin_model_rules.json");
-  const go = readBackend("internal/config/model_rules.go");
   const client = readSource("api/client.ts");
   assert.match(editor, /match_protocol/, "规则编辑器没有协议条件");
   assert.match(editor, /openai-response/, "协议选项里没有 response");
@@ -413,10 +411,6 @@ test("模型规则：内置只读规则 + 用户规则，支持 match_protocol �
   assert.doesNotMatch(chatConfig, /replay_reasoning/, "旧 ChatConfig 仍包含 replay_reasoning");
   assert.ok(!/chat\.replay_reasoning|body\.replay_reasoning|setting-replay-reasoning/.test(settings), "SettingsModal 仍序列化全局回传思考开关");
   assert.match(settings, /历史思考/, "设置中应保留历史思考说明");
-  assert.match(builtin, /"kind"\s*:\s*"group"/, "系统内建规则缺少分组结构");
-  assert.match(builtin, /模型图标/, "系统内建规则缺少模型图标分组");
-  assert.match(builtin, /"match_all"\s*:\s*true/, "内置列表缺少 match-all policy");
-  assert.match(builtin, /"replay_reasoning_with_tools"\s*:\s*true/, "内置列表缺少工具数量思考策略");
   assert.match(types, /model_define_rules\?: ModelRule\[\]/, "渠道级规则类型未采用相同的分组规则类型");
   assert.equal([...types.matchAll(/model_define_rules\?: ModelRule\[\]/g)].length, 3, "渠道视图/创建/更新请求都应使用可含分组的 ModelRule");
   assert.match(editor, /系统内建全局规则/, "编辑器没有系统内建规则区");
@@ -427,41 +421,6 @@ test("模型规则：内置只读规则 + 用户规则，支持 match_protocol �
   assert.match(types, /BuiltinModelRule/, "API 类型没有内置规则视图");
   assert.match(types, /ModelRulesView/, "API 类型没有规则视图");
   assert.match(client, /modelRules: \(\) => call<ModelRulesView>/, "客户端没读规则视图");
-  interface BuiltinJsonRule {
-    kind?: string;
-    id: string;
-    name?: string;
-    rules?: BuiltinJsonRule[];
-    match_contains?: string;
-    match_protocol?: string;
-    server_tools?: string[];
-  }
-  function isBuiltinRule(value: unknown): value is BuiltinJsonRule {
-    if (typeof value !== "object" || value === null || Array.isArray(value) || !("id" in value) || typeof value.id !== "string") return false;
-    if ("kind" in value && value.kind === "group") {
-      return "name" in value && typeof value.name === "string" && "rules" in value &&
-        Array.isArray(value.rules) && value.rules.every(isBuiltinRule);
-    }
-    return (!("match_contains" in value) || typeof value.match_contains === "string") &&
-      (!("match_protocol" in value) || typeof value.match_protocol === "string") &&
-      (!("server_tools" in value) || Array.isArray(value.server_tools) && value.server_tools.every((tool) => typeof tool === "string"));
-  }
-  const parsedBuiltin: unknown = JSON.parse(builtin);
-  assert.ok(Array.isArray(parsedBuiltin), "内置模型规则不是规则列表");
-  const builtinRules = parsedBuiltin.filter(isBuiltinRule);
-  const iconGroup = builtinRules.find((rule) => rule.kind === "group" && rule.id === "model-icons");
-  assert.ok(iconGroup && Array.isArray(iconGroup.rules), "模型图标规则没有归入 model-icons 分组");
-  assert.equal(builtinRules[0], iconGroup, "模型图标分组应排在内置规则列表首位");
-  const nativeRules = builtinRules.filter((rule) => rule.kind !== "group");
-  const xai = nativeRules.find((rule) => rule.id === "xai-grok-4-native");
-  assert.ok(xai, "内置 native tool 列表没有 grok-4 × response 规则");
-  assert.equal(xai.match_contains, "grok-4", "xAI 规则模型匹配条件不对");
-  assert.equal(xai.match_protocol, "openai-response", "xAI 规则没有限定 response 协议");
-  assert.deepEqual(xai.server_tools, ["x_search", "web_search", "code_execution"], "xAI native tools 或顺序不对");
-  assert.deepEqual(nativeRules.map((rule) => rule.id), [
-    "openai-gpt-native", "gemini-native", "xai-grok-4-native", "deepseek-web", "replay-reasoning-with-tools",
-  ], "内置 native tool 规则顺序不对");
-  assert.ok(!/xai-grok-4-native/.test(go), "工具规则不该再写死在 Go 默认规则里");
 });
 
 // 渠道标识可改（2026-11-05 用户定：「渠道标识为啥不能修改了？要修改啊！」）。

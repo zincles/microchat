@@ -5,9 +5,11 @@ import (
 	"errors"
 	"microchat/internal/logx"
 	"net/http"
+	"slices"
 	"strings"
 
 	"microchat/internal/config"
+	"microchat/internal/model"
 	"microchat/internal/providers"
 	"microchat/internal/registry"
 	"microchat/internal/store"
@@ -42,6 +44,8 @@ type ProviderView struct {
 	Identity      string      `json:"identity"`
 	LastRefreshAt *int64      `json:"last_refresh_at"`
 	Models        []ModelView `json:"models"`
+	ImageFamilies []string    `json:"image_families,omitempty"`
+	ImageModels   []ModelView `json:"image_models,omitempty"`
 	// ModelDefineRules：这条渠道自己的覆盖规则（全局规则不在这一格；前端模型配置页要能编辑它）。
 	ModelDefineRules []config.ModelDefineRule `json:"model_define_rules,omitempty"`
 }
@@ -58,10 +62,10 @@ type ModelView struct {
 	DisplayName     *string         `json:"display_name"`
 	Params          json.RawMessage `json:"params"`
 	UpstreamParams  json.RawMessage `json:"upstream_params"`
-	// 下面四样是 model_define_rules 的**派生结果**（不落库）：品牌/图标给界面，
-	// thinking_levels 是统一档位的合法集合，matched_rules 用来解释“为什么是这个画像”。
+	// 规则派生的模型画像，不落库。matched_rules 用来解释画像来源。
 	Brand          string   `json:"brand,omitempty"`
 	Icon           string   `json:"icon,omitempty"`
+	ImageFamily    string   `json:"image_family,omitempty"`
 	ThinkingLevels []string `json:"thinking_levels,omitempty"`
 	ServerTools    []string `json:"server_tools,omitempty"`
 	LocalTools     []string `json:"local_tools,omitempty"`
@@ -84,6 +88,7 @@ type ModelListItem struct {
 	// model_define_rules 的派生结果（不落库）。
 	Brand        string   `json:"brand,omitempty"`
 	Icon         string   `json:"icon,omitempty"`
+	ImageFamily  string   `json:"image_family,omitempty"`
 	ServerTools  []string `json:"server_tools,omitempty"`
 	LocalTools   []string `json:"local_tools,omitempty"`
 	ReplayReasoning bool `json:"replay_reasoning"`
@@ -147,6 +152,7 @@ func modelView(cfg config.Config, row store.ModelRow, protocol string, providerR
 		UpstreamParams:  rawOrEmptyObject(row.UpstreamParams),
 		Brand:           profile.Brand,
 		Icon:            profile.Icon,
+		ImageFamily:     profile.ImageFamily,
 		ThinkingLevels:  profile.ThinkingLevels,
 		ServerTools:     profile.ServerTools,
 		ReplayReasoning: profile.ReplayReasoning,
@@ -707,6 +713,7 @@ func (s *Server) listModels(w http.ResponseWriter, r *http.Request) {
 			ThinkingLevels: view.ThinkingLevels,
 			Brand:          view.Brand,
 			Icon:           view.Icon,
+			ImageFamily:    view.ImageFamily,
 			ServerTools:    view.ServerTools,
 			LocalTools:     view.LocalTools,
 			ReplayReasoning: view.ReplayReasoning,
@@ -782,6 +789,14 @@ func providerView(provider config.Provider) ProviderView {
 	if effective.Identity == "" {
 		effective.Identity = providers.IdentityPi // 视图给"生效值"，别让界面猜（默认 = pi）
 	}
+	var imageFamilies []string
+	if !provider.Disabled {
+		for _, family := range [...]string{model.ImageFamilyGPT, model.ImageFamilyGrok} {
+			if effective.SupportsImageFamily(family) {
+				imageFamilies = append(imageFamilies, family)
+			}
+		}
+	}
 	return ProviderView{
 		ID: provider.ID, Alias: strings.TrimSpace(provider.Alias), Name: name,
 		Disabled: provider.Disabled,
@@ -792,6 +807,7 @@ func providerView(provider config.Provider) ProviderView {
 		HasKey: provider.APIKey != "", ModelFilter: provider.ModelFilter,
 		MaxConcurrency: provider.MaxConcurrency,
 		Identity:       string(effective.Identity), Models: []ModelView{},
+		ImageFamilies: imageFamilies,
 		ModelDefineRules: provider.ModelDefineRules, LocalToolProvider: provider.LocalToolProvider,
 	}
 }
@@ -822,7 +838,34 @@ func (s *Server) providerViewWithModels(cfg config.Config, provider config.Provi
 	}
 	view := providerView(provider)
 	view.Models = items
+	view.ImageModels = imageModelViews(cfg, provider, view.ImageFamilies, items, protocol)
 	return view
+}
+
+func imageModelViews(cfg config.Config, provider config.Provider, families []string, discovered []ModelView, protocol string) []ModelView {
+	if len(families) == 0 {
+		return nil
+	}
+	// 保留内置型号的展示顺序，发现和用户覆盖优先使用库里的模型。
+	builtinIDs := config.BuiltinImageModelIDs()
+	var models []ModelView
+	for _, id := range builtinIDs {
+		var view ModelView
+		if index := slices.IndexFunc(discovered, func(item ModelView) bool { return item.UpstreamID == id }); index >= 0 {
+			view = discovered[index]
+		} else {
+			view = modelView(cfg, store.ModelRow{Provider: provider.ID, UpstreamID: id}, protocol, provider.ModelDefineRules)
+		}
+		if slices.Contains(families, view.ImageFamily) {
+			models = append(models, view)
+		}
+	}
+	for _, view := range discovered {
+		if slices.Contains(families, view.ImageFamily) && !slices.Contains(builtinIDs, view.UpstreamID) {
+			models = append(models, view)
+		}
+	}
+	return models
 }
 
 func deref(value *string) string {

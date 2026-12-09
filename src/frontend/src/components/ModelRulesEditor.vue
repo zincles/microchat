@@ -3,6 +3,7 @@ import { computed, onMounted, reactive, ref, shallowRef, watch } from "vue";
 import { VBtn, VSelect, VSwitch, VTextField } from "vuetify/components";
 import HelpTip from "./HelpTip.vue";
 import RequestLoading from "./RequestLoading.vue";
+import { IMAGE_FAMILY_LABELS } from "../utils/format.ts";
 import { sharedApi } from "../utils/prefs.ts";
 import { THINKING_LEVELS, thinkingLabel } from "../utils/thinking.ts";
 import { MODEL_ICON_OPTIONS } from "../utils/modelIcons.ts";
@@ -25,8 +26,9 @@ const disabledBuiltin = ref<string[]>([]);
 const editing = ref<number | "new" | null>(null);
 const expanded = ref(new Set<string>());
 const selectedGroup = ref("");
-type Draft = { id: string; match_contains: string; match_exact: string; match_provider: string; match_protocol: string; match_all: boolean; is_final: boolean; brand: string; icon: string; server_tools: string[]; local_tools_text: string; replay_mode: "" | "always" | "never" | "tools" | "tools-never" };
-const draft = reactive<Draft>({ id: "", match_contains: "", match_exact: "", match_provider: "", match_protocol: "", match_all: false, is_final: false, brand: "", icon: "", server_tools: [], local_tools_text: "", replay_mode: "" });
+type ImageFamilyOverride = NonNullable<ModelDefineRule["image_family"]> | "inherit";
+type Draft = { id: string; match_contains: string; match_exact: string; match_provider: string; match_protocol: string; match_all: boolean; is_final: boolean; brand: string; icon: string; image_family: ImageFamilyOverride; server_tools: string[]; local_tools_text: string; replay_mode: "" | "always" | "never" | "tools" | "tools-never" };
+const draft = reactive<Draft>({ id: "", match_contains: "", match_exact: "", match_provider: "", match_protocol: "", match_all: false, is_final: false, brand: "", icon: "", image_family: "inherit", server_tools: [], local_tools_text: "", replay_mode: "" });
 const groupName = ref("");
 const addingGroup = ref(false);
 const thinkingOn = ref(false);
@@ -56,6 +58,12 @@ const builtinEntries = computed<BuiltinEntry[]>(() => {
   } return result;
 });
 const levelOptions = THINKING_LEVELS.map((value) => ({ title: thinkingLabel(value), value }));
+const imageFamilyOptions = [
+  { title: "继承", value: "inherit" },
+  { title: IMAGE_FAMILY_LABELS["gpt-image"], value: "gpt-image" },
+  { title: IMAGE_FAMILY_LABELS["grok-image"], value: "grok-image" },
+  { title: "明确清除", value: "" },
+] as const;
 const iconOptions = MODEL_ICON_OPTIONS.map((option) => ({ title: option.label, value: option.value }));
 const protocolOptions = [{ title: "不限制", value: "" }, { title: "对话补全（chat）", value: "openai-chat-completion" }, { title: "应答接口（response）", value: "openai-response" }];
 const serverToolOptions = [{ title: "X 搜索（x_search）", value: "x_search" }, { title: "网页搜索（web_search）", value: "web_search" }, { title: "代码执行（code_execution）", value: "code_execution" }];
@@ -66,7 +74,7 @@ function cloneBuiltinRule(rule: BuiltinModelRule): BuiltinModelRule {
   return { ...rule, thinking_levels: rule.thinking_levels ? [...rule.thinking_levels] : undefined, server_tools: rule.server_tools ? [...rule.server_tools] : undefined, local_tools: rule.local_tools ? [...rule.local_tools] : undefined };
 }
 function cloneBuiltin(source: BuiltinModelRule[]): BuiltinModelRule[] { return source.map(cloneBuiltinRule); }
-function resetDraft(): void { Object.assign(draft, { id: "", match_contains: "", match_exact: "", match_provider: "", match_protocol: "", match_all: false, is_final: false, brand: "", icon: "", server_tools: [], local_tools_text: "", replay_mode: "" }); thinkingOn.value = false; levels.value = []; selectedGroup.value = ""; }
+function resetDraft(): void { Object.assign(draft, { id: "", match_contains: "", match_exact: "", match_provider: "", match_protocol: "", match_all: false, is_final: false, brand: "", icon: "", image_family: "inherit", server_tools: [], local_tools_text: "", replay_mode: "" }); thinkingOn.value = false; levels.value = []; selectedGroup.value = ""; }
 async function load(source: "initial" | "reload"): Promise<void> {
   if (busy.value) return; editing.value = null; cancelGroup(); status.value = "";
   if (isProvider.value) { rules.value = cloneRules(props.rules); return; }
@@ -84,6 +92,7 @@ function openEdit(location: Location): void {
   const rule = locate(location); if (!rule) return; resetDraft();
   draft.id = rule.id ?? ""; draft.match_contains = rule.match_contains ?? ""; draft.match_exact = rule.match_exact ?? ""; draft.match_provider = rule.match_provider ?? ""; draft.match_protocol = rule.match_protocol ?? "";
   draft.match_all = rule.match_all === true; draft.is_final = rule.is_final === true; draft.brand = rule.brand ?? ""; draft.icon = rule.icon ?? ""; draft.server_tools = [...(rule.server_tools ?? [])]; draft.local_tools_text = (rule.local_tools ?? []).join(", ");
+  draft.image_family = rule.image_family ?? "inherit";
   draft.replay_mode = rule.replay_reasoning_with_tools !== undefined
     ? rule.replay_reasoning_with_tools ? "tools" : "tools-never"
     : rule.replay_reasoning === true ? "always" : rule.replay_reasoning === false ? "never" : "";
@@ -101,11 +110,12 @@ function buildRule(): ModelDefineRule | null {
   const matchContains = draft.match_contains.trim(), matchExact = draft.match_exact.trim(), matchProvider = draft.match_provider.trim();
   if (!draft.match_all && !matchContains && !matchExact && !matchProvider) { status.value = "至少填一个匹配条件，或选择匹配所有模型"; return null; }
   const brand = draft.brand.trim(), icon = draft.icon.trim(), localTools = draft.local_tools_text.split(",").map((x) => x.trim()).filter(Boolean);
-  if (!thinkingOn.value && !brand && !icon && draft.server_tools.length === 0 && localTools.length === 0 && !draft.replay_mode) { status.value = "至少填一个覆写字段"; return null; }
+  if (!thinkingOn.value && !brand && !icon && draft.image_family === "inherit" && draft.server_tools.length === 0 && localTools.length === 0 && !draft.replay_mode) { status.value = "至少填一个覆写字段"; return null; }
   if ((draft.server_tools.length > 0 || localTools.length > 0) && (thinkingOn.value || brand || icon)) { status.value = "追加工具不要和品牌 / 图标 / 思考写在同一规则里（拆成两条）"; return null; }
   const rule: ModelDefineRule = { is_final: draft.is_final }; const id = draft.id.trim();
   if (id) rule.id = id; if (draft.match_all) rule.match_all = true; if (matchContains) rule.match_contains = matchContains; if (matchExact) rule.match_exact = matchExact; if (matchProvider) rule.match_provider = matchProvider; if (draft.match_protocol) rule.match_protocol = draft.match_protocol;
   if (thinkingOn.value) rule.thinking_levels = [...levels.value]; if (draft.server_tools.length) rule.server_tools = [...draft.server_tools]; if (localTools.length) rule.local_tools = localTools; if (brand) rule.brand = brand; if (icon) rule.icon = icon;
+  if (draft.image_family !== "inherit") rule.image_family = draft.image_family;
   if (draft.replay_mode === "always") rule.replay_reasoning = true; if (draft.replay_mode === "never") rule.replay_reasoning = false;
   if (draft.replay_mode === "tools") rule.replay_reasoning_with_tools = true; if (draft.replay_mode === "tools-never") rule.replay_reasoning_with_tools = false;
   return rule;
@@ -191,6 +201,7 @@ function conditionText(rule: ModelDefineRule): string { const bits: string[] = [
 function defineText(rule: ModelDefineRule): string {
   const bits: string[] = []; if (Array.isArray(rule.thinking_levels)) bits.push(rule.thinking_levels.length ? `思考 ${rule.thinking_levels.map(thinkingLabel).join("/")}` : "思考 清空");
   if (rule.brand) bits.push(`品牌 ${rule.brand}`); if (rule.icon) bits.push(`图标 ${rule.icon}`); if (rule.server_tools?.length) bits.push(`服务端 ${rule.server_tools.join(" / ")}`); if (rule.local_tools?.length) bits.push(`本地 ${rule.local_tools.join(" / ")}`);
+  if (rule.image_family !== undefined) bits.push(`生图系列 ${rule.image_family ? IMAGE_FAMILY_LABELS[rule.image_family] : "明确清除"}`);
   if (rule.replay_reasoning_with_tools !== undefined) bits.push(rule.replay_reasoning_with_tools ? "工具启用时回传思考" : "工具启用时不回传思考"); else if (rule.replay_reasoning === true) bits.push("回传思考"); else if (rule.replay_reasoning === false) bits.push("不回传思考"); if (rule.is_final) bits.push("命中即停"); return bits.join(" · ");
 }
 watch(() => props.rules, (next) => { if (isProvider.value && editing.value === null) rules.value = cloneRules(next); }, { deep: true });
@@ -220,7 +231,7 @@ onMounted(() => { if (!isProvider.value) void load("initial"); });
             <div v-if="entry.kind === 'group'" class="group-heading builtin-group"><strong>{{ entry.name }}</strong></div>
             <div v-else class="rule-row builtin" :class="{ disabled: builtinDisabled(entry.rule.id) }">
               <div class="rule-index">{{ entry.index }}</div>
-              <div class="rule-body"><div class="rule-cond">{{ conditionText(entry.rule) || "（没有匹配条件）" }}</div><div class="rule-def">{{ defineText(entry.rule) || "（没有覆写字段）" }}</div><div v-if="entry.rule.id" class="rule-id">id: {{ entry.rule.id }}</div></div>
+              <div class="rule-body"><div class="rule-cond">{{ entry.rule.match_description || conditionText(entry.rule) || "（没有匹配条件）" }}</div><div class="rule-def">{{ defineText(entry.rule) || "（没有覆写字段）" }}</div><div v-if="entry.rule.id" class="rule-id">id: {{ entry.rule.id }}</div></div>
               <div class="rule-ops"><VSwitch :model-value="!builtinDisabled(entry.rule.id)" density="compact" hide-details :disabled="busy" :label="builtinDisabled(entry.rule.id) ? '已停用' : '启用'" @update:model-value="(v) => setBuiltinEnabled(entry.rule.id, v === true)" /></div>
             </div>
           </template>
@@ -259,6 +270,7 @@ onMounted(() => { if (!isProvider.value) void load("initial"); });
           <h5>修改</h5>
           <label class="field"><span>品牌</span><VTextField v-model="draft.brand" density="compact" variant="outlined" hide-details placeholder="例如 xAI" /></label>
           <label class="field"><span>图标</span><VSelect v-model="draft.icon" :items="iconOptions" item-title="title" item-value="value" clearable density="compact" variant="outlined" hide-details placeholder="不设置" /></label>
+          <label class="field"><span>生图系列</span><VSelect v-model="draft.image_family" :items="imageFamilyOptions" aria-label="生图系列" density="compact" variant="outlined" hide-details /></label>
           <div class="switch-row"><VSwitch v-model="thinkingOn" density="compact" hide-details label="覆写思考档位" /></div>
           <label v-if="thinkingOn" class="field"><span>思考档位</span><VSelect v-model="levels" :items="levelOptions" item-title="title" item-value="value" multiple density="compact" variant="outlined" hide-details /></label>
           <label class="field"><span>服务端工具</span><VSelect v-model="draft.server_tools" :items="serverToolOptions" item-title="title" item-value="value" multiple density="compact" variant="outlined" hide-details placeholder="不追加" /></label>

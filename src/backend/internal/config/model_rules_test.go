@@ -1,15 +1,26 @@
 package config
 
 import (
+	"encoding/json"
 	"os"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
+
+	"microchat/internal/model"
 )
+
+func stringPtr(value string) *string { return new(value) }
+
+func stringSlicePtr(values ...string) *[]string { return new(values) }
 
 // withoutBuiltins：测试用户规则本身时停用全部系统内置规则，避免品牌/工具规则串入。
 func withoutBuiltins(rules []ModelDefineRule) Config {
 	cfg := Config{ModelDefineRules: rules}
-	for id := range builtinRuleIDsForDisable() { cfg.DisabledBuiltinModelRules = append(cfg.DisabledBuiltinModelRules, id) }
+	for id := range builtinRuleIDsForDisable() {
+		cfg.DisabledBuiltinModelRules = append(cfg.DisabledBuiltinModelRules, id)
+	}
 	return cfg
 }
 
@@ -85,9 +96,13 @@ func TestModelDefineRulesEmptyThinkingLevels(t *testing.T) {
 	}
 }
 
-// 系统内置规则：品牌/图标来自 builtin_model_rules.json。
+// 系统内置规则保持品牌、图标及原分组顺序。
 func TestBuiltinModelDefineRules(t *testing.T) {
 	cfg := DefaultConfig()
+	builtins := BuiltinModelDefineRules()
+	if len(builtins) == 0 || builtins[0].ID != "model-icons" || builtins[0].Kind != "group" {
+		t.Fatalf("内置规则首项应为 model-icons 分组：%+v", builtins)
+	}
 	if got := cfg.ModelProfile("openai", "gpt-5", ModelProfile{}); got.Brand != "OpenAI" || got.Icon != "gpt" {
 		t.Fatalf("gpt 默认规则 = %+v", got)
 	}
@@ -184,9 +199,7 @@ func TestValidateModelDefineRules(t *testing.T) {
 	}
 }
 
-// 回归：config.json 里有 model_define_rules 时，不能再继承代码默认规则的字段
-// （2026-11-09 实测过“gemini 继承了默认列表某条 native 规则”的静默串值）。
-func TestLoadConfigDoesNotMergeDefaultRuleFields(t *testing.T) {
+func TestLoadConfigMigratesLegacyModelRules(t *testing.T) {
 	dir := t.TempDir()
 	old := `{"model_define_rules":[
 		{"id":"gpt","match_contains":"gpt","brand":"OpenAI","icon":"gpt"},
@@ -197,8 +210,9 @@ func TestLoadConfigDoesNotMergeDefaultRuleFields(t *testing.T) {
 		{"id":"deepseek","match_contains":"deepseek","brand":"DeepSeek","icon":"deepseek"},
 		{"id":"mimo","match_contains":"mimo","brand":"Xiaomi","icon":"mimo"},
 		{"id":"glm","match_contains":"glm","brand":"Zhipu","icon":"glm"},
-		{"id":"kimi","match_contains":"kimi","brand":"Moonshot","icon":"kimi"}
-	]}`
+		{"id":"kimi","match_contains":"kimi","brand":"Moonshot","icon":"kimi"},
+		{"id":"custom","match_contains":"alias","brand":"自定义"}
+	],"disabled_builtin_model_rules":["xai-image","old-id","xai-image","xai-grok-4-native"]}`
 	paths := Paths{ConfigDir: dir}
 	if err := os.WriteFile(paths.Config("config.json"), []byte(old), 0o644); err != nil {
 		t.Fatal(err)
@@ -207,10 +221,14 @@ func TestLoadConfigDoesNotMergeDefaultRuleFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, rule := range cfg.ModelDefineRules {
-		if rule.ID == "gemini" && (rule.MatchProtocol != "" || (rule.ServerTools != nil && len(*rule.ServerTools) != 0)) {
-			t.Fatalf("gemini 串到了默认 native 规则字段：%+v", rule)
-		}
+	if len(cfg.ModelDefineRules) != 1 || cfg.ModelDefineRules[0].ID != "custom" || cfg.ModelDefineRules[0].MatchProtocol != "" || cfg.ModelDefineRules[0].ServerTools != nil || cfg.ModelDefineRules[0].ImageFamily != nil {
+		t.Fatalf("旧内置规则副本应该移除，自定义规则应原样读取：%+v", cfg.ModelDefineRules)
+	}
+	if !slices.Equal(cfg.DisabledBuiltinModelRules, []string{"xai-image", "xai-grok-4-native"}) {
+		t.Fatalf("旧配置的内置规则停用状态没有保留：%v", cfg.DisabledBuiltinModelRules)
+	}
+	if got := cfg.ModelProfile("xai", "grok-imagine-image-2.0", ModelProfile{}); got.ImageFamily != "" {
+		t.Fatalf("旧配置停用 xai-image 后仍有生图系列：%+v", got)
 	}
 }
 
@@ -264,6 +282,19 @@ func TestBuiltinGPTWebSearchOnlyOnResponses(t *testing.T) {
 	}
 }
 
+func TestBuiltinGrokNativeTools(t *testing.T) {
+	cfg := DefaultConfig()
+	want := []string{"x_search", "web_search", "code_execution"}
+	if got := cfg.ModelProfileFor("gateway", "xai/grok-4.7", "openai-response", ModelProfile{}); !slices.Equal(got.ServerTools, want) {
+		t.Fatalf("Grok 4 Responses server_tools = %v，想要 %v", got.ServerTools, want)
+	}
+	for _, input := range [][2]string{{"grok-4.7", "openai-chat-completion"}, {"grok-3", "openai-response"}} {
+		if got := cfg.ModelProfileFor("gateway", input[0], input[1], ModelProfile{}); len(got.ServerTools) != 0 {
+			t.Fatalf("%s %s 不应命中 Grok 4 Responses 工具规则：%v", input[0], input[1], got.ServerTools)
+		}
+	}
+}
+
 func TestBuiltinRulesMergeDisableAndValidation(t *testing.T) {
 	user := []ModelDefineRule{{ID: "user-gpt", MatchContains: "gpt", Brand: stringPtr("用户品牌")}}
 	cfg := Config{ModelDefineRules: user}
@@ -306,7 +337,9 @@ func TestBuiltinRulesMergeDisableAndValidation(t *testing.T) {
 	found := false
 	for _, group := range view.BuiltinModelRules {
 		for _, rule := range group.Rules {
-			if rule.ID == "gpt" { found = rule.Disabled }
+			if rule.ID == "gpt" {
+				found = rule.Disabled
+			}
 		}
 	}
 	if !found {
@@ -344,7 +377,9 @@ func TestGroupedRulesAndReasoningPolicy(t *testing.T) {
 	}}
 	tools := withoutBuiltins([]ModelDefineRule{group, {ID: "after", MatchAll: true, Brand: stringPtr("after")}})
 	profile := tools.ModelProfileWithRules("p", "fixture-1", ModelProfile{}, []ModelDefineRule{{ID: "provider", MatchAll: true, Brand: stringPtr("provider")}})
-	if profile.Brand != "provider" || !reflect.DeepEqual(profile.MatchedRules, []string{"global:first", "provider:provider"}) { t.Fatalf("group order/final/profile: %+v", profile) }
+	if profile.Brand != "provider" || !reflect.DeepEqual(profile.MatchedRules, []string{"global:first", "provider:provider"}) {
+		t.Fatalf("group order/final/profile: %+v", profile)
+	}
 
 	serverTools := []string{"web_search"}
 	allow := true
@@ -353,18 +388,192 @@ func TestGroupedRulesAndReasoningPolicy(t *testing.T) {
 		{ID: "tools", MatchContains: "fixture", ServerTools: &serverTools},
 		{ID: "dynamic", MatchAll: true, ReplayReasoningWithTools: &allow},
 	})
-	if got := cfg.ModelProfile("p", "fixture-1", ModelProfile{}); !got.ReplayReasoning { t.Fatalf("tools should enable reasoning replay: %+v", got) }
-	if got := cfg.ModelProfile("p", "other", ModelProfile{}); got.ReplayReasoning { t.Fatalf("no tools should disable reasoning replay: %+v", got) }
-	if got := cfg.ModelProfileWithRules("p", "fixture-1", ModelProfile{}, []ModelDefineRule{{ID: "provider-policy", MatchAll: true, ReplayReasoning: &deny}}); got.ReplayReasoning { t.Fatalf("provider explicit false should override dynamic policy: %+v", got) }
-	if got := cfg.ModelProfileWithRules("p", "fixture-1", ModelProfile{}, []ModelDefineRule{{ID: "provider-policy", MatchAll: true, ReplayReasoning: &allow}}); !got.ReplayReasoning { t.Fatalf("provider explicit true should override dynamic policy: %+v", got) }
+	if got := cfg.ModelProfile("p", "fixture-1", ModelProfile{}); !got.ReplayReasoning {
+		t.Fatalf("tools should enable reasoning replay: %+v", got)
+	}
+	if got := cfg.ModelProfile("p", "other", ModelProfile{}); got.ReplayReasoning {
+		t.Fatalf("no tools should disable reasoning replay: %+v", got)
+	}
+	if got := cfg.ModelProfileWithRules("p", "fixture-1", ModelProfile{}, []ModelDefineRule{{ID: "provider-policy", MatchAll: true, ReplayReasoning: &deny}}); got.ReplayReasoning {
+		t.Fatalf("provider explicit false should override dynamic policy: %+v", got)
+	}
+	if got := cfg.ModelProfileWithRules("p", "fixture-1", ModelProfile{}, []ModelDefineRule{{ID: "provider-policy", MatchAll: true, ReplayReasoning: &allow}}); !got.ReplayReasoning {
+		t.Fatalf("provider explicit true should override dynamic policy: %+v", got)
+	}
 }
 
 func TestBuiltinFinalDoesNotBlockUserOrProviderRules(t *testing.T) {
 	user := ModelDefineRule{ID: "user", MatchAll: true, Brand: stringPtr("user brand")}
 	cfg := Config{ModelDefineRules: []ModelDefineRule{user}}
 	profile := cfg.ModelProfile("xai", "grok-imagine-image-2.0", ModelProfile{})
-	if profile.Brand != "user brand" || !containsString(profile.MatchedRules, "global:xai-image") || !containsString(profile.MatchedRules, "global:user") { t.Fatalf("builtin final must not block user layer: %+v", profile) }
+	if profile.Brand != "user brand" || !containsString(profile.MatchedRules, "global:xai-image") || !containsString(profile.MatchedRules, "global:user") {
+		t.Fatalf("builtin final must not block user layer: %+v", profile)
+	}
 	provider := ModelDefineRule{ID: "provider", MatchAll: true, Brand: stringPtr("provider brand")}
 	profile = cfg.ModelProfileWithRules("xai", "grok-imagine-image-2.0", ModelProfile{}, []ModelDefineRule{provider})
-	if profile.Brand != "provider brand" || !containsString(profile.MatchedRules, "provider:provider") { t.Fatalf("builtin final must not block provider layer: %+v", profile) }
+	if profile.Brand != "provider brand" || !containsString(profile.MatchedRules, "provider:provider") {
+		t.Fatalf("builtin final must not block provider layer: %+v", profile)
+	}
+}
+
+func TestBuiltinImageModelFamilies(t *testing.T) {
+	cfg := DefaultConfig()
+	for _, tc := range []struct{ id, family string }{
+		{"gpt-image", model.ImageFamilyGPT},
+		{"gateway/openai/GPT-IMAGE-2.6-flare", model.ImageFamilyGPT},
+		{"gateway_gpt-image-1.5:free", model.ImageFamilyGPT},
+		{"grok-imagine-image", model.ImageFamilyGrok},
+		{"gateway-xAI-Grok-Imagine-Image-2.0", model.ImageFamilyGrok},
+		{"xai:grok-imagine-image-2.0", model.ImageFamilyGrok},
+		{"gateway/badgpt-image", ""},
+		{"gpt-imagebuilder", ""},
+		{"gpt-image-2.6-chat-latest", ""},
+		{"gpt-image:video-2", ""},
+		{"gpt-image/video", ""},
+		{"grok-imagine", ""},
+		{"grok-imagine-video", ""},
+		{"grok-imagine-2.0", ""},
+		{"grok-imagine-image2", ""},
+		{"grok-imagine-image-to-video", ""},
+		{"grok-imagine-image_chat", ""},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			got := cfg.ModelProfileFor("gateway", tc.id, "openai-response", ModelProfile{})
+			if got.ImageFamily != tc.family {
+				t.Fatalf("image_family = %q，想要 %q", got.ImageFamily, tc.family)
+			}
+			if tc.family != "" && len(got.ServerTools) != 0 {
+				t.Fatalf("生图规则应终止内置层的工具规则：%v", got.ServerTools)
+			}
+		})
+	}
+}
+
+func TestBuiltinImageModelIDs(t *testing.T) {
+	want := []string{"gpt-image-2.6-flare", "gpt-image-2.6-sunburst", "gpt-image-2.5-flare", "gpt-image-2.5-sunburst", "grok-imagine-image-2.0"}
+	ids := BuiltinImageModelIDs()
+	if !slices.Equal(ids, want) {
+		t.Fatalf("官方候选型号 = %v，想要 %v", ids, want)
+	}
+	ids[0] = "changed"
+	if got := BuiltinImageModelIDs(); !slices.Equal(got, want) {
+		t.Fatalf("官方候选型号被调用方修改：%v", got)
+	}
+}
+
+func TestImageFamilyRuleLayers(t *testing.T) {
+	const id = "gpt-image-2.6-flare"
+	cfg := Config{ModelDefineRules: []ModelDefineRule{{MatchAll: true, Brand: new("用户品牌")}}}
+	if got := cfg.ModelProfile("gateway", id, ModelProfile{}); got.ImageFamily != model.ImageFamilyGPT {
+		t.Fatalf("缺省生图系列应继承内置规则：%+v", got)
+	}
+	cfg.DisabledBuiltinModelRules = []string{"openai-image"}
+	if got := cfg.ModelProfile("gateway", id, ModelProfile{}); got.ImageFamily != "" {
+		t.Fatalf("停用内置规则后应清除对应分类：%+v", got)
+	}
+	cfg.DisabledBuiltinModelRules = nil
+	cfg.ModelDefineRules[0] = ModelDefineRule{MatchAll: true, ImageFamily: new(model.ImageFamilyGrok), IsFinal: true}
+	if got := cfg.ModelProfile("gateway", id, ModelProfile{}); got.ImageFamily != model.ImageFamilyGrok {
+		t.Fatalf("用户规则应覆盖内置系列：%+v", got)
+	}
+	provider := []ModelDefineRule{{MatchAll: true, ImageFamily: new("")}}
+	if got := cfg.ModelProfileWithRules("gateway", id, ModelProfile{}, provider); got.ImageFamily != "" {
+		t.Fatalf("渠道空串应覆盖用户系列：%+v", got)
+	}
+	cfg.ModelDefineRules[0].ImageFamily = new("")
+	if got := cfg.ModelProfile("gateway", id, ModelProfile{}); got.ImageFamily != "" {
+		t.Fatalf("用户空串应覆盖内置系列：%+v", got)
+	}
+	provider[0].ImageFamily = new(model.ImageFamilyGPT)
+	if got := cfg.ModelProfileWithRules("gateway", "custom-alias", ModelProfile{}, provider); got.ImageFamily != model.ImageFamilyGPT {
+		t.Fatalf("渠道系列可覆盖用户清除并识别自定义别名：%+v", got)
+	}
+}
+
+func TestImageFamilyRuleValidationAndPersistence(t *testing.T) {
+	for _, family := range []string{"", model.ImageFamilyGPT, model.ImageFamilyGrok} {
+		rules := []ModelDefineRule{{MatchAll: true, ImageFamily: new(family)}}
+		if err := ValidateUserModelDefineRules(rules); err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(rules)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded []ModelDefineRule
+		if err := json.Unmarshal(data, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		if decoded[0].ImageFamily == nil || *decoded[0].ImageFamily != family {
+			t.Fatalf("未保留显式的 image_family %q：%s", family, data)
+		}
+	}
+	var rule ModelDefineRule
+	if err := json.Unmarshal([]byte(`{"match_all":true,"brand":"测试","image_family":null}`), &rule); err != nil {
+		t.Fatal(err)
+	}
+	if rule.ImageFamily != nil {
+		t.Fatalf("null 应读取为缺省的 image_family：%+v", rule)
+	}
+	group := ModelDefineRule{Kind: "group", ID: "test", Name: "测试", ImageFamily: new("")}
+	if err := ValidateUserModelDefineRules([]ModelDefineRule{group}); err == nil {
+		t.Fatal("分组不能设置生图系列")
+	}
+	for _, family := range []string{"GPT-IMAGE", " gpt-image ", "unknown"} {
+		if err := ValidateUserModelDefineRules([]ModelDefineRule{{MatchAll: true, ImageFamily: new(family)}}); err == nil {
+			t.Fatalf("写入不应接受 image_family %q", family)
+		}
+	}
+	for _, value := range []string{`"unknown"`, `1`} {
+		t.Run(value, func(t *testing.T) {
+			paths := Paths{ConfigDir: t.TempDir()}
+			rules := `"model_define_rules":[{"match_all":true,"image_family":` + value + `}]`
+			if err := os.WriteFile(paths.Config("config.json"), []byte(`{`+rules+`}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(paths.Config("providers.json"), []byte(`{"providers":[{"id":"test",`+rules+`}]}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := LoadConfig(paths); err == nil || !strings.Contains(err.Error(), "image_family") {
+				t.Fatalf("LoadConfig 对非法 image_family 的结果：%v", err)
+			}
+			if _, err := LoadProviders(paths); err == nil || !strings.Contains(err.Error(), "image_family") {
+				t.Fatalf("LoadProviders 对非法 image_family 的结果：%v", err)
+			}
+		})
+	}
+}
+
+func TestModelRuleReadsAreIndependent(t *testing.T) {
+	cfg := Config{ModelDefineRules: []ModelDefineRule{{ID: "user", MatchExact: "alias", ImageFamily: new(model.ImageFamilyGrok)}}}
+	builtins := BuiltinModelDefineRules()
+	builtins[0].Rules[0].ID = "changed"
+	*builtins[0].Rules[1].ImageFamily = ""
+	view := cfg.ModelRulesView()
+	if view.BuiltinModelRules[0].Rules[0].ID != "gpt" {
+		t.Fatal("内置规则目录泄漏了分组内规则")
+	}
+	image := view.BuiltinModelRules[0].Rules[1]
+	if image.ID != "openai-image" || image.MatchContains != "" || !strings.Contains(image.MatchDescription, "gpt-image") {
+		t.Fatalf("内置生图规则应公开实际匹配条件：%+v", image)
+	}
+	*image.Brand = "changed"
+	*view.ModelDefineRules[0].ImageFamily = ""
+	for _, rule := range cfg.EffectiveModelDefineRules() {
+		switch rule.ID {
+		case "openai-image", "user":
+			*rule.ImageFamily = ""
+		case "xai-grok-4-native":
+			(*rule.ServerTools)[0] = "changed"
+		}
+	}
+	if got := cfg.ModelProfile("gateway", "gpt-image-2.6-flare", ModelProfile{}); got.Brand != "OpenAI" || got.ImageFamily != model.ImageFamilyGPT {
+		t.Fatalf("公开读取修改了内置规则：%+v", got)
+	}
+	if got := cfg.ModelProfile("gateway", "alias", ModelProfile{}); got.ImageFamily != model.ImageFamilyGrok {
+		t.Fatalf("公开读取修改了用户规则：%+v", got)
+	}
+	if got := cfg.ModelProfileFor("gateway", "grok-4", "openai-response", ModelProfile{}); len(got.ServerTools) == 0 || got.ServerTools[0] != "x_search" {
+		t.Fatalf("公开读取修改了内置工具顺序：%v", got.ServerTools)
+	}
 }

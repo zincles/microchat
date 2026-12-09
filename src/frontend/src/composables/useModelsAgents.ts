@@ -11,8 +11,9 @@ interface UseModelsAgentsOptions {
 
 export function useModelsAgents({ models, agentsLibrary, toast }: UseModelsAgentsOptions) {
   const vueAgents = computed(() => agentsLibrary.snapshot.value?.agents ?? []);
+  const modelsReady = computed(() => models.snapshot.value !== null);
   const vueModels = computed(() => models.snapshot.value ?? []);
-  const modelGroups = computed(() => groupModelsByProvider(vueModels.value).map((group) => ({
+  const modelGroups = computed(() => groupModelsByProvider(vueModels.value.filter((model) => !model.image_family)).map((group) => ({
     provider: group.provider,
     items: group.items.map(modelOption),
   })));
@@ -38,5 +39,5 @@ export function useModelsAgents({ models, agentsLibrary, toast }: UseModelsAgent
     return vueAgents.value.find((agent) => agent.id === id)?.name || id || "";
   }
 
-  return { vueAgents, vueModels, modelGroups, fillModelSelect, fillAgentSelect, agentLabelOf, refreshAgents: agentsLibrary.refresh };
+  return { vueAgents, vueModels, modelsReady, modelGroups, fillModelSelect, fillAgentSelect, agentLabelOf, refreshAgents: agentsLibrary.refresh };
 }
