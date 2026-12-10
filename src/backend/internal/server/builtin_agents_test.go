@@ -38,6 +38,9 @@ func TestBuiltinAgentCatalogAndCopy(t *testing.T) {
 	if rp.Name != "RolePlayer" || rp.PrependState == nil || !*rp.PrependState || len(rp.Abilities) != 2 {
 		t.Fatalf("RolePlayer 能力未迁入：%+v", rp)
 	}
+	if !reflect.DeepEqual(rp.Segments, []string{config.StateLangSyntaxSegmentID, config.StateLangRolePlaySegmentID}) {
+		t.Fatalf("RolePlayer 应按顺序引用语法与使用说明：%v", rp.Segments)
+	}
 	title, compact := rp.Abilities["title"], rp.Abilities["compact"]
 	if title.Enabled == nil || !*title.Enabled || compact.Enabled == nil || !*compact.Enabled ||
 		!reflect.DeepEqual(compact.Segments, []string{config.CompactRPTemplateSegmentID}) {
@@ -149,6 +152,23 @@ func TestHiddenBuiltinStillWorksInExistingSessions(t *testing.T) {
 	if len(messages) != 3 || messages[0].Role != "system" || !strings.HasPrefix(messages[0].Content, "# SYSTEM PROMPT") ||
 		messages[2].Role != "user" || messages[2].Content != "<current_state>\n位置 = 森林\n</current_state>\n\n继续" {
 		t.Fatal("现有会话应继续使用隐藏助手的提示词并将当前状态注入用户消息")
+	}
+	var lastSegmentEnd int
+	for _, id := range []string{config.StateLangSyntaxSegmentID, config.StateLangRolePlaySegmentID} {
+		segment, ok := config.BuiltinSegmentByID(id)
+		text := strings.TrimSpace(segment.Text)
+		if !ok || text == "" || strings.Count(messages[0].Content, text) != 1 {
+			t.Fatalf("出站系统提示词应包含完整片段 %q 一次", id)
+		}
+		offset := strings.Index(messages[0].Content, text)
+		if offset < lastSegmentEnd {
+			t.Fatalf("片段 %q 顺序错误", id)
+		}
+		lastSegmentEnd = offset + len(text)
+	}
+	if messages[1].Role != "assistant" || messages[1].Content != "进入森林。" ||
+		!strings.HasSuffix(messages[0].Content, "\n\n当前变量:\n  位置 = 森林") {
+		t.Fatal("历史状态块应从出站正文剔除，当前变量应只来自已存消息正文")
 	}
 	if rec := call(box.server, http.MethodPatch, path, `{"agent_id":"roleplayer","title":"仍可编辑"}`); rec.Code != http.StatusOK {
 		t.Fatalf("已有会话保留隐藏助手 = %d %s", rec.Code, rec.Body.String())

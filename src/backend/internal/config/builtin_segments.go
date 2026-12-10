@@ -17,6 +17,9 @@ const (
 	CompactRPTemplateSegmentID = "RP压缩提示词"
 	// TitleTemplateSegmentID 是起标题能力的默认模板。
 	TitleTemplateSegmentID = "起标题提示词"
+
+	StateLangSyntaxSegmentID   = "StateLang 语法"
+	StateLangRolePlaySegmentID = "在RolePlay里使用StateLang"
 )
 
 var builtinSegments = func() []Segment {
@@ -25,9 +28,9 @@ var builtinSegments = func() []Segment {
 		{ID: CompactTemplateSegmentID, File: "segments/compact-prompt.md"},
 		{ID: CompactRPTemplateSegmentID, File: "segments/compact-prompt-rp.md"},
 		{ID: TitleTemplateSegmentID, File: "segments/title-prompt.md"},
-		{ID: "StateLang 语法", File: "segments/statelang-syntax.md"},
+		{ID: StateLangSyntaxSegmentID, File: "segments/statelang-syntax.md"},
 		{ID: "合理的RolePlay", File: "segments/roleplay.md"},
-		{ID: "在RolePlay里使用StateLang", File: "segments/statelang-in-roleplay.md"},
+		{ID: StateLangRolePlaySegmentID, File: "segments/statelang-in-roleplay.md"},
 		{ID: "Markdown RolePlay相关", File: "segments/markdown-roleplay.md"},
 	}
 	segments := make([]Segment, len(files))

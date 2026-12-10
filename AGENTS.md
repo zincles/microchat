@@ -331,6 +331,7 @@ delete(AA)           # 删除
   写出的 `disabled` 按类型清单排序 ⇒ 同一个状态永远写同一份文件。
 - `agents.json` — `{ "default_agent": "跑团", "agents": [ { "id": "跑团", "name": "跑团主持人", "description": "负责旁白与 NPC", "kind": "prompt", "system_prompt": "你是跑团主持人。", "first_message": "你好！我是跑团主持人。", "preset_id": "" } ] }`
   **内置助手**由 `src/backend/internal/config/builtin_agents.go` 定义。默认助手 (`default`) 和 `RolePlayer` (`roleplayer`) 的定义随程序发布，保留这两个标识。`agents` 只保存自定义定义，`hidden_builtin_agents` 只保存隐藏的内置标识。旧用户配置若占用内置标识，升级会为原定义分配自定义标识并迁移已有会话引用及默认选择。
+  内置 RolePlayer 的系统提示词引用「StateLang 语法」与「在RolePlay里使用StateLang」。片段分别说明状态格式与续写时的记录规则，由普通提示词装配路径拼接。
   **存储**：`agents.json` 的 `flow` 原样保存节点表；每个节点有 `position {x,y}` 与 `data`（LLM 的 `data.height` 是用户调的高度；宽度固定，不落库），
   每条边有 `source/target` 与 `sourceHandle/targetHandle`。所以后端本来就能还原完整连接；节点侧栏的「文本」tab 是给人和日志看的可读视图。
   **`kind` / `flow`（2026-11-11）**：`kind` 空 / `prompt` = 传统提示词 Agent；`flow` = FlowAgent
