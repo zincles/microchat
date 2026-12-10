@@ -15,6 +15,11 @@ export function atReadingTail(el: HTMLElement): boolean {
   return el.scrollHeight - el.clientHeight - el.scrollTop <= STICK_TO_BOTTOM_PX;
 }
 
+// 抽屉会缩放聊天区。矩形是屏幕坐标，锚点偏移和 scrollTop 都用布局像素。
+function rowLayoutOffset(el: HTMLElement, viewport: DOMRect, row: DOMRect): number {
+  return (row.top - viewport.top) * (el.offsetHeight / viewport.height);
+}
+
 export function captureReadingPosition(el: HTMLElement | null): ReadingPosition | null {
   if (!readingPaneVisible(el)) return null;
   const top = el.scrollTop;
@@ -24,7 +29,7 @@ export function captureReadingPosition(el: HTMLElement | null): ReadingPosition 
     const key = row.dataset.readingKey;
     const rect = row.getBoundingClientRect();
     if (key && rect.height > 0 && rect.bottom > viewport.top && rect.top < viewport.bottom) {
-      return { kind: "row", key, offset: rect.top - viewport.top, top };
+      return { kind: "row", key, offset: rowLayoutOffset(el, viewport, rect), top };
     }
   }
   return { kind: "offset", top };
@@ -36,11 +41,12 @@ export function applyReadingPosition(el: HTMLElement | null, position: ReadingPo
   if (position.kind === "bottom") { el.scrollTop = max; return; }
   let target = position.top;
   if (position.kind === "row") {
+    const viewport = el.getBoundingClientRect();
     for (const row of el.querySelectorAll<HTMLElement>("[data-reading-key]")) {
       if (row.dataset.readingKey !== position.key) continue;
       const rect = row.getBoundingClientRect();
       if (rect.height > 0) {
-        target = el.scrollTop + rect.top - el.getBoundingClientRect().top - position.offset;
+        target = el.scrollTop + rowLayoutOffset(el, viewport, rect) - position.offset;
         break;
       }
     }

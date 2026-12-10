@@ -1619,6 +1619,8 @@ onUnmounted(() => {
             <h2>{{ brandPrefs.welcome_text }}</h2>
             <p class="dw-sub dw-identity"><span>{{ draftAgentName }}</span> <span>{{ draftModelName }}</span></p>
           </div>
+          <Transition name="session-reveal" @leave="(_, done) => done()">
+          <div v-if="!loadingSession" :key="composerKey" class="session-transcript">
           <VBtn
             v-if="olderSegments > 0"
             id="load-more"
@@ -1628,8 +1630,6 @@ onUnmounted(() => {
             :disabled="loadingMore"
             @click="loadMore"
           >↑ 加载更多历史（还有 {{ olderSegments }} 段）</VBtn>
-          <Transition name="session-reveal">
-          <div v-if="!loadingSession" class="session-transcript">
           <AnswerTranscript :rows="chatRows" :live-text="streamDisplay.text" :window-from="windowFrom" :rerolling-id="rerollingId">
             <template #summary="{ row, readingKey }">
             <SummaryCard

@@ -8,10 +8,10 @@ async function openSidebar(page: Page): Promise<void> {
   }
 }
 
-async function importSession(request: APIRequestContext, title: string, agent_id = "default"): Promise<string> {
+async function importSession(request: APIRequestContext, title: string, agent_id = "default", content = `${title}的历史正文`): Promise<string> {
   const response = await request.post("/api/v1/sessions/import-json", { data: {
     version: 4, title, agent_id, provider: "dummy", model: "dummy",
-    messages: [{ role: "user", content: `${title}的历史正文` }],
+    messages: [{ role: "user", content }],
   } });
   expect(response.ok()).toBe(true);
   return (await response.json()).session.id;
@@ -84,6 +84,61 @@ test("聊天按需加载设置、生图和项目，设置会话管理能回到�
   await expect(page.locator("#session-list")).toBeHidden();
   await expect(page.getByRole("region", { name: "项目会话" })).toBeVisible();
   expect(assets.some(p => runnerChunk.test(p))).toBe(true);
+});
+
+test("切换会话时冷载入和缓存回访都有过渡，回访恢复原草稿和读位", async ({ page, request }, info) => {
+  const first = `原对话 ${info.project.name}`;
+  const second = `目标对话 ${info.project.name}`;
+  await importSession(request, first, "default", `${first}的历史正文\n\n${"用于验证读位的段落。\n\n".repeat(64)}`);
+  const secondId = await importSession(request, second);
+  const release = gate();
+  await page.route(url => url.pathname === `/api/v1/sessions/${secondId}/messages`, async route => {
+    await release.waiting;
+    await route.continue();
+  });
+
+  const revealed: string[] = [];
+  await page.exposeFunction("recordConversationReveal", (text: string) => { revealed.push(text); });
+  await page.addInitScript(() => {
+    document.addEventListener("transitionrun", event => {
+      if (event.propertyName !== "translate" || !(event.target instanceof HTMLElement) || !event.target.matches(".session-transcript")) return;
+      const report = (window as Window & { recordConversationReveal?: (text: string) => void }).recordConversationReveal;
+      report?.(event.target.textContent ?? "");
+    });
+  });
+
+  await page.goto("/");
+  await selectSession(page, first);
+  const messages = page.getByRole("main", { name: "消息记录" });
+  const input = page.getByRole("textbox", { name: "消息", exact: true });
+  await input.fill("还没发送的草稿");
+  const top = await messages.evaluate(el => { el.scrollTop = 280; return el.scrollTop; });
+  expect(top).toBeGreaterThan(0);
+  await expect.poll(() => revealed.filter(text => text.includes(first)).length).toBe(1);
+
+  await openSidebar(page);
+  try {
+    await page.getByRole("button", { name: second, exact: true }).click();
+    await expect(messages).toHaveAttribute("aria-busy", "true");
+    await expect(messages.getByText(`${first}的历史正文`, { exact: true })).toHaveCount(0);
+  } finally {
+    release.open();
+  }
+  await expect(messages.getByText(`${second}的历史正文`, { exact: true })).toBeVisible();
+  await expect(input).toHaveValue("");
+  await expect.poll(() => revealed.filter(text => text.includes(second)).length).toBe(1);
+
+  await selectSession(page, first);
+  await expect.poll(() => revealed.filter(text => text.includes(first)).length).toBe(2);
+  await expect(input).toHaveValue("还没发送的草稿");
+  await expect.poll(() => messages.evaluate((el, saved) => Math.abs(el.scrollTop - saved), top)).toBeLessThanOrEqual(1);
+  await expect(messages.getByText(`${second}的历史正文`, { exact: true })).toHaveCount(0);
+
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await selectSession(page, second);
+  const transcript = messages.locator(".session-transcript");
+  await expect(transcript).toHaveCSS("transition-duration", "0s");
+  await expect(transcript).toHaveCSS("translate", "none");
 });
 
 test("Flow 画布在进入工作流时加载，执行视图可直达编辑设置", async ({ page, request }, info) => {

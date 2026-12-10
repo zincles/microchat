@@ -12,17 +12,26 @@ import { recallWindow } from "../src/utils/windowcache.ts";
 class Pane {
   scrollTop = 0;
   clientHeight = 180;
+  get offsetHeight() { return this.clientHeight; }
   clientWidth = 400;
   scrollHeight = 1000;
   visible = true;
   rows: Array<[string, number, number]> = [];
-  getBoundingClientRect() { return { top: 30, bottom: 30 + this.clientHeight }; }
+  scale = 1;
+  getBoundingClientRect() {
+    const height = this.offsetHeight * this.scale;
+    return { top: 30, bottom: 30 + height, height };
+  }
   checkVisibility() { return this.visible; }
   querySelectorAll(selector: string) {
     assert.equal(selector, "[data-reading-key]");
     return this.rows.map(([key, start, height]) => ({
       dataset: { readingKey: key },
-      getBoundingClientRect: () => ({ top: 30 + start - this.scrollTop, bottom: 30 + start + height - this.scrollTop, height }),
+      getBoundingClientRect: () => ({
+        top: 30 + (start - this.scrollTop) * this.scale,
+        bottom: 30 + (start + height - this.scrollTop) * this.scale,
+        height: height * this.scale,
+      }),
     }));
   }
   get element(): HTMLElement { return this as unknown as HTMLElement; }
@@ -32,9 +41,11 @@ test("阅读锚保留首个可见行及行内偏移；锚消失时钳住像素�
   const p = new Pane();
   p.scrollTop = 220;
   p.rows = [["old", 0, 200], ["sum-id", 200, 260], ["next", 460, 100]];
+  p.scale = 0.8;
   const saved = captureReadingPosition(p.element)!;
   assert.deepEqual(saved, { kind: "row", key: "sum-id", offset: -20, top: 220 });
   p.rows = [["new", 0, 345], ["sum-id", 345, 260]];
+  p.scale = 0.5;
   applyReadingPosition(p.element, saved);
   assert.equal(p.scrollTop, 365);
   p.rows = [];

@@ -24,13 +24,15 @@
 .sk-line { height: 0.7em; }
 .sk-a { width: 22%; } .sk-b { width: 85%; animation-delay: 120ms; } .sk-c { width: 56%; animation-delay: 240ms; }
 @keyframes sk-breathe { 0%, 100% { opacity: 0.45; } 50% { opacity: 1; } }
-/* 只在骨架换成正文时淡入；不移位，既有的阅读锚点照常恢复。 */
-.session-reveal-enter-active { transition: opacity var(--md-dur-200) var(--md-ease-standard); }
-.session-reveal-enter-from { opacity: 0; }
+/* 按会话切换时只移动正文，纵向坐标照常用于恢复阅读锚点。 */
+.session-reveal-enter-active {
+  transition: opacity var(--md-dur-200) var(--md-ease-standard), translate var(--md-dur-250) var(--md-ease-emphasized);
+}
+.session-reveal-enter-from { opacity: 0.4; translate: var(--chat-space); }
 @media (prefers-reduced-motion: reduce) {
   .chat-skeleton > span { animation: none; }
   .session-reveal-enter-active { transition: none; }
-  .session-reveal-enter-from { opacity: 1; }
+  .session-reveal-enter-from { opacity: 1; translate: none; }
 }
 /* 窄屏左栏开合时，主界面缩放并压暗。压暗层跟随主界面，也保留露出部分的点击。 */
 /* 断点 700 与 App.vue 的 BP 常量同源，改一处要改两处。 */
