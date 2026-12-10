@@ -14,7 +14,7 @@ CGO_ENABLED=0 go -C src/runner build -trimpath -ldflags='-s -w' -o ../../bin/age
 
 已有 Go 工具链时，也可从仓库根运行 `./script/run_runner.sh <部署地址>`，构建并启动本机 Runner。
 
-**当前仅用于可信开发环境。** Runner 不验证对端身份，服务器不验证 Runner 身份。能访问该 MicroChat 实例的人可以读取共享历史、派发 Agent 任务和处理审批；不要把这个入口暴露给不可信网络。已有站点级安全入口不受影响；若该入口已启用，Runner 仍须遵守站点的 Cookie 要求（`MICROCHAT_RUNNER_COOKIE`），这不是 Runner 配对。
+**当前仅用于可信开发环境。** Runner 尚无独立设备身份。能访问该 MicroChat 实例的人可以读取共享历史、派发 Agent 任务和处理审批。实例要求登录时，Runner 通过 `MICROCHAT_RUNNER_COOKIE` 发送有效的站点登录 Cookie，到期或被撤销后需更新。
 
 ## 浏览工作机会话目录
 

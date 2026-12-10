@@ -26,6 +26,7 @@ import RunnerProjectDialog from "./components/RunnerProjectDialog.vue";
 import SidebarToggle from "./components/SidebarToggle.vue";
 import AnswerTranscript from "./components/AnswerTranscript.vue";
 import MessageBubble from "./components/MessageBubble.vue";
+import ChatTurnError from "./components/ChatTurnError.vue";
 import SummaryCard from "./components/SummaryCard.vue";
 import SummaryEditor from "./components/SummaryEditor.vue";
 import MessageEditor from "./components/MessageEditor.vue";
@@ -267,6 +268,7 @@ type Selection = { kind: "draft" | "session"; id: string };
 const selection = shallowRef<Selection>();
 const sessionID = computed(() => selection.value?.kind === "session" ? selection.value.id : null);
 const draft = computed(() => selection.value?.kind === "draft");
+const dismissedTurnFailures = new Map<string, string>();
 const draftPrefs = reactive<DraftPrefs>({ provider: "", model: "", modelSelected: false, agent: "", thinking_level: "", native_tools_disabled: [] });
 let draftId: string | null = uuidv7();
 const fallbackDraftAgent = shallowRef("");
@@ -503,6 +505,7 @@ function forgetConversation(id: string): void {
   forgetWindow(windowCache, id);
   forgetReadingPosition(id);
   sessionDrafts.forget(id);
+  dismissedTurnFailures.delete(id);
 }
 
 function onManagedSessionsChanged(deletedId?: string): void {
@@ -645,11 +648,19 @@ function dropOptimistic(row: AppRow): void {
 }
 
 function showTurnFailure(st: TurnStatus): void {
-  if (st.phase !== "error" || !st.error) return;
-  const id = `error-${st.message_id ?? "turn"}`;
-  if (!vueMessages.value.some(row => row.id === id)) {
-    vueMessages.value.push({ id, run_id: st.run_id, who: "助手", role: "assistant", status: "failed", content: st.error, noIdx: true });
-  }
+  const sid = sessionID.value;
+  if (!sid || st.phase !== "error") return;
+  const id = `error-${st.run_id || st.message_id || "turn"}`;
+  if (dismissedTurnFailures.get(sid) === id || vueMessages.value.some(row => row.id === id)) return;
+  vueMessages.value.push({ id, role: "error", content: st.error || "未收到错误详情。", noIdx: true });
+}
+
+function dismissTurnFailure(id: string): void {
+  const sid = sessionID.value;
+  if (!sid) return;
+  dismissedTurnFailures.set(sid, id);
+  vueMessages.value = vueMessages.value.filter(row => row.id !== id);
+  messagesPane.value?.focus({ preventScroll: true });
 }
 // 一轮落地后的共同收尾：流已经结束，这里只做“界面与后端对齐”。
 async function onTurnFinished(sid: string, st: TurnStatus): Promise<void> {
@@ -659,13 +670,13 @@ async function onTurnFinished(sid: string, st: TurnStatus): Promise<void> {
   const windowReady = reloadWindowKeepingScroll({ beforeApply: waitTypewriter() });
   void refreshSessionsBar();
   refreshContext(sid);
-  if (!await windowReady || my !== epoch) return;
-  resetTypewriter();
-  if (st.phase === "error") {
-    showTurnFailure(st);
-    toast(`失败：${st.error || "未知"}`, "error");
+  try {
+    if (!await windowReady || my !== epoch) return;
+    resetTypewriter();
+    refreshStatusline(st.phase, st.elapsed_ms);
+  } finally {
+    if (my === epoch) showTurnFailure(st);
   }
-  refreshStatusline(st.phase, st.elapsed_ms);
 }
 const { submit: submitTurn, submitting, turnRunning, pollTurn, resetTurnView } = useTurnStream({
   api,
@@ -943,7 +954,6 @@ async function resyncOnForeground(expectedSessionId?: string, refreshList = true
     refreshStatusline(st.phase, st.elapsed_ms);
     if (historyChanged || !expectedSessionId) refreshContext(mySession);
     void refreshRerolls();
-    if (st.phase === "error" && st.error) toast(`上一轮失败了：${st.error}`, "error");
   } finally {
     resyncing = false;
     if (resyncQueued && queuedResyncTimer === null) queueResync(queuedSessionId);
@@ -1098,7 +1108,7 @@ async function boot() {
   // 自检按候选顺序探（没存过地址时先同源 `/api/v1` —— 单容器与 dev 都靠 vite 代理；
   // 兜底才是同主机的 8787，给"前端被别的静态服务器端出来"的场合）。
   //
-  // 2026-11-01：探的口从 `/auth/status` 换成 `/health`（鉴权砍了，那个口也没了）。
+  // 需要登录时，浏览器随同源探活请求发送会话 Cookie。
   // 判据照旧两道（都是踩过的坑）：地址先 `normalizeApiBase`（裸地址会被 fetch 当相对路径、
   // 被 vite 的 200 HTML 骗过）；回体必须是 JSON 且 `status:"ok"`。
   //
@@ -1653,7 +1663,10 @@ onUnmounted(() => {
             />
             </template>
             <template #message="{ row, presentation, readingKey }">
+            <ChatTurnError v-if="row.msg.role === 'error'" :detail="row.msg.content ?? ''"
+              :data-reading-key="readingKey" @dismiss="dismissTurnFailure(row.key)" />
             <MessageBubble
+              v-else
               v-bind="presentation"
               :compact-actions="compactActions"
               :data-reading-key="readingKey"

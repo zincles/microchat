@@ -78,6 +78,7 @@ export type {
   StreamEffect,
   ThemeStyle,
   UpdateAgentRequest,
+  UpdateSecurityRequest,
   UpdateSegmentRequest,
 } from "./config.ts";
 export type {

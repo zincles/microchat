@@ -1,6 +1,6 @@
 # 部署与更新
 
-> **安全入口目前用于调试。** 知道入口地址的人可以直接领取 Cookie。远程访问仍应保留回环绑定，并用反向代理提供 HTTPS 与鉴权（如 Basic Auth、OAuth 或 Cloudflare Access）。
+远程访问时保持回环绑定，由反向代理提供 HTTPS。代理应覆盖客户端提交的转发头，并传递 `X-Forwarded-Proto: https`。可以同时使用代理提供的访问控制。
 
 在 Linux 上安装 Docker Compose，或使用 Podman Compose：
 
@@ -10,9 +10,31 @@ cd microchat
 docker compose up -d
 ```
 
-打开 <http://127.0.0.1:8788> 进入应用。安全入口默认关闭。`8788` 同源提供页面和 API，`8787` 是本机 API 端口。需要安装 PWA 时使用 HTTPS（`localhost` 例外）。
+打开 <http://127.0.0.1:8788> 进入应用。新实例自动建立无口令的 `root`，可以直接访问。`8788` 同源提供页面和 API，`8787` 是本机 API 端口。需要安装 PWA 时使用 HTTPS（`localhost` 例外）。
 
-「设置 → 安全」可启用安全入口，并修改入口路径和未授权响应。启用后，默认在 `/login` 点击「获取合法Cookie」进入应用。开关与配置随 `data/config/security.json` 保存，修改立即生效。黑洞会由 Go 中止连接或请求流，反代可能将上游中断转成 `502`。旧版 PWA 若仍在显示离线壳，清除该站点的 Service Worker 和缓存后重新打开应用。
+### 登录与账号
+
+只有 `root` 时使用单用户模式。给 root 设置口令后，应用立即要求登录，登录页只需填写口令。Compose 部署在项目目录运行以下命令。直接运行 Go 服务时，用相同的数据目录调用 `./bin/microchat -debug set-owner-password`。
+
+```bash
+podman compose exec microchat /tmp/microchat-server -debug set-owner-password
+```
+
+终端会隐藏输入并要求确认。口令至少 12 个字符。脚本也可通过标准输入传入单行口令。用同一命令重置 root 口令会立即撤销 root 的登录，无需重启服务。
+
+设密后可在宿主机添加受信账号。用户名由 1–64 个 ASCII 字母、数字、点、下划线或连字符组成，比较时忽略大小写。
+
+```bash
+podman compose exec microchat /tmp/microchat-server -debug add-user alice
+```
+
+增加第二个账号后自动进入多用户模式，所有登录都需填写用户名和口令。各账号使用自己的登录凭据，并共用同一实例的对话、渠道和工作区。
+
+默认登录入口为 `/login`。root 可在「设置 → 安全」更改入口路径和未授权响应。未授权请求返回 `404`、`403` 或直接中止，反代可能将中止转换为 `502`。登录 Cookie 有效期为 30 天，「退出登录」只撤销当前登录。
+
+升级时保留旧入口路径与响应方式，将单所有者口令迁给 `root`。历史 `enabled` 字段不再控制鉴权。如果旧部署依赖调试入口保护，应先在同一数据目录中设置 root 口令，再开放升级后的实例。
+
+### 数据与容器
 
 会话库、配置、背景和生图原图都在 `data/`。生图文件在 `data/images/`，可在「生图 → 图库」预览、下载或删除。请备份或迁移整个数据目录，另行指定的配置目录也要备份。只改源码用 `docker compose restart`，改镜像或依赖构建层用 `docker compose up -d --build`，改端口映射要重建容器。
 

@@ -51,6 +51,8 @@ const debugUsage = `microchat 直操模式（同进程调 internal/*；不起服
 用法：./microchat [-config 目录] [-data 目录] -debug <op> [参数…]
 
 op：
+  set-owner-password                                设置或重置 root 口令并撤销 root 的登录
+  add-user <username>                               新增登录账号（先设置 root 口令，从终端或标准输入读取口令）
   sessions                                          列会话（id / 标题 / provider / model）
   new [--title X] [--provider P] [--model M]        建会话
   import-st <jsonl文件> [--title X]                 从 SillyTavern JSONL 建会话并按序落库（测试工具）

@@ -1,6 +1,6 @@
 # AGENTS.md — 工程约定
 
-MicroChat 是单人自托管聊天应用，采用 Go + SQLite 后端和 Vue Web 前端。左栏提供聊天、生图工作区和项目设备列表。调试安全入口签发 Cookie，账号功能尚未接入。部署边界见 [部署与更新](docs/deployment.md)。
+MicroChat 是自托管聊天应用，采用 Go + SQLite 后端和 Vue Web 前端。左栏提供聊天、生图工作区和项目设备列表。登录模式由实例中的账号数决定。部署边界见 [部署与更新](docs/deployment.md)。
 
 ## 文档分工
 
@@ -134,8 +134,7 @@ podman compose restart                                    # ← **每次提交�
                                                           #   不起服务 / 不发 HTTP / 不开 TUI，打印就退出
                                                           #   （每行一条 JSON，好接管道；op 一览以 `-debug` 无参数输出为准，不在这里列全）
                                                           #   典型：new → send（同步跑完一整轮）→ outgoing / state / status
-                                                          #   （`reset-users` / `set-root-password` 两个 op 2026-11-01
-                                                          #    随账号一起**删了** —— 没有用户可重置、没有口令可设）
+                                                          #   set-owner-password 设置或重置 root 口令，add-user <用户名> 创建账号
                                                           #   与 -config / -data / -addr 共存；给了 -debug 就不监听端口
 
 ```
@@ -151,10 +150,10 @@ podman compose restart                                    # ← **每次提交�
 
 ## Docker 部署（单容器，2026-10-14 用户定）
 
-**`git clone` → `docker compose up -d` → 开 `http://127.0.0.1:8788`**。安全入口默认关闭，可在「设置 → 安全」启用。
+**`git clone` → `docker compose up -d` → 开 `http://127.0.0.1:8788`**。新实例自动创建无口令的 `root`，默认直接访问。
 
 - **一个容器、一个 Go 进程**。Go 在 `8788` 同源提供 Vite 产物和 `/api/v1`，在 `8787` 提供本机开发 API。两个端口发布到宿主机的 `127.0.0.1`，共用安全设置和 Cookie 校验。反代指向 `8788`。
-- 调试入口允许直接领取 Cookie。公网访问仍由反代提供 TLS 与鉴权。黑洞模式在 Go 端中止请求，反代可能将上游中断转换成 `502`。
+- 为 `root` 设置口令后开始要求登录。公网访问由反代提供 TLS。黑洞模式在 Go 端中止请求，反代可能将上游中断转换成 `502`。
 - Host 白名单缺省放行。需要收窄时设 `MICROCHAT_ALLOWED_HOSTS=localhost,127.0.0.1,.example.com`，以逗号分隔，前导点涵盖子域。Go 和开发用 Vite 都将 Podman Compose 留下的 `${…}` 占位当成空值。
   ⚠ 名单**不塞 `config.json`**：那个文件后端会整体重写（`SaveJSON` 只写它认识的字段），
   塞进去的自定义键会在下一次改设置时**悄悄消失**。
@@ -276,8 +275,7 @@ delete(AA)           # 删除
   应用，因此永远优先；`is_final` 只在各自那一层停止，不会挡住另一层。`matched_rules` 用
   `global:` / `provider:` 前缀标出来源。
 （`host` **默认 `127.0.0.1`**（2026-11-01 用户定：「我们只允许来自 127.0.0.1 的访问」）——
-  账号与鉴权都砍了，所以**端口绑定就是唯一的访问闸门**；改成 `0.0.0.0` 即对 LAN 开放，
-  那时**没有任何保护**（同网段任何设备都能改数据）。`host`/`port` 随时改这个文件生效（`-addr host:port` 可临时盖）。
+  免登录的实例依赖本机绑定和部署层的访问控制。改成 `0.0.0.0` 会监听 LAN。`host`/`port` 可通过配置或 `-addr host:port` 调整。
   ⚠ 旧配置里若还写着 `0.0.0.0` 与 `jwt_key`：前者**照旧生效**（程序不替人改主意），后者已经没人读（留着无害））
 （`auto_compact` = 普通 Agent 的**自动压缩**开关（默认关，可在设置中开启）·
   `history_window` = 消息列首屏 / “加载更多”一页多少**段**（默认 **5**；段 = 一条消息或一张顶层摘要卡）；`compact_blocks` = 压缩不给块数时压几个**对话块**（**缺省 3**；2026-10-11 从 5 改 3——小步快跑，每坨原话只嚼一次，且抬头那条路要凑满 N 条同层相邻顶层摘要，N 大常凑不齐直接报无可压缩）；`refresh_models_on_start` = 启动时要不要自动去问每个渠道有哪些模型，**默认 true**，类型是 `*bool` ⇒ 没写就是开）
@@ -690,7 +688,7 @@ Mermaid chunk 在首次渲染时向已通过 Cookie 校验的网页入口请求�
 
 **唯一权威是 Go 版的路由表**（`src/backend/internal/server/`）。业务接口挂在 **`/api/v1`** 下。
 
-- 安全入口启用时，Cookie 校验在静态文件与业务 API 之前，包括 SSE 和 CORS 预检。入口的 `GET` 显示调试面板，`POST` 签发 HttpOnly、SameSite=Lax 的签名 Cookie 并 `303` 到 `/`。HTTPS 下还设置 Secure，TLS 反代应传递 `X-Forwarded-Proto: https`。
+- 需要登录时，Cookie 校验在静态文件和业务 API 之前，包括 SSE、Runner WebSocket 和 CORS 预检。登录验证通过后发出 HttpOnly、SameSite=Lax 的会话 Cookie 并 `303` 到 `/`。HTTPS 下还设置 Secure，TLS 反代应传递 `X-Forwarded-Proto: https`。
 - 未授权时根据设置返回空体 `404`、空体 `403` 或中止 HTTP 请求。默认入口为 `/login`，默认响应为黑洞。
 - **改了端口映射要 `podman compose up -d`，不是 `restart`** —— `restart` 只重启容器、**不重新创建**，
   端口绑定还是老的（踩过：改完 `ss` 一看还是 `*:8788`，全网卡都在听，而 `restart` 报"成功"）。
@@ -712,7 +710,10 @@ Mermaid chunk 在首次渲染时向已通过 Cookie 校验的网页入口请求�
 - **不要照旧版补回来** ✗ —— 旧版是参照，不是目标；要加先改这张表。
 ### 访问边界
 
-「设置 → 安全」将启用状态、入口路径和未授权响应保存到 `data/config/security.json`，即时生效。配置文件缺失或缺少 `enabled` 时默认关闭。关闭后首页和业务 API 无需 Cookie，调试登录路径停止签发 Cookie，已保存的入口路径和响应方式仍可用于再次启用。签名密钥随实例持久化，只在服务端读取，Cookie 有效期 30 天。早期数据库遗留的账号表和归属列由 store 的兼容清理处理。
+新数据库自动创建 `root`（ID 与用户名均固定为 `root`）。仅有 root 时为单用户模式，空口令时直接访问，设密后登录只填口令。增加第二个账号前须先给 root 设密，此后登录需填写用户名和口令。`set-owner-password` 和 `add-user <用户名>` 从宿主机终端读取口令。账号登录后共用实例工作区。
+
+`data/config/security.json` 保存入口路径和未授权响应。旧 `enabled` 字段不参与鉴权。只有 root 可以修改这些设置。重置 root 口令会撤销 root 的登录，退出只撤销当前登录。长连接定期核对当前访问权限。
+
 ### 跨客户端实时更新
 
 `POST /api/v1/live/heartbeat` 接收 `{client_id}`，回 `{online_clients}`；`GET /api/v1/live/events` 是全局 SSE，发 `session_changed` / `session_deleted`（`{session_id, revision}`）、`presence`（`{online_clients}`）、`agents_changed` / `runners_changed`（`{}`）。客户端以 `localStorage` 的 `mc_client_id` 标识浏览器 profile，同 profile 多标签共用一票。浏览器在线数是最多 90 秒租约、进程内近似计数。失效通知不带消息正文、设备信息、令牌或渠道数据；断线重连后客户端重新核对快照。
@@ -848,7 +849,8 @@ Mermaid chunk 在首次渲染时向已通过 Cookie 校验的网页入口请求�
 |---|---|---|---|
 | GET | `/health` | `{"status","version"}` | 探针。入口启用时需带 Cookie |
 | GET | `/system/status` | 服务器资源快照 | Linux `/proc` 提供服务器可见的逻辑 CPU、短窗口 CPU 占用、总 RAM 和可用 RAM，以及进程 RSS。cgroup v2 可用时提供当前运行组的内存总量、匿名内存、文件缓存、峰值和本组上限。缺失指标省略。「设置 → 服务器 → 性能」在前台打开时每 2 秒尝试刷新，上一请求未结束时跳过这次采样。 |
-| GET/PUT | `/config/security` | `{enabled,entrance,unauthorized}` | 读取或保存安全设置。PUT 省略 `enabled` 时沿用现值。`unauthorized` 可为 `404`、`403`、`blackhole`。入口须为独立绝对路径。 |
+| GET/PUT | `/config/security` | `{enabled,mode,user_id,username,entrance,unauthorized,password_configured}` | `enabled` 表示当前需要登录，`mode` 为 `single` 或 `multi`。PUT 仅 root 可用，只写 `entrance` 和 `unauthorized`。`unauthorized` 可为 `404`、`403`、`blackhole`。入口须为独立绝对路径。 |
+| POST | `/auth/logout` | `204` | 撤销当前登录并清除 Cookie。需要有效凭据和同源请求。 |
 | GET | `/images?before=&group_id=` | `{entries,next_before?}` | 分页读取生图历史。给出 `group_id` 时只列同一绘图任务的版本。首页附带范围内当前在跑的任务或最近一次未完成的结果。 |
 | POST | `/images` | `ImageJob` · 202 | `{provider,family,model,prompt,quality?,source_image_id?}`。省略来源时开启绘图任务，指定来源时生成同组备选。GPT Image 支持 `size`，Grok Image 支持 `aspect_ratio` 和 `resolution`。已有任务在跑返回 409，通过 `/tasks/{task_id}/cancel` 请求取消。 |
 | GET | `/images/{image_id}/file` | 图片字节 | 返回已保存的 PNG、JPEG 或 WebP，`?download=1` 作附件下载。 |
@@ -983,11 +985,9 @@ xAI 的 `web_search_call` 落这里；DeepSeek 服务端 `web_search` 不接（�
 `upstream_name` / `owned_by` / `context_length` / `max_output` / `upstream_params` / `first_seen_at` / `last_seen_at`（**这次没见到就删行** ⇒ 列表 = 上游当前那份）
 **用户列**（刷新永不动）：`display_name` · `params` · `context_override` · `tokenizer`（缺省 `{"kind":"approx","ratio":1.3}`）
 
-### ~~`users`~~ —— **这张表已经删了**（2026-11-01，账号功能砍掉）
+### `auth_users` + `auth_sessions`
 
-老库里的它由 `store.dropRetired()` 在打开库时 `DROP TABLE IF EXISTS users` 清掉（幂等）。
-原来的形状（`id` / `name` / `pass_hash` / `is_admin` / `ver` / `tg_user_id` / `created_at`）
-只剩历史意义 —— **别照它建回来**：没有登录者，就没有这张表。
+账号表存稳定 ID、用户名和 PBKDF2 口令记录。登录表存令牌哈希、所属账号和到期时间。单所有者版本的口令与会话迁入固定的 `root`。更早的 `users` 表和会话归属列仍由兼容迁移清理。
 
 ### `summaries` + `provider_state`
 
@@ -1171,6 +1171,7 @@ Flow 的 `judge` 节点吃左侧 `state` 输入，节点配置里填 `provider`/
   会话加载期间（`loadingSession`）顶栏渲染骨架并禁用模型按钮；模型列表还没到时 `curModelLabelOf` 回
   「加载模型…」而不是拿 provider/upstream_id 裸串；列表到齐才出显示名。`loadingSession` 由 App 传给 `ChatControls`，
   骨架住 `.model-loading`。
+  手动换模型或切换会话时，名称淡出和淡入，胶囊平滑伸缩。会话加载期间保留上一宽度，减少动态效果时直接更新。
   ⚠ **`<script setup>` 里 `defineProps` 必须用 `const props =` 接住**：直接写 `props.loading` 编译器不会报错，
   运行时 `props` 未定义 → computed 抛错被 Vue 吞掉 → 标签**静默空白**（契约测试钉着 `const props = defineProps`）。
 - **模型显示名的版本号**（2026-11-04 用户报 `claude-opus-5-5` 显示成 `Claude Opus 5 5`）：`registry.Prettify` 把两个相邻的**单数字**词合成点号（`5-5 → 5.5`），多位数日期段不拼（`4-5-20251101 → 4.5 20251101`）；用户覆盖与上游名仍优先，prettify 只是第三级回退。
@@ -1278,6 +1279,7 @@ Flow 的 `judge` 节点吃左侧 `state` 输入，节点配置里填 `provider`/
 - **分段压缩 / 补齐空档（2026-11-05；2026-11-09 并入「压缩」子 tab）**：上下文「压缩」页内的第二、第三子 tab，组件 `AdvancedCompact.vue` 共用（`repair` prop 区分）。参数 `begin_idx/end_idx`、`step_blocks`、`concurrency`、`max_attempts`；先调 `/compact/advanced/preview` 看 chunk、空洞、总请求，再启动。整体只有 running/done/failed/canceled；chunk 在一个父 Task 下并发生成，全部成功才 `RecordSummaryBatch` 单事务落库；修洞模式只把同层已封段之间的空洞转成 chunk（尾部 open tail 不算洞）。
 - **消息编号与摘要卡**：`assistantIdentity` 在正文上方显示「助手 · #4」；工具不是身份。有过程的回答从署名旁展开；收起保留各步正文，展开还原各步编号、工具卡及来源。旧工具消息缺 `run_id` 时独立展示，不猜归属。提问的身份仍在气泡外。编号取 `idx`；乐观消息和生成中回复按后缀顺延，合成错误行不给号。
   被**顶层摘要**（没爹的那层 —— 金字塔只露最外）盖住的一段折成**四面圆角卡**（不是气泡）：头 `Summary #a-b`（+`脏`）、正文 = 摘要文本（发给模型的就是这份）、`查看未压缩文本` 展开原始气泡（**只读、无操作行** —— 用户定：展开里不许编辑/修改）。口径全在 `utils/chatrows.ts`（纯函数，契约测试钉住）；端点悬空/不在场 ⇒ 不折（宁可露原文）。卡头右侧三件（2026-10-10 加）：`⟳` 刷新 = 摘要重摇 —— **当前那版先占第 1 版、不丢**（seedSummary 的规矩），摇完自动切最新版；生成走 compact 的“只生成、不落库”半程、**非流式**（卡头标「刷新中…」，没有流式预览）；`✎` 编辑 = 应用内模态编辑器（`/editsum` 同一条路 —— 原生 `window.prompt` 退休）；重摇模式活着时 `◀ n/N ▶`（与气泡同一套语义，最右 ▶ 再按 = 再摇一版）。消息/摘要两族共用一把闸：一族在跑，另一族进模式 ⇒ 后端 409、前端 toast。候选只在内存（发新消息 / 切会话 / 重启就散 —— 应用的那版已在库里）。
+  生成失败的详情以可关闭的浅红描边卡显示在消息列。关闭仅影响当前页面，同一轮状态再次返回时保持隐藏。
 - **消息编辑和删除直接可点**。`MessageEditor.vue` 用 `VDialog` 挂到 `#app`。助手回复共用一个编辑入口；「正文 / 思考」在标题栏里，紧挨网页全屏与关闭按钮左侧，窗口不投影。切换保留未保存的修改，一次只 PATCH 有改动的字段。用户消息只编辑正文。「编辑最新 Prompt」仍定位到最后一条用户消息。上次选的字段和网页全屏状态记在服务器的 `prefs.json` → `message_editor`，缺省为正文、窗口模式。网页全屏只铺满页面，不调浏览器全屏。尾条回复或紧接在它前面的用户消息仍可「保存并重摇」（Flow 为重新生成）。
   编辑会话末尾尚未收到回复的用户消息时可「保存并发送」；保存后用已存输入生成回复，沿用该消息的 ID。
 - **聊天阅读排版**：阅读列与输入卡同宽，上限 840px；共用 `--chat-inset`（桌面 24px / 手机 16px，随缩放）。正文 16px、行高 1.7。问答之间留 0.5em，新的一轮在此基础上多留 1.75em。桌面助手的叙述段落最长 44em；代码块、表格、块公式、图仍可用满阅读列，手机不缩行宽。

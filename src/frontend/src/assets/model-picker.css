@@ -7,6 +7,16 @@
 @media (prefers-reduced-motion: reduce) { .model-loading { animation: none; } }
 .model-btn:focus-visible { outline: 2px solid var(--md-primary); outline-offset: -2px; }
 .model-btn-label { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-trigger-label { position: relative; display: flex; align-items: center; flex: 1 1 auto; min-width: 0; height: 100%; }
+.model-trigger-value { display: flex; align-items: center; gap: calc(var(--chat-space) / 2); min-width: 0; }
+.model-name-enter-active { transition: opacity var(--md-dur-150) var(--md-ease-standard) var(--md-dur-100); }
+.model-name-leave-active { position: absolute; inset: 0; transition: opacity var(--md-dur-100) var(--md-ease-standard); }
+.model-name-enter-from, .model-name-leave-to { opacity: 0; }
+@media (prefers-reduced-motion: reduce) {
+  .model-name-enter-active, .model-name-leave-active { transition: none; }
+  .model-name-enter-from { opacity: 1; }
+  .model-name-leave-active { display: none; }
+}
 .model-caret { flex: none; width: 0.45em; height: 0.3em; fill: currentColor; opacity: 0.55; }
 #app #sidebar-open {
   flex: none; width: var(--chat-nav-size); height: var(--chat-nav-size); margin: 0; padding: 0;

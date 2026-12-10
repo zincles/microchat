@@ -48,6 +48,7 @@ import type {
   SecuritySettings,
   Segment,
   UpdateAgentRequest,
+  UpdateSecurityRequest,
   UpdateSegmentRequest,
 } from "./config.ts";
 import type { FlowGraph, FlowRunTrace, FlowTestResult } from "./flow.ts";
@@ -219,7 +220,7 @@ export function normalizeApiBase(v?: string | null): string {
 
 // probeHealth：启动自检 —— "这个地址后面是不是一个活着的 microchat 后端"。
 //
-// 2026-11-01：鉴权砍了，原来的 `/auth/status` 也没了 ⇒ 换成 `/health`（它本来就要鉴权，现在不用了）。
+// 需要登录时，浏览器随同源请求携带服务端签发的 Cookie。
 // 两道闸照旧（都是踩过的坑）：地址先 `normalizeApiBase`（裸地址会被 fetch 当相对路径、
 // 被 vite 的 200 HTML 骗过）；回体必须是 JSON 且 `status:"ok"`（挡住"随便一个 web 服务回 200"）。
 export async function probeHealth(
@@ -516,7 +517,15 @@ export function createApi({ base, fetchFn = fetch }: CreateApiOptions) {
     getChat: () => call<ChatConfig>("GET", "/config/chat"),
     putChat: (body: ChatConfig) => call<ChatConfig>("PUT", "/config/chat", body),
     getSecurity: () => call<SecuritySettings>("GET", "/config/security"),
-    putSecurity: (body: SecuritySettings) => call<SecuritySettings>("PUT", "/config/security", body),
+    putSecurity: (body: UpdateSecurityRequest) => call<SecuritySettings>("PUT", "/config/security", body),
+    logout: () => request(fetchFn, `${base}/auth/logout`, {
+      method: "POST",
+      mode: "same-origin",
+      credentials: "same-origin",
+      redirect: "error",
+    }, (res) => {
+      if (res.status !== 204) throw new Error(`服务器返回了意外状态（HTTP ${res.status}）`);
+    }),
     // models：跨 provider 拍平（`{provider, upstream_id, name}` —— 下拉选项就打它）。
     models: () => call<ModelListItem[]>("GET", "/models"),
     // 模型用户列（显示名 / 上下文覆盖 / 参数）。刷新模型时后端永不动这三格。

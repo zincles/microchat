@@ -9,14 +9,8 @@ import (
 const SecurityFile = "security.json"
 
 type SecuritySettings struct {
-	Enabled      bool   `json:"enabled"`
 	Entrance     string `json:"entrance"`
 	Unauthorized string `json:"unauthorized"`
-}
-
-type SecurityConfig struct {
-	SecuritySettings
-	CookieKey string `json:"cookie_key"`
 }
 
 var entrancePattern = regexp.MustCompile(`^(/[A-Za-z0-9_-]+)+$`)
@@ -35,8 +29,8 @@ func (s SecuritySettings) Validate() error {
 	}
 }
 
-func LoadSecurity(paths Paths) (SecurityConfig, error) {
-	cfg := SecurityConfig{SecuritySettings: SecuritySettings{Entrance: "/login", Unauthorized: "blackhole"}}
+func LoadSecurity(paths Paths) (SecuritySettings, error) {
+	cfg := SecuritySettings{Entrance: "/login", Unauthorized: "blackhole"}
 	if err := loadJSON(paths.Config(SecurityFile), &cfg); err != nil {
 		return cfg, err
 	}

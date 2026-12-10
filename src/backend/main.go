@@ -36,6 +36,12 @@ func main() {
 	// 于是 `-debug new --title X` 里的 `--title X` 会原样落进 flag.Args()，由 debug.go 自己解析。
 	debugMode := flag.Bool("debug", false, "直操模式：-debug <op> [参数…]（同进程调 internal/*，不起服务）")
 	flag.Parse()
+	if *debugMode {
+		switch flag.Arg(0) {
+		case "set-owner-password", "add-user":
+			os.Exit(runAuthCommand(paths, flag.Args()))
+		}
+	}
 
 	cfg, err := config.LoadConfig(paths)
 	if err != nil {
@@ -59,10 +65,6 @@ func main() {
 		fatal("单实例锁: %v", err)
 	}
 	defer releaseLock()
-	gate, err := server.NewAccessGate(paths)
-	if err != nil {
-		fatal("读取安全设置失败: %v", err)
-	}
 
 	if *addr == "" {
 		*addr = fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port)
@@ -77,6 +79,10 @@ func main() {
 		fatal("打开数据库失败: %v", err)
 	}
 	defer st.Close()
+	gate, err := server.NewAccessGate(paths, st)
+	if err != nil {
+		fatal("读取安全设置失败: %v", err)
+	}
 	if err := prepareAgentCatalog(paths, st); err != nil {
 		fatal("准备智能体目录失败: %v", err)
 	}

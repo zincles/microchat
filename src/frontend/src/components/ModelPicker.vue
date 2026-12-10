@@ -78,6 +78,34 @@ const triggerTitle = computed(() => {
   return !loading && curModelLabel.value ? `${curModelLabel.value}｜${action}` : action;
 });
 
+let widthAnimation: Animation | undefined;
+let departingWidth = "";
+
+// 离场标签脱离布局前量一次，入场标签挂载后再量自然宽度。
+function captureTriggerWidth(): void {
+  const button = modelButtonEl.value;
+  departingWidth = button?.offsetWidth ? getComputedStyle(button).width : "";
+  widthAnimation?.cancel();
+  if (button) button.style.width = departingWidth;
+}
+
+function animateTriggerWidth(): void {
+  const button = modelButtonEl.value;
+  if (!button || loading) return;
+  button.style.width = "";
+  if (!departingWidth || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const style = getComputedStyle(button);
+  const target = style.width;
+  if (departingWidth === target) return;
+  // 生产构建会把 250ms 压缩成 .25s，Web Animations 始终以毫秒计时。
+  const duration = style.getPropertyValue("--md-dur-250").trim();
+  widthAnimation = button.animate({ width: [departingWidth, target] }, {
+    duration: Number.parseFloat(duration) * (duration.endsWith("ms") ? 1 : 1000),
+    easing: style.getPropertyValue("--md-ease-emphasized").trim(),
+  });
+}
+onScopeDispose(() => { widthAnimation?.cancel(); });
+
 const browseGroups = computed(() => groupModelChoices(groups, modelBrowse.value));
 const modelTabs = computed(() => [
   { id: "", label: "全部", count: browseGroups.value.reduce((n, g) => n + g.items.length, 0), icon: undefined },
@@ -283,11 +311,17 @@ function onMenuEscape(event: KeyboardEvent): void {
       @click="toggleModel"
       @keydown="onModelKey"
     >
-      <span v-if="loading" class="model-loading" aria-hidden="true"></span>
-      <template v-else>
-        <ModelIcon v-if="curModelChoice" :icon="curModelChoice.icon" :brand="curModelChoice.brand" size="lg" />
-        <span class="model-btn-label">{{ curModelLabel }}</span>
-      </template>
+      <span class="model-trigger-label" aria-hidden="true">
+        <Transition name="model-name" @before-leave="captureTriggerWidth" @enter="animateTriggerWidth">
+          <span :key="loading ? 'loading' : JSON.stringify([selected, curModelLabel, !!curModelChoice])" class="model-trigger-value">
+            <span v-if="loading" class="model-loading"></span>
+            <template v-else>
+              <ModelIcon v-if="curModelChoice" :icon="curModelChoice.icon" :brand="curModelChoice.brand" size="lg" />
+              <span class="model-btn-label">{{ curModelLabel }}</span>
+            </template>
+          </span>
+        </Transition>
+      </span>
       <svg class="model-caret" viewBox="0 0 10 6" aria-hidden="true"><path d="M0 0h10L5 6z" /></svg>
     </button>
     <Transition name="model-picker">

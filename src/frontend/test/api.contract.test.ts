@@ -220,17 +220,16 @@ test("probeHealth：先规范化再探 /health；非 microchat 的 200 拒绝", 
   );
 });
 
-// 调试入口由 Go 签发 HttpOnly Cookie，浏览器 API 用户端仍无需读取凭据。
-test("浏览器 API 客户端不保存 Cookie 凭据，也没有账号管理", () => {
+test("浏览器 API 客户端通过同源 Cookie 访问，口令由服务端表单验证", () => {
   const api = readSource("api/client.ts");
   const prefs = readSource("utils/prefs.ts");
   const app = readSource("App.vue");
 
-  // ① API 客户端：没有登录/登出/用户管理那几个口
+  // 用户口令从登录表单提交，创建账号和恢复 root 口令通过宿主机命令。
   for (const gone of ["authLogin", "authSetup", "probeAuthStatus", "authPost"]) {
     assert.ok(!api.includes(gone), `api/client.ts 还留着 ${gone}`);
   }
-  for (const gone of ["me: () =>", "logout: () =>", "createUser", "deleteUser", "setUserPassword"]) {
+  for (const gone of ["me: () =>", "createUser", "deleteUser", "setUserPassword"]) {
     assert.ok(!api.includes(gone), `api/client.ts 还留着 ${gone}`);
   }
 
@@ -249,6 +248,18 @@ test("浏览器 API 客户端不保存 Cookie 凭据，也没有账号管理", (
 
   // ④ 启动自检走 /health
   assert.match(app, /probeHealth\(cand\)/, "启动自检没走 probeHealth");
+});
+
+test("退出登录使用同源 Cookie，要求服务端确认撤销", async () => {
+  const { api, seen } = captureRequests(() => new Response(null, { status: 204 }));
+  await api.logout();
+  assert.equal(seen[0].url, `${BASE}/auth/logout`);
+  assert.equal(seen[0].opts.method, "POST");
+  assert.equal(seen[0].opts.mode, "same-origin");
+  assert.equal(seen[0].opts.credentials, "same-origin");
+  assert.equal(seen[0].opts.body, undefined);
+  const unauthorized = captureRequests(() => new Response(null, { status: 403 }));
+  await assert.rejects(unauthorized.api.logout(), { status: 403 });
 });
 
 // 弱网兜底（2026-11-05）：GET 有超时、网络层失败重试一次；POST 不套这个上限

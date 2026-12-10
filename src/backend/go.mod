@@ -7,6 +7,7 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/openai/openai-go/v3 v3.106.0
 	modernc.org/sqlite v1.59.0
+	golang.org/x/term v0.47.0
 )
 
 require (

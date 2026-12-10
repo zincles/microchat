@@ -1,51 +1,45 @@
 package server
 
 import (
-	"crypto/hmac"
-	"crypto/rand"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
 	"net"
 	"net/http"
 	"os"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"microchat/internal/config"
+	"microchat/internal/runner"
+	"microchat/internal/store"
 )
 
 const (
-	securityAPI    = "/api/v1/config/security"
-	securityCookie = "mc_access"
-	cookieLifetime = 30 * 24 * time.Hour
+	securityAPI        = "/api/v1/config/security"
+	logoutAPI          = "/api/v1/auth/logout"
+	securityCookie     = "mc_access"
+	cookieLifetime     = 30 * 24 * time.Hour
+	streamAuthInterval = 2 * time.Second
 )
 
 type AccessGate struct {
-	mu       sync.RWMutex
-	settings config.SecuritySettings
-	path     string
-	key      []byte
+	mu                sync.RWMutex
+	settings          config.SecuritySettings
+	path              string
+	store             *store.Store
+	loginMu           sync.Mutex
+	loginFailures     int
+	loginBlockedUntil time.Time
 }
 
-func NewAccessGate(paths config.Paths) (*AccessGate, error) {
+func NewAccessGate(paths config.Paths, st *store.Store) (*AccessGate, error) {
 	cfg, err := config.LoadSecurity(paths)
 	if err != nil {
 		return nil, err
 	}
-	path := paths.Config(config.SecurityFile)
-	if cfg.CookieKey == "" {
-		cfg.CookieKey = rand.Text()
-		if err := config.SaveJSON(path, cfg); err != nil {
-			return nil, err
-		}
-	}
-	if len(cfg.CookieKey) < 26 {
-		return nil, fmt.Errorf("security.json 的 Cookie 签名密钥过短")
-	}
-	return &AccessGate{settings: cfg.SecuritySettings, path: path, key: []byte(cfg.CookieKey)}, nil
+	return &AccessGate{settings: cfg, path: paths.Config(config.SecurityFile), store: st}, nil
 }
 
 func (g *AccessGate) Handler(api, web http.Handler) http.Handler {
@@ -54,20 +48,42 @@ func (g *AccessGate) Handler(api, web http.Handler) http.Handler {
 		settings := g.settings
 		g.mu.RUnlock()
 
-		if settings.Enabled {
+		token, hasToken := sessionToken(r)
+		var tokenHash []byte
+		if hasToken {
+			tokenHash = token[:]
+		}
+		state, userID, username, err := g.store.AuthAccess(r.Context(), tokenHash, time.Now())
+		if err != nil {
+			denyAccess(w, settings.Unauthorized)
+			return
+		}
+		if state.RequiresLogin() {
 			if r.URL.EscapedPath() == settings.Entrance && (r.Method == http.MethodGet || r.Method == http.MethodPost || r.Method == http.MethodHead) {
-				g.login(w, r, settings)
+				g.login(w, r, settings, state.MultiUser)
 				return
 			}
-			if !g.authorized(r) || (!safeMethod(r.Method) && !localRequest(r)) {
+			if userID == "" || !safeMethod(r.Method) && !localRequest(r) {
 				denyAccess(w, settings.Unauthorized)
 				return
 			}
+		} else {
+			userID, username = "", ""
 		}
 		w.Header().Set("Cache-Control", "private, no-store")
-		if r.URL.Path == securityAPI {
-			g.serveSettings(w, r, settings.Enabled)
+		if state.RequiresLogin() && r.URL.Path == logoutAPI {
+			g.logout(w, r, token)
 			return
+		}
+		if r.URL.Path == securityAPI {
+			g.serveSettings(w, r, newSecurityView(settings, state, userID, username), tokenHash)
+			return
+		}
+		if r.Method == http.MethodGet && longLivedRequest(r.URL.Path) {
+			ctx, cancel := context.WithCancel(r.Context())
+			defer cancel()
+			go g.watchSession(ctx, cancel, tokenHash, userID)
+			r = r.WithContext(ctx)
 		}
 		if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") || web == nil {
 			api.ServeHTTP(w, r)
@@ -100,100 +116,98 @@ func denyAccess(w http.ResponseWriter, mode string) {
 	}
 }
 
-func (g *AccessGate) sign(value string) []byte {
-	mac := hmac.New(sha256.New, g.key)
-	mac.Write([]byte(value))
-	return mac.Sum(nil)
-}
-
-func (g *AccessGate) authorized(r *http.Request) bool {
+func sessionToken(r *http.Request) ([sha256.Size]byte, bool) {
+	var token [sha256.Size]byte
 	cookie, err := r.Cookie(securityCookie)
-	if err != nil || len(cookie.Value) > 128 {
-		return false
+	if err != nil || len(cookie.Value) != hex.EncodedLen(len(token)) {
+		return token, false
 	}
-	value, signature, ok := strings.Cut(cookie.Value, ".")
-	if !ok || len(signature) != sha256.Size*2 {
-		return false
+	if _, err := hex.Decode(token[:], []byte(cookie.Value)); err != nil {
+		return token, false
 	}
-	expiry, _, _ := strings.Cut(value, "-")
-	until, err := strconv.ParseInt(expiry, 10, 64)
-	if err != nil || until <= time.Now().Unix() {
-		return false
-	}
-	decoded, err := hex.DecodeString(signature)
-	return err == nil && hmac.Equal(g.sign(value), decoded)
+	return sha256.Sum256(token[:]), true
 }
 
-func (g *AccessGate) login(w http.ResponseWriter, r *http.Request, settings config.SecuritySettings) {
-	w.Header().Set("Cache-Control", "no-store")
-	// 只传来源，既保留表单的 Origin 校验，也避免把入口路径带到下一页。
-	w.Header().Set("Referrer-Policy", "origin")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
-	if r.Method == http.MethodPost {
-		if !localRequest(r) {
-			denyAccess(w, settings.Unauthorized)
+func longLivedRequest(path string) bool {
+	return path == "/api/v1/live/events" || path == runner.ConnectPath ||
+		strings.HasPrefix(path, "/api/v1/sessions/") && strings.HasSuffix(path, "/turn/events")
+}
+
+func (g *AccessGate) watchSession(ctx context.Context, cancel context.CancelFunc, tokenHash []byte, userID string) {
+	// 宿主机设密和重置口令都在另一个进程完成，长连接需定期核对数据库。
+	ticker := time.NewTicker(streamAuthInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
 			return
+		case <-ticker.C:
+			state, currentUserID, _, err := g.store.AuthAccess(ctx, tokenHash, time.Now())
+			if err != nil || (userID == "" && state.RequiresLogin()) || (userID != "" && currentUserID != userID) {
+				cancel()
+				return
+			}
 		}
-		expires := time.Now().Add(cookieLifetime)
-		value := strconv.FormatInt(expires.Unix(), 10) + "-" + rand.Text()
-		http.SetCookie(w, &http.Cookie{
-			Name: securityCookie, Value: value + "." + hex.EncodeToString(g.sign(value)), Path: "/",
-			Expires: expires, HttpOnly: true, SameSite: http.SameSiteLaxMode,
-			Secure: r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https"),
-		})
-		http.Redirect(w, r, "/", http.StatusSeeOther)
-		return
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if r.Method == http.MethodGet {
-		fmt.Fprint(w, loginPage)
 	}
 }
 
-func (g *AccessGate) serveSettings(w http.ResponseWriter, r *http.Request, wasEnabled bool) {
+type securityView struct {
+	config.SecuritySettings
+	Enabled            bool   `json:"enabled"`
+	PasswordConfigured bool   `json:"password_configured"`
+	Mode               string `json:"mode"`
+	UserID             string `json:"user_id"`
+	Username           string `json:"username"`
+}
+
+func newSecurityView(settings config.SecuritySettings, state store.AuthState, userID, username string) securityView {
+	mode := "single"
+	if state.MultiUser {
+		mode = "multi"
+	}
+	enabled := state.RequiresLogin()
+	if !enabled {
+		userID, username = store.RootUserID, store.RootUserID
+	}
+	return securityView{settings, enabled, state.RootPasswordConfigured, mode, userID, username}
+}
+
+func (g *AccessGate) serveSettings(w http.ResponseWriter, r *http.Request, view securityView, tokenHash []byte) {
 	w.Header().Set("Cache-Control", "no-store")
 	switch r.Method {
 	case http.MethodGet, http.MethodHead:
-		g.mu.RLock()
-		settings := g.settings
-		g.mu.RUnlock()
-		writeJSON(w, http.StatusOK, settings)
+		writeJSON(w, http.StatusOK, view)
 	case http.MethodPut:
-		if !wasEnabled && !localRequest(r) {
+		if view.UserID != store.RootUserID || !localRequest(r) {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
-		var req struct {
-			Enabled      *bool  `json:"enabled"`
-			Entrance     string `json:"entrance"`
-			Unauthorized string `json:"unauthorized"`
-		}
 		r.Body = http.MaxBytesReader(w, r.Body, 4096)
-		if !decodeJSON(w, r, &req) {
+		var settings config.SecuritySettings
+		if !decodeJSON(w, r, &settings) {
 			return
 		}
-		settings := config.SecuritySettings{Entrance: req.Entrance, Unauthorized: req.Unauthorized}
 		if err := settings.Validate(); err != nil {
 			writeError(w, http.StatusUnprocessableEntity, "invalid", err.Error())
 			return
 		}
 		g.mu.Lock()
 		defer g.mu.Unlock()
-		// 写入前重新检查，防止关闭期间已进入的请求覆盖刚启用的入口。
-		if g.settings.Enabled && !wasEnabled && !g.authorized(r) {
+		state, userID, username, err := g.store.AuthAccess(r.Context(), tokenHash, time.Now())
+		if err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		if state.RequiresLogin() && userID != store.RootUserID {
 			denyAccess(w, g.settings.Unauthorized)
 			return
 		}
-		settings.Enabled = g.settings.Enabled
-		if req.Enabled != nil {
-			settings.Enabled = *req.Enabled
-		}
-		if err := config.SaveJSON(g.path, config.SecurityConfig{SecuritySettings: settings, CookieKey: string(g.key)}); err != nil {
+		if err := config.SaveJSON(g.path, settings); err != nil {
 			writeStoreError(w, err)
 			return
 		}
 		g.settings = settings
-		writeJSON(w, http.StatusOK, settings)
+		writeJSON(w, http.StatusOK, newSecurityView(settings, state, userID, username))
 	default:
 		w.Header().Set("Allow", "GET, HEAD, PUT")
 		w.WriteHeader(http.StatusMethodNotAllowed)
@@ -231,23 +245,3 @@ func WithAllowedHosts(next http.Handler) http.Handler {
 		w.WriteHeader(http.StatusForbidden)
 	})
 }
-
-const loginPage = `<!doctype html>
-<html lang="zh-CN">
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>安全入口</title>
-<style>
-  :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
-  body { margin: 0; min-height: 100dvh; display: grid; place-items: center; }
-  main { margin: 1rem; padding: 1.5rem; border: 1px solid GrayText; border-radius: 1rem; max-width: 22rem; }
-  h1 { margin: 0; font-size: 1.4rem; }
-  p { line-height: 1.55; }
-  button { min-height: 44px; padding: .5rem 1rem; border: 0; border-radius: 2rem; background: #005bbf; color: white; font: inherit; cursor: pointer; }
-</style>
-<main>
-  <h1>安全入口</h1>
-  <p>调试模式。点击按钮后，此浏览器可访问 MicroChat。</p>
-  <form method="post"><button type="submit">获取合法Cookie</button></form>
-</main>
-</html>`

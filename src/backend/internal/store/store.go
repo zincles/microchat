@@ -65,6 +65,10 @@ func Open(path string) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	if err := st.ensureRootUser(); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("初始化登录账号: %w", err)
+	}
 	if err := st.recoverImageFiles(); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("恢复图库文件: %w", err)

@@ -1,9 +1,16 @@
 import type { FlowGraph } from "./flow.generated.ts";
 
-export interface SecuritySettings {
-  enabled: boolean;
+export interface UpdateSecurityRequest {
   entrance: string;
   unauthorized: "404" | "403" | "blackhole";
+}
+
+export interface SecuritySettings extends UpdateSecurityRequest {
+  enabled: boolean;
+  mode: "single" | "multi";
+  user_id: string;
+  username: string;
+  password_configured: boolean;
 }
 
 export interface AbilityToggle {
