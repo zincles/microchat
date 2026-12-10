@@ -175,7 +175,7 @@ test("回到前台会跟后端对齐（三条事件都接）", () => {
 });
 
 // 左栏面板与主题循环键（2026-11-09 用户定）。
-test("左栏：对话与生图分面板；主题三态按钮在品牌与收起键之间", () => {
+test("左栏：主题三态按钮在品牌与收起键之间", () => {
   const bar = readSource("components/SessionBar.vue");
   assert.match(bar, /id="theme-toggle"/, "左栏没有主题按钮");
   assert.match(bar, /THEME_IDS/, "主题按钮没读唯一权威的主题清单");
@@ -186,9 +186,6 @@ test("左栏：对话与生图分面板；主题三态按钮在品牌与收起�
   const themeAt = bar.indexOf('id="theme-toggle"');
   const toggleAt = bar.indexOf('id="toggle-left"');
   assert.ok(brandAt < themeAt && themeAt < toggleAt, "主题按钮不在品牌右侧、收起键左侧");
-  assert.match(bar, /v-if="mode === 'chat'"[\s\S]*id="session-list"/, "对话列表没有只在对话面板显示");
-  assert.match(bar, /v-else-if="mode === 'image'"[\s\S]*生图/, "没有生图面板");
-  assert.match(bar, /mode\.value === "image" \? "新绘图任务"/, "生图模式的新建按钮文案没变");
 });
 
 // 2026-11-11 用户定：左上角品牌标志可点击，跳到更新面板；更新页底部介绍项目与作者。

@@ -33,6 +33,22 @@
 #columns { flex: 1; display: flex; gap: 0; min-height: 0; min-width: 0; }
 /* #content = 左栏右边那一整块：对话 / 设置**同级**（OpenWebUI 那种；2026-10-10 起设置不再是弹窗）。 */
 #content { flex: 1 1 auto; display: flex; min-width: 0; min-height: 0; }
+/* 同一轨道叠放出入场内容，让列表和工作区在切换时各自保持原尺寸。 */
+.mode-stack { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); flex: 1 1 auto; min-width: 0; min-height: 0; }
+.mode-stack > * { grid-area: 1 / 1; }
+.workspace-mode { display: flex; min-width: 0; min-height: 0; }
+.workspace-stack { --mode-travel: calc(var(--mode-direction) * 2 * var(--chat-space)); }
+.sidebar-mode-stack { --mode-travel: calc(var(--mode-direction) * var(--chat-space)); }
+.mode-stack:has(> :is(.mode-pane-enter-active, .mode-pane-leave-active)) { overflow: clip; }
+.mode-pane-enter-active { z-index: 1; transition: opacity var(--md-dur-200) var(--md-ease-standard), translate var(--md-dur-250) var(--md-ease-emphasized); }
+.mode-pane-leave-active { z-index: 0; transition: opacity var(--md-dur-150) ease-in, translate var(--md-dur-200) var(--md-ease-standard); }
+.mode-pane-enter-from { opacity: 0; translate: var(--mode-travel); }
+.mode-pane-leave-to { opacity: 0; translate: calc(var(--mode-travel) * -1); }
+@media (prefers-reduced-motion: reduce) {
+  .mode-pane-enter-active, .mode-pane-leave-active { transition: none; }
+  .mode-pane-enter-from { opacity: 1; translate: none; }
+  .mode-pane-leave-active { display: none; }
+}
 /* VApp 只作为 VNavigationDrawer 的 layout provider；#app 仍是自己的 flex 壳。
    ⚠ VApp 自己会渲染 .v-application，别再给它 id="app"（外层挂载点已经有 id=app，会重复）。 */
 /* 背景图叠在 VApp 的主题底上，透明的消息区才能透出它。 */

@@ -169,6 +169,11 @@ syncPrefs()
 const brandPrefs = ref(prefsSnapshot());
 const accountOpen = ref(false);
 const sidebarMode = shallowRef<"chat" | "image" | "project">("chat");
+const sidebarModes = ["chat", "image", "project"];
+const sidebarDirection = shallowRef(1);
+watch(sidebarMode, (mode, previous) => {
+  sidebarDirection.value = Math.sign(sidebarModes.indexOf(mode) - sidebarModes.indexOf(previous));
+});
 const runnerTarget = shallowRef<RunnerConversationTarget | null>(null);
 const runnerInitial = shallowRef<RunnerConversationView>();
 const runnerProjectTask = shallowRef<RunnerProjectAction>();
@@ -178,6 +183,7 @@ const runnerTargetKey = computed(() => {
   return target ? JSON.stringify([target.runner_id, target.agent_id, target.workspace_id, target.session_id]) : "";
 });
 const imageOpened = shallowRef(false);
+const projectOpened = shallowRef(false);
 const mainWorkspaceVisible = computed(() => !settingsOpen.value && !accountOpen.value);
 const chatVisible = computed(() => mainWorkspaceVisible.value && sidebarMode.value === "chat");
 const projectVisible = computed(() => mainWorkspaceVisible.value && sidebarMode.value === "project");
@@ -192,10 +198,10 @@ watch([sidebarMode, accountOpen], () => { activeChatMenu.value = null; });
 watch(projectVisible, (visible) => { if (!visible) runnerProjectTask.value = undefined; });
 
 function selectSidebarMode(mode: typeof sidebarMode.value): void {
-  const previousMode = sidebarMode.value;
   sidebarMode.value = mode;
   if (mode === "image") imageOpened.value = true;
-  if (previousMode === "image" || mode === "image" || previousMode === "project" || mode === "project") {
+  if (mode === "project") projectOpened.value = true;
+  if (accountOpen.value || settingsOpen.value) {
     accountOpen.value = false;
     closeSettings();
   }
@@ -222,11 +228,13 @@ function finishRunnerProject(view: RunnerConversationView, task: RunnerProjectAc
 function newImageDraft(): void {
   selectSidebarMode("image");
   resetImageDraft();
+  closeLeftDrawer();
 }
 
 function openImageJob(id: string): void {
   selectSidebarMode("image");
   selectImageJob(id);
+  closeLeftDrawer();
 }
 
 function toggleLeftFromButton(event: MouseEvent): void {
@@ -1495,7 +1503,7 @@ onUnmounted(() => {
       :busy="backendUpdating"
       @update-backend="runBackendUpdate"
     />
-    <div id="columns">
+    <div id="columns" :style="{ '--mode-direction': sidebarDirection }">
       <SessionBar
         :sessions="sessionsCache"
         :current-id="sessionID"
@@ -1543,7 +1551,10 @@ onUnmounted(() => {
           <SidebarToggle v-if="leftHidden || leftDrawerMode" id="sidebar-open" @click="toggleLeftFromButton" />
         </template>
       </AccountPane>
-      <ImageWorkspace v-if="imageOpened" v-show="imageVisible" v-model:tab="imageTab" :active="imageVisible"
+      <div v-show="mainWorkspaceVisible" class="mode-stack workspace-stack">
+      <Transition name="mode-pane">
+      <div v-show="sidebarMode === 'image'" class="workspace-mode" :inert="!imageVisible">
+      <ImageWorkspace v-if="imageOpened" v-model:tab="imageTab" :active="imageVisible"
         :new-draft="imageDraft" :jobs="imageJobs" :work-job="imageWorkJob" :work-group="imageGroupId"
         :work-submitting="imageWorkSubmitting" :submission-error="imageSubmissionError"
         :ask="askConfirm" :provider-revision="providerRevision" :refreshing-channels="refreshingChannels"
@@ -1553,15 +1564,22 @@ onUnmounted(() => {
           <SidebarToggle v-if="imageVisible && (leftHidden || leftDrawerMode)" id="sidebar-open" @click="toggleLeftFromButton" />
         </template>
       </ImageWorkspace>
-      <RunnerConversation v-if="projectVisible || runnerTarget" v-show="projectVisible" :key="runnerTargetKey" :target="runnerTarget"
+      </div>
+      </Transition>
+      <Transition name="mode-pane">
+      <div v-show="sidebarMode === 'project'" class="workspace-mode" :inert="!projectVisible">
+      <RunnerConversation v-if="projectOpened" :key="runnerTargetKey" :target="runnerTarget"
         :initial="runnerInitial" :stream-effect="streamEffect" :active="projectVisible" :runner-online="runnerOnline" @manage="runnerProjectTask = $event">
         <template #sidebar-toggle>
           <SidebarToggle v-if="projectVisible && (leftHidden || leftDrawerMode)" id="sidebar-open" @click="toggleLeftFromButton" />
         </template>
       </RunnerConversation>
+      </div>
+      </Transition>
       <RunnerProjectDialog v-if="projectVisible && runnerProjectTask" :task="runnerProjectTask"
         @close="runnerProjectTask = undefined" @done="finishRunnerProject" />
-      <section id="chat-col" v-show="chatVisible">
+      <Transition name="mode-pane" @after-enter="liftOverlays">
+      <section id="chat-col" v-show="sidebarMode === 'chat'" :inert="!chatVisible">
     <ChatControls
       :model-groups="modelGroups"
       :selected-model="selectedModel"
@@ -1785,6 +1803,8 @@ onUnmounted(() => {
     </VTabsWindowItem>
         </VTabsWindow>
       </section>
+      </Transition>
+      </div>
       <SettingsModal v-if="settingsOpen"
         ref="settingsModal"
         :only="settingsOnly"

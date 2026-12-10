@@ -139,7 +139,8 @@ watch([devices, failed], ([snapshot, error]) => emit("availability", !error && s
 </script>
 
 <template>
-  <section v-show="active" id="project-runners" class="sidebar-history" aria-label="Runner 设备">
+  <Transition name="mode-pane">
+  <section v-show="active" id="project-runners" class="sidebar-history" aria-label="Runner 设备" :inert="!active">
     <p v-if="refreshError" class="catalog-note text-error" role="alert">{{ refreshError }}</p>
     <RequestLoading v-if="devices === null && !failed" label="正在读取设备" />
     <div v-if="failed" class="empty" role="status">
@@ -211,6 +212,7 @@ watch([devices, failed], ([snapshot, error]) => emit("availability", !error && s
       </div>
     </div>
   </section>
+  </Transition>
   <ModalShell v-if="details" :title="details.agent ? 'Agent 详情' : '工作机详情'" width="400" @close="details = undefined">
     <dl class="runner-details">
       <dt>工作机</dt><dd>{{ details.device.name }}</dd>

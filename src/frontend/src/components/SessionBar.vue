@@ -93,6 +93,7 @@ function cycleTheme(): void {
 const mode = defineModel<"chat" | "image" | "project">("mode", { required: true });
 const newButton = useTemplateRef<HTMLButtonElement>("newButton");
 const sessionList = useTemplateRef<HTMLDivElement>("sessionList");
+const imageList = useTemplateRef<HTMLDivElement>("imageList");
 const groupedSessions = computed(() => groupSessions(props.sessions));
 const imageRows = computed(() => {
   const groups = new Map<string, { id: string; title: string; status: ImageJob["status"] }>();
@@ -109,7 +110,8 @@ function selectFoundSession(id: string): void {
 }
 
 function titleButtons(): HTMLButtonElement[] {
-  return Array.from(sessionList.value?.querySelectorAll<HTMLButtonElement>(".session-main") ?? []);
+  const list = mode.value === "chat" ? sessionList.value : imageList.value;
+  return Array.from(list?.querySelectorAll<HTMLButtonElement>(".session-main") ?? []);
 }
 function onHistoryKey(event: KeyboardEvent): void {
   const target = event.target;
@@ -193,6 +195,7 @@ function prefetchEnd(): void {
   clearTimeout(hoverTimer ?? undefined);
   hoverId = null;
 }
+watch(mode, prefetchEnd);
 
 function syncTheme(): void { theme.value = themePref(); }
 onMounted(() => {
@@ -268,7 +271,10 @@ onUnmounted(() => {
       <VBtn value="project" title="项目" :aria-pressed="mode === 'project'">项目</VBtn>
     </VBtnToggle>
     </div>
-    <div v-if="mode === 'chat'" id="session-list" ref="sessionList" class="sidebar-history" :aria-busy="loading && !sessions.length ? 'true' : 'false'" @keydown="onHistoryKey">
+    <div class="mode-stack sidebar-mode-stack">
+    <Transition name="mode-pane">
+    <div v-show="mode === 'chat'" id="session-list" ref="sessionList" class="sidebar-history" :inert="mode !== 'chat'"
+      :aria-busy="loading && !sessions.length ? 'true' : 'false'" @keydown="onHistoryKey">
       <div v-if="loading && !sessions.length" class="session-skeleton">
         <div v-for="(w, i) in skeletonWidths" :key="i" class="skeleton-row" :style="{ '--w': w }"></div>
       </div>
@@ -289,7 +295,7 @@ onUnmounted(() => {
           <button class="session-main" type="button" :data-session-id="s.id" :aria-current="s.id === currentId ? 'true' : undefined"
             :title="sessionTitle(s.title)" :aria-label="s.favorite ? `${sessionTitle(s.title)}，已收藏` : undefined" @click="$emit('select', s.id)">
             <span v-if="s.favorite" class="favorite-indicator" aria-hidden="true">★</span>
-            <SidebarTitle :text="sessionTitle(s.title)" :moving="!props.collapsed && s.id === currentId" />
+            <SidebarTitle :text="sessionTitle(s.title)" :moving="mode === 'chat' && !props.collapsed && s.id === currentId" />
           </button>
           <!-- 前台会话操作借用同一枚环，不把等待误报成模型任务。 -->
           <SidebarBusy v-if="pendingActions.has(s.id) || busySet.has(s.id)" :label="pendingActions.get(s.id) ?? '正在运行任务'" />
@@ -299,7 +305,9 @@ onUnmounted(() => {
         </div>
       </template>
     </div>
-    <div v-else-if="mode === 'image'" id="image-task-list" ref="sessionList" class="sidebar-history" aria-label="生图任务"
+    </Transition>
+    <Transition name="mode-pane">
+    <div v-show="mode === 'image'" id="image-task-list" ref="imageList" class="sidebar-history" aria-label="生图任务" :inert="mode !== 'image'"
       :aria-busy="imagesReading && !imageRows.length ? 'true' : 'false'" @keydown="onHistoryKey">
       <div v-if="imagesReading && !imageRows.length" class="session-skeleton">
         <div v-for="width in skeletonWidths" :key="width" class="skeleton-row" :style="{ '--w': width }" />
@@ -308,7 +316,7 @@ onUnmounted(() => {
       <div v-for="job in imageRows" :key="job.id" class="session-item" :class="{ sel: job.id === activeImageId }">
         <button class="session-main" type="button" :data-image-id="job.id" :title="job.title"
           :aria-current="job.id === activeImageId ? 'true' : undefined" @click="emit('select-image', job.id)">
-          <SidebarTitle :text="job.title" :moving="!props.collapsed && job.id === activeImageId" />
+          <SidebarTitle :text="job.title" :moving="mode === 'image' && !props.collapsed && job.id === activeImageId" />
         </button>
         <SidebarBusy v-if="job.status === 'running'" label="正在生成图片" />
         <span v-else-if="job.status === 'failed'" class="image-task-state">失败</span>
@@ -318,11 +326,13 @@ onUnmounted(() => {
       <VBtn v-else-if="imagesNextPage" class="image-task-more" type="button" size="small" variant="text" :loading="imagesReading"
         @click="emit('load-more-images')">加载更多绘图任务</VBtn>
     </div>
+    </Transition>
     <ProjectRunners :active="mode === 'project'" :collapsed="props.collapsed"
       :revision="runnersRevision" :selected="activeRunnerSession" :picking="pickingWorkspace"
       @select="emit('select-runner-session', $event)" @manage="emit('manage-runner-project', $event)"
       @availability="emit('runner-availability', $event)"
       @close-picker="closeWorkspacePicker" @created="(view, task) => { pickingWorkspace = false; emit('runner-project-created', view, task); }" />
+    </div>
     <div class="sidebar-footer">
       <button type="button" class="account-button" :title="`账户；在线客户端 ${onlineClients ?? '未知'}`"
         :aria-label="`账户，在线客户端 ${onlineClients ?? '未知'}`" @click="emit('open-account')">

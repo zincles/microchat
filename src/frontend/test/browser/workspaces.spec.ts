@@ -67,14 +67,21 @@ test("聊天按需加载设置、生图和项目，设置会话管理能回到�
   await openSidebar(page);
   const modes = page.getByRole("group", { name: "左栏模式" });
   await modes.getByRole("button", { name: "生图", exact: true }).click();
+  await expect(page.locator("#image-task-list")).toBeVisible();
+  await expect(page.locator("#session-list")).toBeHidden();
+  await expect(page.getByRole("button", { name: "新绘图任务", exact: true })).toBeVisible();
   await expect(page.locator("#image-workspace")).toBeVisible();
   expect(assets.some(p => imageChunk.test(p))).toBe(true);
   await openSidebar(page);
   await modes.getByRole("button", { name: "对话", exact: true }).click();
+  await expect(page.locator("#session-list")).toBeVisible();
+  await expect(page.locator("#image-task-list")).toBeHidden();
   await expect(page.getByText(`${title}的历史正文`, { exact: true })).toBeVisible();
 
   await openSidebar(page);
   await modes.getByRole("button", { name: "项目", exact: true }).click();
+  await expect(page.getByRole("region", { name: "Runner 设备" })).toBeVisible();
+  await expect(page.locator("#session-list")).toBeHidden();
   await expect(page.getByRole("region", { name: "项目会话" })).toBeVisible();
   expect(assets.some(p => runnerChunk.test(p))).toBe(true);
 });
