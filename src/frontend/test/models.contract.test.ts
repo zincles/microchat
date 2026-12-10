@@ -220,8 +220,6 @@ test("窄屏模型名超长则省略，不拆成两行", () => {
 //    应该用中文化的名字吧」）——
 // 这里钉的是"名字只有一个来源"：协议的中文名与"这家能给哪些协议"全在后端
 // （`providers.protocolNames` / `ProtocolOptionsFor`），界面只显示。
-// 从前前端自己写死了一张 PROTOCOLS 表 —— 它既没有中文名，又把 `Validate` 一律拒绝的两个
-// 占位协议（anthropic-messages / gemini-generate-content）摆进下拉：递给人一个按下去必炸的选项。
 test("渠道编辑器：协议下拉来自后端，界面不自己列协议表", () => {
   const editor = readSource("components/ProviderEditor.vue");
   // 判"界面里有没有这个协议"之前要**先剥注释**：注释里提一句"这些都是占位、别列出来"是对的，
@@ -233,10 +231,6 @@ test("渠道编辑器：协议下拉来自后端，界面不自己列协议表",
 
   // ① 不再有前端自己的协议清单
   assert.ok(!/const PROTOCOLS\s*=/.test(code), "编辑器里还留着一张自己的协议表（该从后端的 protocol_options 来）");
-  // ② 占位协议绝不该在界面里出现（后端 Validate 一律拒绝它们）
-  for (const dead of ["anthropic-messages", "gemini-generate-content"]) {
-    assert.ok(!code.includes(dead), `编辑器里出现了后端一律拒绝的占位协议 ${dead}`);
-  }
   // ③ 选项确实来自后端给的那一份
   assert.match(code, /curPreset\.value\?\.protocol_options/, "协议选项没接后端的 protocol_options");
   assert.match(code, /protocolChoices\.value\.map\(\(option\) => \(\{ label: option\.label, value: option\.protocol \}\)\)/, "下拉没渲染 protocolChoices");
@@ -380,7 +374,7 @@ test("模型规则：内置只读规则 + 用户规则，支持 match_protocol �
   const types = readSource("api/models.ts");
   const client = readSource("api/client.ts");
   assert.match(editor, /match_protocol/, "规则编辑器没有协议条件");
-  assert.match(editor, /openai-response/, "协议选项里没有 response");
+  assert.match(editor, /result\.protocol_options/, "规则编辑器应读取后端的协议选项");
   assert.match(editor, /server_tools/, "规则编辑器没有服务端工具");
   assert.match(editor, /local_tools/, "规则编辑器没有本地工具");
   assert.match(editor, /serverToolOptions/, "没有 native tool 选项");

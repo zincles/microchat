@@ -173,7 +173,7 @@ var ModelIconIDs = []string{"gpt", "gemini", "grok", "claude", "deepseek", "mimo
 var ServerToolIDs = []string{"x_search", "web_search", "code_execution"}
 
 // ModelRuleProtocols：MatchProtocol 可写的协议 id（空串 = 不限制）。
-var ModelRuleProtocols = []string{"openai-chat-completion", "openai-response"}
+var ModelRuleProtocols = []string{"openai-chat-completion", "openai-response", "anthropic-messages", "gemini-generate-content"}
 
 func NormalizeModelRuleProtocol(value string) string {
 	switch strings.ToLower(strings.TrimSpace(value)) {
@@ -183,6 +183,10 @@ func NormalizeModelRuleProtocol(value string) string {
 		return "openai-chat-completion"
 	case "response", "openai-response":
 		return "openai-response"
+	case "anthropic-messages":
+		return "anthropic-messages"
+	case "gemini-generate-content":
+		return "gemini-generate-content"
 	default:
 		return strings.TrimSpace(value)
 	}
@@ -344,7 +348,7 @@ func (r ModelDefineRule) validate() error {
 		return fmt.Errorf("规则没有任何要覆写的字段（thinking_levels / brand / icon / image_family / server_tools / local_tools / replay_reasoning）")
 	}
 	if r.MatchProtocol != "" && !validModelRuleProtocol(r.MatchProtocol) {
-		return fmt.Errorf("未知匹配协议 %q（只能是空 / openai-chat-completion / openai-response）", r.MatchProtocol)
+		return fmt.Errorf("未知匹配协议 %q（可用协议：%s）", r.MatchProtocol, strings.Join(ModelRuleProtocols, " / "))
 	}
 	if (r.ServerTools != nil || r.LocalTools != nil) && (r.Brand != nil || r.Icon != nil || r.ThinkingLevels != nil) {
 		return fmt.Errorf("追加工具与品牌/图标/思考不能写在同一条规则里（拆成两条）")
@@ -452,6 +456,10 @@ func (c Config) ModelProfileWithRulesFor(providerID, upstreamID, protocol string
 	profile = applyModelRules(profile, enabledBuiltinModelRules(c.DisabledBuiltinModelRules), providerID, upstreamID, protocol, "global")
 	profile = applyModelRules(profile, flattenModelRules(c.ModelDefineRules), providerID, upstreamID, protocol, "global")
 	profile = applyModelRules(profile, flattenModelRules(providerRules), providerID, upstreamID, protocol, "provider")
+	// 两套原生适配目前只登记本地函数，原有兼容渠道的托管工具规则照常使用。
+	if protocol == "anthropic-messages" || protocol == "gemini-generate-content" {
+		profile.ServerTools = nil
+	}
 	profile.ReplayReasoning = profile.ReplayReasoningForToolCount(len(profile.ServerTools) + len(profile.LocalTools))
 	return profile
 }

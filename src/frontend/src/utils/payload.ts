@@ -1,4 +1,4 @@
-// 把 Chat Completions 的 messages 和 Responses 的 input 按请求顺序投影为可展开的分块。
+// 按请求顺序将各协议的对话输入投影为可展开的分块。
 
 export interface WireLike {
   method?: unknown;
@@ -97,9 +97,13 @@ export function parseWireMessages(wire: WireLike | null | undefined): ParsedWire
   const body = wire?.body;
   if (!body || typeof body !== "object") return null;
   const b = body as Record<string, unknown>;
+  const url = typeof wire?.url === "string" ? wire.url : "";
+  const geminiMethod = url.match(/\/models\/([^/?#]+):(streamGenerateContent|generateContent)(?:[?#]|$)/);
+  const gemini = !!geminiMethod && Array.isArray(b.contents);
+  const anthropic = /\/messages\/?(?:[?#].*)?$/.test(url);
   const response = (Array.isArray(b.input) || typeof b.input === "string") &&
-    (!Array.isArray(b.messages) || /\/responses\/?(?:[?#].*)?$/.test(String(wire?.url ?? "")));
-  if (!response && !Array.isArray(b.messages)) return null;
+    (!Array.isArray(b.messages) || /\/responses\/?(?:[?#].*)?$/.test(url));
+  if (!gemini && !response && !Array.isArray(b.messages)) return null;
   const annotations = new Map<number, ParsedAnnotation>();
   if (Array.isArray(wire?.annotations)) {
     for (const raw of wire.annotations) {
@@ -117,25 +121,50 @@ export function parseWireMessages(wire: WireLike | null | undefined): ParsedWire
       });
     }
   }
-  const messages = response
+  const messages = gemini ? b.contents as unknown[] : response
     ? (typeof b.input === "string" ? [{ role: "user", content: b.input }] : b.input as unknown[])
     : b.messages as unknown[];
-  const blocks = messages.map((raw, index) => response
-    ? responseItem(raw, annotations.get(index) ?? null)
-    : chatItem(raw, annotations.get(index) ?? null));
+  const blocks = messages.map((raw, index) => {
+    const annotation = annotations.get(index) ?? null;
+    if (gemini) {
+      const item = wireObject(raw);
+      return chatItem({ role: item.role === "model" ? "assistant" : item.role, content: geminiParts(item.parts) }, annotation);
+    }
+    if (anthropic) {
+      const item = wireObject(raw);
+      return chatItem({ ...item, content: responseText(item.content, ["text"]) }, annotation);
+    }
+    return response ? responseItem(raw, annotation) : chatItem(raw, annotation);
+  });
   if (response && typeof b.instructions === "string") {
     blocks.unshift(responseItem({ role: "instructions", content: b.instructions }, null));
+  }
+  if (anthropic && b.system != null) {
+    blocks.unshift(chatItem({ role: "system", content: responseText(b.system, ["text"]) }, null));
+  }
+  if (gemini && b.systemInstruction != null) {
+    blocks.unshift(chatItem({ role: "system", content: geminiParts(wireObject(b.systemInstruction).parts) }, null));
   }
   return {
     meta: {
       method: typeof wire?.method === "string" ? wire.method : "",
-      url: typeof wire?.url === "string" ? wire.url : "",
-      model: typeof b.model === "string" ? b.model : "",
-      stream: b.stream === true,
+      url,
+      model: typeof b.model === "string" ? b.model : geminiMethod?.[1] ?? "",
+      stream: b.stream === true || geminiMethod?.[2] === "streamGenerateContent",
       tools: Array.isArray(b.tools) ? b.tools.length : 0,
     },
     messages: blocks,
   };
+}
+
+function geminiParts(value: unknown): string {
+  if (Array.isArray(value)) {
+    const parts = value.map(wireObject);
+    if (parts.every(part => typeof part.text === "string" && !part.thought)) {
+      return parts.map(part => part.text).join("\n");
+    }
+  }
+  return wireText(value);
 }
 
 function chatItem(raw: unknown, annotation: ParsedAnnotation | null): ParsedWireMessage {

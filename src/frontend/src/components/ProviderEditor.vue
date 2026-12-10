@@ -57,10 +57,7 @@ const maxConcurrency = ref(0);
 // baseFilter：**已保存的**筛选器 —— 增量比较的基准。不直接比 props.provider：
 // 改了筛选器会留在原地，而父组件的 editProvider 仍指着旧对象 ⇒ 拿它当基准会把"没改"误判成"改了"。
 const baseFilter = ref("");
-// 协议的可选项**不让界面自己列**（2026-10-28 用户：「vendor 和 protocol 应该用中文化的名字吧」）：
-// 从前这张表写死在前端，既漏了中文名、又把 `Validate` 一律拒绝的两个占位协议
-// （anthropic-messages / gemini-generate-content）摆进下拉 —— 那是递给人一个按下去必炸的选项。
-// 现在全从 `GET /providers/presets` 的 `protocol_options` 来（后端是唯一权威，契约测试钉着）。
+// 接口的标签与兼容选项取自后端预设。
 // 模型列表：能看见"这次刷新导入了什么"，点每行可编辑该模型的用户列。
 const models = ref<ModelView[]>([]);
 const editingModel = ref<ModelView | null>(null);
@@ -99,7 +96,8 @@ const presetProtocol = computed(() => {
   const preset = curPreset.value;
   if (!isNew || !preset?.needs_key || !preset.base_url) return undefined;
   return preset.protocol_options.find((option) => option.protocol === "openai-response")
-    ?? preset.protocol_options.find((option) => option.protocol === "openai-chat-completion");
+    ?? preset.protocol_options.find((option) => option.protocol === "openai-chat-completion")
+    ?? preset.protocol_options.find((option) => option.protocol !== "systemone");
 });
 const connectionProtocol = computed(() => presetProtocol.value?.protocol ?? protocol.value);
 const connectionBaseUrl = computed(() => presetProtocol.value ? "" : baseUrl.value.trim());
@@ -119,12 +117,12 @@ const protocolChoices = computed<ProtocolOption[]>(() => {
 
 // protocolHint：选中那一条的一句人话 —— 下拉关起来之后，人只剩 id 可看。
 const protocolSelectOptions = computed(() => [
-  { label: "用默认（对话补全）", value: "" },
+  { label: "使用默认接口", value: "" },
   ...protocolChoices.value.map((option) => ({ label: option.label, value: option.protocol })),
 ]);
 const protocolHint = computed(() =>
   protocolChoices.value.find((option) => option.protocol === protocol.value)?.hint ??
-  "留空 = 使用默认接口（对话补全）",
+  "留空时使用该服务商的默认接口",
 );
 
 // effectiveBase：这一发真会打到哪儿 —— 端点留空时用预设的，所以"空"不等于"没有端点"。
@@ -482,7 +480,7 @@ function onCustomRulesSaved(rules: ModelRule[]): void {
         </tr></tbody>
       </VTable>
     </div>
-    <ModelRulesEditor scope="provider" ref="rulesEditor" :rules="customRules" :blocked="blocked" :applying="action === 'apply-rules'" @save="onCustomRulesSaved" />
+    <ModelRulesEditor scope="provider" ref="rulesEditor" :rules="customRules" :protocols="protocolChoices" :blocked="blocked" :applying="action === 'apply-rules'" @save="onCustomRulesSaved" />
     <p v-if="statusTab === 'models' && status" class="status" role="status">{{ status }}</p>
     <ModelEditor
       v-if="editingModel"

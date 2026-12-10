@@ -122,10 +122,13 @@ func (s *Service) contextUsage(session model.Session, files *configSnapshot) (Co
 type contextInput struct {
 	Model                                           string
 	Messages, Input, Instructions, Tools, Functions json.RawMessage
+	System, SystemInstruction, Contents, ToolConfig json.RawMessage
 	ToolChoice                                      json.RawMessage `json:"tool_choice"`
 	FunctionCall                                    json.RawMessage `json:"function_call"`
 	ResponseFormat                                  json.RawMessage `json:"response_format"`
 	Text                                            struct{ Format json.RawMessage }
+	GenerationConfig                                struct{ ResponseSchema, ResponseJsonSchema json.RawMessage }
+	OutputConfig                                    struct{ Format json.RawMessage } `json:"output_config"`
 }
 
 func (call preparedChat) contextInput() (contextInput, error) {
@@ -140,13 +143,21 @@ func (call preparedChat) contextInput() (contextInput, error) {
 	}
 	defer req.Body.Close()
 	err = json.NewDecoder(req.Body).Decode(&input)
+	if input.Model == "" && call.wire.EffectiveProtocol() == providers.ProtocolGemini {
+		// Gemini 通过 URL 选择模型，覆盖值已在构造请求时校验。
+		input.Model = call.request.Model
+		if raw, ok := call.request.Override["model"]; ok && err == nil {
+			err = json.Unmarshal(raw, &input.Model)
+		}
+	}
 	return input, err
 }
 
 func (input contextInput) estimate(ratio float64) int {
 	total := 0
 	for _, field := range []json.RawMessage{input.Messages, input.Input, input.Instructions, input.Tools, input.ToolChoice,
-		input.Functions, input.FunctionCall, input.ResponseFormat, input.Text.Format} {
+		input.Functions, input.FunctionCall, input.ResponseFormat, input.Text.Format, input.System, input.SystemInstruction,
+		input.Contents, input.ToolConfig, input.GenerationConfig.ResponseSchema, input.GenerationConfig.ResponseJsonSchema, input.OutputConfig.Format} {
 		total += state.EstimateTokens(string(field), ratio)
 	}
 	return total

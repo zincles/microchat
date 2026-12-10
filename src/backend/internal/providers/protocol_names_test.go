@@ -57,7 +57,7 @@ func TestVendorNamesAreChinese(t *testing.T) {
 
 // 不认识的协议不在中文名表里 —— 这是"它们不可能被列进下拉"的根。
 func TestUnknownProtocolsHaveNoName(t *testing.T) {
-	for _, protocol := range []Protocol{"anthropic-messages", "gemini-generate-content"} {
+	for _, protocol := range []Protocol{"unsupported-messages", "unknown-content"} {
 		if _, ok := ProtocolOptionOf(protocol); ok {
 			t.Errorf("未知协议 %q 不该有中文名", protocol)
 		}

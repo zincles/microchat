@@ -7,14 +7,14 @@ import { IMAGE_FAMILY_LABELS } from "../utils/format.ts";
 import { sharedApi } from "../utils/prefs.ts";
 import { THINKING_LEVELS, thinkingLabel } from "../utils/thinking.ts";
 import { MODEL_ICON_OPTIONS } from "../utils/modelIcons.ts";
-import type { BuiltinModelRule, ModelDefineRule, ModelRule } from "../api/types.ts";
+import type { BuiltinModelRule, ModelDefineRule, ModelRule, ProtocolOption } from "../api/types.ts";
 import { modelRuleIdentity, type RuleLocation as Location } from "../utils/modelRuleIdentity.ts";
 const identity = modelRuleIdentity();
 type Group = Extract<ModelRule, { kind: "group" }>;
 type BuiltinRule = Extract<BuiltinModelRule, { kind?: never }>;
 type ListEntry = { kind: "group"; group: Group; topIndex: number } | { kind: "rule"; rule: ModelDefineRule; location: Location; number: number };
 type BuiltinEntry = { kind: "group"; id: string; name: string } | { kind: "rule"; rule: BuiltinRule; index: number };
-const props = withDefaults(defineProps<{ scope?: "global" | "provider"; rules?: ModelRule[]; blocked?: boolean; applying?: boolean }>(), { scope: "global", rules: () => [] });
+const props = withDefaults(defineProps<{ scope?: "global" | "provider"; rules?: ModelRule[]; blocked?: boolean; applying?: boolean; protocols?: ProtocolOption[] }>(), { scope: "global", rules: () => [] });
 const emit = defineEmits<{ save: [rules: ModelRule[]]; saved: [] }>();
 const api = sharedApi();
 const isProvider = computed(() => props.scope === "provider");
@@ -65,7 +65,13 @@ const imageFamilyOptions = [
   { title: "明确清除", value: "" },
 ] as const;
 const iconOptions = MODEL_ICON_OPTIONS.map((option) => ({ title: option.label, value: option.value }));
-const protocolOptions = [{ title: "不限制", value: "" }, { title: "对话补全（chat）", value: "openai-chat-completion" }, { title: "应答接口（response）", value: "openai-response" }];
+const globalProtocols = ref<ProtocolOption[]>([]);
+const protocolOptions = computed(() => [
+  { title: "不限制", value: "" },
+  ...(props.protocols ?? globalProtocols.value)
+    .filter(option => option.protocol !== "systemone")
+    .map(option => ({ title: option.label, value: option.protocol })),
+]);
 const serverToolOptions = [{ title: "X 搜索（x_search）", value: "x_search" }, { title: "网页搜索（web_search）", value: "web_search" }, { title: "代码执行（code_execution）", value: "code_execution" }];
 function cloneRule(rule: ModelDefineRule): ModelDefineRule { return { ...rule, thinking_levels: rule.thinking_levels ? [...rule.thinking_levels] : undefined, server_tools: rule.server_tools ? [...rule.server_tools] : undefined, local_tools: rule.local_tools ? [...rule.local_tools] : undefined }; }
 function cloneRules(source: ModelRule[]): ModelRule[] { return source.map((rule) => rule.kind === "group" ? { ...rule, rules: rule.rules.map(cloneRule) } : cloneRule(rule)); }
@@ -79,7 +85,14 @@ async function load(source: "initial" | "reload"): Promise<void> {
   if (busy.value) return; editing.value = null; cancelGroup(); status.value = "";
   if (isProvider.value) { rules.value = cloneRules(props.rules); return; }
   action.value = source;
-  try { const result = await api.modelRules(); rules.value = cloneRules(result.model_define_rules ?? []); builtinRules.value = cloneBuiltin(result.builtin_model_rules ?? []); disabledBuiltin.value = [...(result.disabled_builtin_model_rules ?? [])]; loaded.value = true; }
+  try {
+    const result = await api.modelRules();
+    rules.value = cloneRules(result.model_define_rules ?? []);
+    builtinRules.value = cloneBuiltin(result.builtin_model_rules ?? []);
+    disabledBuiltin.value = [...(result.disabled_builtin_model_rules ?? [])];
+    globalProtocols.value = result.protocol_options ?? [];
+    loaded.value = true;
+  }
   catch (e: unknown) { status.value = `读取规则失败：${e instanceof Error ? e.message : String(e)}`; }
   finally { action.value = null; }
 }

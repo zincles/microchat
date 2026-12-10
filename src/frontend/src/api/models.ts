@@ -86,6 +86,7 @@ export interface ModelRulesView {
   model_define_rules: ModelRule[];
   builtin_model_rules: BuiltinModelRule[];
   disabled_builtin_model_rules: string[];
+  protocol_options?: ProtocolOption[];
 }
 
 export interface ModelRulesConfig {

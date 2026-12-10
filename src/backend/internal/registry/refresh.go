@@ -160,11 +160,32 @@ func Probe(provider config.Provider) (ProbeResult, error) {
 	}
 	// `FromConfig` + `ApplyPreset` 是**唯一**的转换处（手搓字面量会漏字段 ⇒ 静默失效）
 	wire := providers.ApplyPreset(providers.FromConfig(provider))
-	// 上游 `/models` 的形状是 **`{"data": [...]}`**（OpenAI 的；OpenRouter 同形多给几个字段）。
-	// 早先这里解进了 `{"models": [...]}` ✗ —— 发现会静默拿到 0 个模型。
 	var parsed ModelsResponse
-	if err := providers.NewClient(wire).GetJSON(wire, "/models", &parsed); err != nil {
-		return ProbeResult{}, err
+	switch wire.EffectiveProtocol() {
+	case providers.ProtocolAnthropic, providers.ProtocolGemini:
+		models, err := providers.DiscoverNativeModels(context.Background(), wire)
+		if err != nil {
+			return ProbeResult{}, err
+		}
+		parsed.Data = make([]store.Discovered, 0, len(models))
+		for _, model := range models {
+			item := store.Discovered{UpstreamID: model.ID}
+			if model.Name != "" {
+				item.UpstreamName = new(model.Name)
+			}
+			if model.ContextLength > 0 {
+				// 原生列表给的是输入限额，存储口径还包含输出预留。
+				item.ContextLength = new(model.ContextLength + model.MaxOutput)
+			}
+			if model.MaxOutput > 0 {
+				item.MaxOutput = new(model.MaxOutput)
+			}
+			parsed.Data = append(parsed.Data, item)
+		}
+	default:
+		if err := providers.NewClient(wire).GetJSON(wire, "/models", &parsed); err != nil {
+			return ProbeResult{}, err
+		}
 	}
 	// 筛选在 withZenProtocol **之后**：那个函数只给 opencode 系打标、不改集合，
 	// 先筛后标与先标后筛结果相同，但放后面省得它去拉一次用不上的快照。

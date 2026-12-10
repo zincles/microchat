@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"microchat/internal/config"
+	"microchat/internal/providers"
 )
 
 // getModelRules：`config.json` 的 model_define_rules 集合（纯数据，不含任何模型行）。
@@ -13,7 +14,7 @@ func (s *Server) getModelRules(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, cfg.ModelRulesView())
+	writeJSON(w, http.StatusOK, modelRulesView(cfg))
 }
 
 // putModelRules：**整份替换**规则集合（空数组 = 清空）。
@@ -53,5 +54,20 @@ func (s *Server) putModelRules(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, cfg.ModelRulesView())
+	writeJSON(w, http.StatusOK, modelRulesView(cfg))
+}
+
+type modelRulesResponse struct {
+	config.ModelRulesView
+	ProtocolOptions []providers.ProtocolOption `json:"protocol_options"`
+}
+
+func modelRulesView(cfg config.Config) modelRulesResponse {
+	options := make([]providers.ProtocolOption, 0, len(config.ModelRuleProtocols))
+	for _, protocol := range config.ModelRuleProtocols {
+		if option, ok := providers.ProtocolOptionOf(providers.Protocol(protocol)); ok {
+			options = append(options, option)
+		}
+	}
+	return modelRulesResponse{cfg.ModelRulesView(), options}
 }

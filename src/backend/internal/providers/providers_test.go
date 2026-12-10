@@ -713,7 +713,7 @@ func TestReasoningFieldPresenceForDeepSeek(t *testing.T) {
 	}
 }
 
-// Validate：vendor×protocol 兼容矩阵（错配 loud error；占位 protocol 永远"暂不支持"）。
+// Validate 核对服务商与接口类型的兼容关系。
 func TestValidateVendorProtocolMatrix(t *testing.T) {
 	chatOK := []Vendor{VendorCustom, VendorDummy, VendorOpenAI, VendorOpenRouter, VendorDeepseek,
 		VendorOpenCodeGo, VendorOpenCode, VendorOllama, VendorLMStudio, VendorCustom}
@@ -749,10 +749,24 @@ func TestValidateVendorProtocolMatrix(t *testing.T) {
 		t.Fatal("systemone 没给 base_url 该报错")
 	}
 	// 不认识的 protocol 一律拒绝。
-	for _, protocol := range []Protocol{"anthropic-messages", "gemini-generate-content"} {
+	for _, protocol := range []Protocol{"messages-unknown", "generate-unknown"} {
 		err := (Provider{ID: "p", Vendor: VendorOpenAI, Protocol: protocol, BaseURL: "https://x.invalid/v1"}).Validate()
 		if err == nil || !strings.Contains(err.Error(), "未知 protocol") {
 			t.Fatalf("protocol %q 该报未知：%v", protocol, err)
+		}
+	}
+	for vendor, protocol := range map[Vendor]Protocol{VendorAnthropic: ProtocolAnthropic, VendorGoogle: ProtocolGemini} {
+		p := ApplyPreset((Provider{ID: "official", Vendor: vendor}).Normalize())
+		if p.Protocol != protocol || p.BaseURL == "" || p.Validate() != nil {
+			t.Fatalf("官方渠道 %s 缺少原生协议或端点：%#v", vendor, p)
+		}
+		p = Provider{ID: "custom", Vendor: VendorCustom, Protocol: protocol, BaseURL: "https://example.invalid/gateway"}
+		if err := p.Validate(); err != nil {
+			t.Fatalf("自定义原生协议 %s 被拒绝：%v", protocol, err)
+		}
+		p.Vendor = VendorOpenAI
+		if err := p.Validate(); err == nil {
+			t.Fatalf("OpenAI 渠道接受了不兼容的协议 %s", protocol)
 		}
 	}
 	// Build 入口先 Normalize＋Validate：protocol 非 chat 直接报错

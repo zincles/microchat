@@ -27,7 +27,15 @@ func Build(p Provider, r Request) (*http.Request, error) {
 	_, err := invokeSDK(context.Background(), nil, p, r, nil, func(req *http.Request) error {
 		built = req.Clone(context.Background())
 		var err error
-		built.Body, err = req.GetBody()
+		if req.GetBody != nil {
+			built.Body, err = req.GetBody()
+		} else if req.Body != nil {
+			var body []byte
+			body, err = io.ReadAll(req.Body)
+			if err == nil {
+				setNativeBody(built, body)
+			}
+		}
 		if err != nil {
 			return err
 		}
@@ -42,10 +50,7 @@ func Build(p Provider, r Request) (*http.Request, error) {
 // Preview 捕获请求及来源。覆盖替换输入时，原消息的来源不再适用。
 func Preview(p Provider, r Request, sources map[int]MessageAnnotation) (LastPayload, error) {
 	var annotations []MessageAnnotation
-	inputKey := "messages"
-	if p.EffectiveProtocol() == ProtocolOpenAIResponse {
-		inputKey = "input"
-	}
+	inputKey := p.EffectiveProtocol().MessageInputKey()
 	if _, replaced := r.Override[inputKey]; !replaced && len(sources) != 0 {
 		r.previewItem = func(messageIndex, itemIndex int) {
 			if source, ok := sources[messageIndex]; ok {
@@ -101,8 +106,7 @@ func (c *Client) generate(ctx context.Context, p Provider, r Request, localReply
 	return result, callErr
 }
 
-// 直接构造两个 SDK service，所选渠道的凭据和地址由 ApplyPreset 唯一解析。
-// 一条 custom 渠道不能意外继承另一条渠道在环境里的 OpenAI key、项目或请求头。
+// 所选渠道的凭据和地址由 ApplyPreset 解析，SDK 不接管渠道配置。
 func invokeSDK(ctx context.Context, client *http.Client, p Provider, r Request, emit func(Delta), observe func(*http.Request) error, trace *model.CallLog) (Result, error) {
 	p = ApplyPreset(p.Normalize())
 	if err := p.Validate(); err != nil {
@@ -133,9 +137,13 @@ func invokeSDK(ctx context.Context, client *http.Client, p Provider, r Request, 
 	if err := checkToolOverrides(protocol, r.Override); err != nil {
 		return Result{}, err
 	}
-	opts, err := sdkOptions(p, r, client, observe)
-	if err != nil {
-		return Result{}, err
+	var opts []option.RequestOption
+	var err error
+	if !protocol.native() {
+		opts, err = sdkOptions(p, r, client, observe)
+		if err != nil {
+			return Result{}, err
+		}
 	}
 	var result Result
 	switch protocol {
@@ -175,6 +183,10 @@ func invokeSDK(ctx context.Context, client *http.Client, p Provider, r Request, 
 				result, err = responseResult(p.Vendor, reply)
 			}
 		}
+	case ProtocolAnthropic:
+		result, err = invokeAnthropic(ctx, nativeHTTPClient(p, r, client, observe), p, r, emit, trace)
+	case ProtocolGemini:
+		result, err = invokeGemini(ctx, nativeHTTPClient(p, r, client, observe), p, r, emit, trace)
 	default:
 		return Result{}, fmt.Errorf("providers: %q 不属于对话协议", protocol)
 	}
@@ -202,7 +214,10 @@ func invokeSDK(ctx context.Context, client *http.Client, p Provider, r Request, 
 	result.Exchange.Provider = p.ID
 	result.Exchange.Protocol = string(protocol)
 	result.Exchange.Model = r.Model
-	if protocol == ProtocolOpenAIResponse {
+	switch protocol {
+	case ProtocolAnthropic, ProtocolGemini:
+		result.Exchange.EndpointHash = nativeEndpointHash(p)
+	case ProtocolOpenAIResponse:
 		result.Exchange.EndpointHash = responseEndpointHash(p)
 	}
 	result.Usage = p.costAwareUsage(result.Usage)

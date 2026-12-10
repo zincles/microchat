@@ -1,4 +1,4 @@
-// Package providers 管理上游渠道和协议适配。Chat Completions 和 Responses 使用 OpenAI Go SDK。
+// Package providers 管理上游渠道和协议适配。
 // 渠道身份、路由头、超时及并发限制在此统一处理。
 package providers
 
@@ -35,6 +35,8 @@ func (v Vendor) VendorName() string {
 const (
 	VendorDummy      Vendor = "dummy"       // 不联网：请求照拼（调试页看得到），但不发
 	VendorOpenAI     Vendor = "openai"      // 官方 OpenAI（api.openai.com）
+	VendorAnthropic  Vendor = "anthropic"
+	VendorGoogle     Vendor = "google"
 	VendorOpenRouter Vendor = "openrouter"  // OpenRouter
 	VendorDeepseek   Vendor = "deepseek"    // DeepSeek 官方（api.deepseek.com，OpenAI 兼容）
 	VendorXAI        Vendor = "xai"         // xAI（api.x.ai/v1，OpenAI 兼容）
@@ -54,6 +56,8 @@ const (
 	ProtocolChatCompletion Protocol = "openai-chat-completion"
 	// ProtocolOpenAIResponse：OpenAI Response（`/responses`）—— opencode 系/openrouter/custom 可走。
 	ProtocolOpenAIResponse Protocol = "openai-response"
+	ProtocolAnthropic Protocol = "anthropic-messages"
+	ProtocolGemini    Protocol = "gemini-generate-content"
 	// ProtocolSystemOne：JEV SystemOne（BaseURL verbatim 即整条 URL）。
 	ProtocolSystemOne Protocol = "systemone"
 )
@@ -213,6 +217,8 @@ var presets = map[Vendor]preset{
 	// 旧名：端点由配置供给（可能是任何 OpenAI 兼容服务），但语义与 custom 一致的那部分照给
 	VendorCustom:     {supportsUsage: true, supportsStore: true},
 	VendorOpenAI:     {baseURL: "https://api.openai.com/v1", apiKeyEnvs: []string{"OPENAI_API_KEY"}, supportsUsage: true, supportsStore: true, longCache: true},
+	VendorAnthropic:  {baseURL: "https://api.anthropic.com", apiKeyEnvs: []string{"ANTHROPIC_API_KEY"}},
+	VendorGoogle:     {baseURL: "https://generativelanguage.googleapis.com", apiKeyEnvs: []string{"GEMINI_API_KEY", "GOOGLE_API_KEY"}},
 	VendorOpenRouter: {baseURL: "https://openrouter.ai/api/v1", apiKeyEnvs: []string{"OPENROUTER_API_KEY"}, supportsUsage: true, supportsCost: true},
 	// DeepSeek 官方：OpenAI 兼容（`/chat/completions` + `/models` 同形）；思考字段用官方的 `reasoning_content`
 	//（接收侧三种全认，发送侧用它 —— 也是 `wireMessages` 里"deepseek vendor 字段必须在"那条规则的落点）。
@@ -233,7 +239,7 @@ var presets = map[Vendor]preset{
 // 为什么要有兜底：`providers.json` 的 `protocol` 是用户明确选择（例如 xAI 必须走 Responses），
 // 而 `model_route` 是发现数据、可能没刷/没这一行；没有行就把用户的选择丢回 chat，
 // 等于让“界面上选的是 response、实际发的是 chat”这种静默错配长期存在。
-// 反过来：路由表有行但不是 openai-responses（例如 anthropic-messages），我们没有那套协议，仍回落 chat。
+// 旧网关的发现表只在两套 OpenAI 协议间选路。原生协议由渠道明确配置。
 func ResolveProtocolFor(lookup func(providerID, upstreamID string) (string, bool), providerID, model string, fallback Protocol) Protocol {
 	if lookup != nil {
 		if api, ok := lookup(providerID, model); ok {
@@ -252,7 +258,7 @@ func ResolveProtocolFor(lookup func(providerID, upstreamID string) (string, bool
 // ForModel 在生成和预演的各入口统一解析最终协议。路由表按渠道 ID 查，配置提供缺省协议。
 func ForModel(c config.Provider, modelID string, lookup func(string, string) (string, bool)) Provider {
 	p := FromConfig(c)
-	if p.Vendor != "" && p.Vendor != VendorDummy {
+	if p.Vendor != "" && p.Vendor != VendorDummy && !p.EffectiveProtocol().native() {
 		p.Protocol = ResolveProtocolFor(lookup, p.ID, modelID, p.Protocol)
 	}
 	return p
@@ -269,10 +275,16 @@ func (p Provider) ReportsCost() bool {
 	return presets[p.EffectiveVendor()].supportsCost
 }
 
-// EffectiveProtocol：空→openai-chat-completion（缺省）。
+// EffectiveProtocol 仅为省略协议的渠道应用默认值。
 func (p Provider) EffectiveProtocol() Protocol {
 	if p.Protocol != "" {
 		return p.Protocol
+	}
+	switch p.EffectiveVendor() {
+	case VendorAnthropic:
+		return ProtocolAnthropic
+	case VendorGoogle:
+		return ProtocolGemini
 	}
 	return ProtocolChatCompletion
 }
@@ -295,6 +307,14 @@ func (p Provider) Validate() error {
 	vendor := p.EffectiveVendor()
 	protocol := p.EffectiveProtocol()
 	switch protocol {
+	case ProtocolAnthropic, ProtocolGemini:
+		if vendor != VendorCustom && (vendor != VendorAnthropic || protocol != ProtocolAnthropic) && (vendor != VendorGoogle || protocol != ProtocolGemini) {
+			return fmt.Errorf("providers: vendor %q 不支持 protocol %q", vendor, protocol)
+		}
+		if vendor == VendorCustom && strings.TrimSpace(p.BaseURL) == "" {
+			return fmt.Errorf("providers: custom 缺少 %s 的 base_url", protocol)
+		}
+		return nil
 	case ProtocolOpenAIResponse:
 		switch vendor {
 		case VendorOpenAI, VendorOpenCodeGo, VendorOpenCode, VendorOpenRouter, VendorCustom, VendorXAI:
@@ -777,8 +797,13 @@ func Snapshot(request *http.Request, at time.Time) (LastPayload, error) {
 	headers := map[string]string{}
 	for name, values := range request.Header {
 		value := strings.Join(values, ", ")
-		if strings.EqualFold(name, "Authorization") && value != "" {
-			value = "Bearer ***"
+		if value != "" {
+			switch strings.ToLower(name) {
+			case "authorization":
+				value = "Bearer ***"
+			case "x-api-key", "x-goog-api-key":
+				value = "***"
+			}
 		}
 		headers[name] = value
 	}
@@ -850,10 +875,12 @@ type ProtocolOption struct {
 }
 
 // protocolNames：协议的中文名与一句人话（**唯一权威**）。
-// 只登记**能用的**那一部分 —— 占位的那两个不在这里，也就不可能被列进 `ProtocolOptions`。
+// 每项同时用于渠道设置和预设目录。
 var protocolNames = map[Protocol]ProtocolOption{
 	ProtocolChatCompletion: {Protocol: ProtocolChatCompletion, Label: "对话补全", Hint: "最常用，绝大多数服务商都支持"},
 	ProtocolOpenAIResponse: {Protocol: ProtocolOpenAIResponse, Label: "应答接口", Hint: "另一种接口格式；部分服务商支持"},
+	ProtocolAnthropic:      {Protocol: ProtocolAnthropic, Label: "Anthropic Messages", Hint: "Anthropic 的原生对话接口"},
+	ProtocolGemini:         {Protocol: ProtocolGemini, Label: "Gemini 原生接口", Hint: "Google Gemini API 的内容生成接口"},
 	ProtocolSystemOne:      {Protocol: ProtocolSystemOne, Label: "SystemOne", Hint: "Typesafe 专用的决策接口"},
 }
 
@@ -865,7 +892,7 @@ func ProtocolLabel(protocol Protocol) string {
 	return string(protocol)
 }
 
-// ProtocolOptionOf：一个协议的完整可选项（占位协议没有 ⇒ ok=false）。
+// ProtocolOptionOf 返回协议登记中的标签与说明。
 func ProtocolOptionOf(protocol Protocol) (ProtocolOption, bool) {
 	option, ok := protocolNames[protocol]
 	return option, ok
@@ -888,7 +915,13 @@ func vendorProtocols(vendor Vendor) []Protocol {
 	switch vendor {
 	case VendorTypesafe:
 		return []Protocol{ProtocolSystemOne}
-	case VendorOpenRouter, VendorCustom:
+	case VendorAnthropic:
+		return []Protocol{ProtocolAnthropic}
+	case VendorGoogle:
+		return []Protocol{ProtocolGemini}
+	case VendorCustom:
+		return []Protocol{ProtocolChatCompletion, ProtocolOpenAIResponse, ProtocolAnthropic, ProtocolGemini, ProtocolSystemOne}
+	case VendorOpenRouter:
 		return []Protocol{ProtocolChatCompletion, ProtocolOpenAIResponse, ProtocolSystemOne}
 	case VendorOpenAI, VendorOpenCodeGo, VendorOpenCode, VendorXAI:
 		return []Protocol{ProtocolChatCompletion, ProtocolOpenAIResponse}
@@ -928,9 +961,11 @@ func protocolOptionsFor(vendor Vendor) []ProtocolOption {
 // presetNames：vendor 的中文名（**唯一权威**：`GET /providers/presets` 的 `name` 就打这一份，
 // 界面只显示它、不许自己另抄一张翻译表）。
 var presetNames = map[Vendor]string{
-	VendorCustom:     "自定义（OpenAI 兼容）",
+	VendorCustom:     "自定义",
 	VendorDummy:      "本地示例（不联网）",
 	VendorOpenAI:     "OpenAI 官方",
+	VendorAnthropic:  "Anthropic 官方",
+	VendorGoogle:     "Google Gemini 官方",
 	VendorOpenRouter: "OpenRouter",
 	VendorDeepseek:   "DeepSeek 官方",
 	VendorXAI:        "xAI（Grok）",
@@ -944,7 +979,7 @@ var presetNames = map[Vendor]string{
 // Presets：全部内建预设（顺序固定 ⇒ 界面上的下拉稳定）。
 func Presets() []PresetInfo {
 	// 三种主选在前，其余便利预设殿后
-	order := []Vendor{VendorDummy, VendorCustom, VendorOpenCodeGo, VendorOpenRouter, VendorDeepseek, VendorXAI, VendorOpenCode, VendorOpenAI, VendorOllama, VendorLMStudio, VendorTypesafe}
+	order := []Vendor{VendorDummy, VendorCustom, VendorOpenCodeGo, VendorOpenRouter, VendorDeepseek, VendorXAI, VendorOpenCode, VendorOpenAI, VendorAnthropic, VendorGoogle, VendorOllama, VendorLMStudio, VendorTypesafe}
 	list := make([]PresetInfo, 0, len(order))
 	for _, vendor := range order {
 		preset := presets[vendor]

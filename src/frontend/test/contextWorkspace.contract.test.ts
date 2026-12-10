@@ -106,6 +106,26 @@ test("载荷分块：Responses 按输入顺序展示文本、推理、工具和�
   assert.equal(parseWireMessages({ body: { input: 42 } }), null);
 });
 
+test("原生请求分块保留系统提示词和输入项来源", () => {
+  const annotations = [{ index: 0, type: "prompt", prompt_id: "opening" }];
+  const gemini = parseWireMessages({ url: "https://x/v1beta/models/gemini-3-pro:streamGenerateContent?alt=sse", annotations, body: {
+    systemInstruction: { parts: [{ text: "系统提示" }] },
+    contents: [{ role: "user", parts: [{ text: "示例输入" }] }, { role: "model", parts: [{ text: "示例输出" }] }],
+  } });
+  assert.equal(gemini?.meta.model, "gemini-3-pro");
+  assert.equal(gemini?.meta.stream, true);
+  assert.deepEqual(gemini?.messages.map(({ role, content, annotation }) => [role, content, annotation?.promptId]), [
+    ["system", "系统提示", undefined], ["user", "示例输入", "opening"], ["assistant", "示例输出", undefined],
+  ]);
+  const anthropic = parseWireMessages({ url: "https://x/v1/messages", annotations, body: {
+    model: "claude-sonnet-4-6", system: [{ type: "text", text: "系统提示" }],
+    messages: [{ role: "user", content: [{ type: "text", text: "示例输入" }] }],
+  } });
+  assert.deepEqual(anthropic?.messages.map(({ role, content, annotation }) => [role, content, annotation?.promptId]), [
+    ["system", "系统提示", undefined], ["user", "示例输入", "opening"],
+  ]);
+});
+
 test("压缩树：区间成目录、嵌套成子目录、used 标出装配真跳的那层", () => {
   // 库内真形状：消息的 summary_id 指**直接**盖它的那个（合并后仍指孩子）；合并回填孩子的 parent。
   const msgs = [

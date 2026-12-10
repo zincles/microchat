@@ -1006,7 +1006,7 @@ xAI 的 `web_search_call` 落这里；DeepSeek 服务端 `web_search` 不接（�
 
 ## 与上游通信
 
-模型生成用官方 OpenAI Go SDK（版本锁在 `src/backend/go.mod`）。SystemOne 判断、DeepSeek Search/Fetch 和模型列表查询由 `providers` 保留各自的 HTTP 调用。
+模型生成用 OpenAI、Anthropic 和 Google 的官方 Go SDK，版本锁在 `src/backend/go.mod`。Anthropic 与 Gemini 的发现也由各自 SDK 执行。SystemOne 判断、DeepSeek Search/Fetch 和兼容端点的模型发现保留各自的 HTTP 调用。
 超时别忘：`providers.json` 的 `timeouts`（缺省 connect 15s / total 300s）。**不设总超时 = 上游卡住、界面转一辈子**。
 普通对话先结束自动起标题，再将本轮置为 idle。自动起标题的超时为 30 秒。手动异步压缩入口 `compact.Start` 的超时为 60 秒，普通对话的自动压缩在 idle 之后启动。
 `usage` 各家字段名不一，**归一化只有一处**；前端只管读 `cached_tokens` 这些键。
@@ -1030,14 +1030,16 @@ DeepSeek / OpenCode GO 直连**确实不报**，所以那一格在那儿永远�
 
 ### 模型协议与工具调用
 
-普通对话、压缩、标题、消息重摇和 Flow 的 LLM 节点通过 `providers.ForModel` 解析实际协议。`src/backend/internal/providers/sdk.go` 负责调用 SDK，`sdk_chat.go` 与 `sdk_responses.go` 分别编码参数、归并响应。预演在 SDK 序列化后截取请求。调试快照包含请求体和脱敏后的请求头。发送沿用渠道的超时、并发限制、会话头和请求覆盖，SDK 自动重试设为 0。
+普通对话、压缩、标题、消息重摇和 Flow 的 LLM 节点通过 `providers.ForModel` 解析实际协议。各 SDK 适配器负责编码参数并归并响应。预演在 SDK 序列化后截取请求，包含请求体和脱敏后的请求头。调用沿用渠道的超时、并发限制、会话头和请求覆盖。
 
-两套协议共用本地的消息、工具记录和摘要。到 `providers` 才转换成 SDK 类型。Chat Completions 把对话历史放在 `messages[]`。Responses 的 `input[]` 和 `output[]` 按顺序容纳普通消息、推理项和工具项，一次回复可以产生多个输出项。
+四种对话协议共用本地的消息、工具记录和摘要，到 `providers` 才转换成 SDK 类型。Anthropic 从顶层 `system` 读取系统提示，Gemini 从 `systemInstruction` 读取系统提示。原生协议支持本地函数调用，托管工具仍按现有兼容渠道能力提供。
 
 | 协议 | 本地函数声明 | 调用与回填 |
 |---|---|---|
 | Chat Completions（`openai-chat-completion`） | `tools[].function` 带 `name/parameters` | `assistant.tool_calls[].id` 配对 `role:"tool"` 的 `tool_call_id`。 |
 | Responses（`openai-response`） | `tools[]` 的 `type:"function"`、`name`、`parameters` 在同一层 | 按 `output_index` 归并流式输出项。收到 `response.completed` 后，按 `function_call.call_id` 配对 `function_call_output.call_id`。工具项可单独构成有效回复。 |
+| Anthropic Messages（`anthropic-messages`） | `tools[]` 使用 `name` 与 `input_schema` | 助手的 `tool_use.id` 配对用户消息中的 `tool_result.tool_use_id`。 |
+| Gemini GenerateContent（`gemini-generate-content`） | `tools[].functionDeclarations[]` | `contents[]` 中的 `functionCall` 与 `functionResponse` 配对。上游未给 ID 时使用本地 ID 记账，原生请求仍按上游支持的形状回填。 |
 
 - `chat/tool_loop.go` 按模型规则、执行渠道和会话开关选工具。本地 `web_search` / `web_fetch` 由选定的 DeepSeek 渠道执行。xAI 原生搜索和代码执行由上游执行，内置规则限定 Responses。普通对话最多执行 4 轮本地工具，每轮可含多个调用。执行失败时将错误作为结果回填，取消则结束当前轮。
 - 历史回放以当次装配后的正文为准。协议、渠道、端点指纹和模型匹配时，Responses 可复用消息阶段、已支持的托管工具项和可用的加密推理项。换渠道时使用通用正文及成对的本地调用与结果。Task ID 只存在于进程内。
@@ -1057,12 +1059,13 @@ DeepSeek / OpenCode GO 直连**确实不报**，所以那一格在那儿永远�
 | `deepseek` | `https://api.deepseek.com` | `DEEPSEEK_API_KEY` | 无（直连官方：标准 UA + `stream_options.include_usage`；思考回传用官方的 `reasoning_content` —— OpenAI 兼容，不会话头、不归属头） |
 | `xai` | `https://api.x.ai/v1` | `XAI_API_KEY` | 无（直连官方：标准 Bearer + `stream_options.include_usage`；模型走 `/models` 发现；思考回传用 `reasoning_content`） |
 | `openai` | `https://api.openai.com/v1` | `OPENAI_API_KEY` | 会话亲和三条 + `prompt_cache_key`（长缓存才 `24h`） |
+| `anthropic` | `https://api.anthropic.com` | `ANTHROPIC_API_KEY` | `x-api-key`、`anthropic-version` |
+| `google`（Gemini API） | `https://generativelanguage.googleapis.com` | `GEMINI_API_KEY`（其次 `GOOGLE_API_KEY`） | `x-goog-api-key` |
 | `ollama` / `lmstudio` | `http://127.0.0.1:11434/v1` / `http://127.0.0.1:1234/v1` | 不用 | 无（本地） |
 | `typesafe`（JEV 决策） | `https://api.typesafe.ai/v1/systemone`（**verbatim 整条 URL，原样 POST，不拼路径**） | `TYPESAFE_API_KEY`（备 `JEV_API_KEY`） | 只有 `Content-Type` + `Accept: application/json` + `Authorization`（无会话头：上下文在 state 里自带） |
-- **两轴**：`vendor` = 找谁（端点预设 + key env + 内建头）；`protocol` = 说什么话（`openai-chat-completion` 缺省 / `openai-response` / `systemone`）。
-  渐进式配置：先选 `protocol`（干什么），再按兼容矩阵选 `vendor`（找谁），有预设的只输 `api_key`，只有 `custom` 才要 `base_url`。
-- **兼容矩阵即校验表**（`Provider.Validate`，错配 loud error）：chat-completion ← 除 typesafe 外全部 vendor（含 xai）；`openai-response` ← openai/opencode-go/opencode/openrouter/custom/xai（`bd27768` 打通，muse 真测 ✓；xAI 的 `x_search`/`web_search`/`code_execution` 与 OpenAI 的 `web_search` 服务端工具已接进请求体）；systemone ← `typesafe` / `openrouter` / `custom`；
-  不认识的协议一律拒绝。
+- **两轴**：`vendor` 选择服务商预设，`protocol` 选择实际接口。省略协议时，`anthropic` 使用 Messages，`google` 使用 Gemini GenerateContent，其余沿用对话补全缺省值。
+- `custom` 可显式选择这两种原生协议并填写网关基址。Anthropic 在基址后使用 `/v1/messages` 和 `/v1/models`。Gemini 默认使用 `/v1beta`，基址末尾可指定如 `/v1` 的版本段。模型发现沿用渠道筛选，模型身份仍是 `(provider, upstream_id)`。
+- 兼容矩阵由 `Provider.Validate` 和渠道设置共用。`openai-response` 支持 openai、opencode-go、opencode、openrouter、custom、xai。`systemone` 支持 typesafe、openrouter、custom。原生协议只接受对应官方预设或 custom。
 - **不需要搬它们的模型目录** ✓：模型列表是**发现**来的（`GET /models` ⇒ `registry`）；内建预设只提供
   **端点 + 头 + 认证从哪取**，每家十几行。**systemone 例外**：JEV 没有统一 `/models` 口径 ⇒ `refresh` 直接跳过（不算错）。
 - **单载体多协议 = 写多条** ✓（2026-10-01 OpenRouter 真测）：一个 vendor 挂多个 protocol 时（如 OpenRouter 同时有 chat / decisions / images），

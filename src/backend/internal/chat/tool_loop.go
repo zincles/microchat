@@ -39,10 +39,7 @@ func (s *Service) runChatRounds(ctx context.Context, sessionID string, token uin
 			reply = "（测试用空模型·重摇）"
 		}
 	}
-	inputKey := "messages"
-	if call.wire.EffectiveProtocol() == providers.ProtocolOpenAIResponse {
-		inputKey = "input"
-	}
+	inputKey := call.wire.EffectiveProtocol().MessageInputKey()
 	_, overriddenInput := request.Override[inputKey]
 	for round := 0; ; round++ {
 		if round > 0 && kind == task.KindTurn {

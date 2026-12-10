@@ -33,7 +33,7 @@ func normalizedImageVendor(p Provider) Vendor {
 // SupportsImageFamily 判断渠道能否使用指定模型系列的生图端点。
 func (p Provider) SupportsImageFamily(family string) bool {
 	protocol := strings.TrimSpace(string(p.EffectiveProtocol()))
-	if strings.EqualFold(protocol, string(ProtocolSystemOne)) {
+	if strings.EqualFold(protocol, string(ProtocolSystemOne)) || p.EffectiveProtocol().native() {
 		return false
 	}
 	vendor := normalizedImageVendor(p)

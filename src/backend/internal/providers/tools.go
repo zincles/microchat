@@ -49,7 +49,7 @@ func allowsFunction(r Request, p Provider, name string) bool {
 			return false
 		}
 		for _, decl := range sent {
-			if decl.Type == "function" && decl.name(p.EffectiveProtocol()) == name {
+			if decl.declares(p.EffectiveProtocol(), name) {
 				return true
 			}
 		}
@@ -58,11 +58,31 @@ func allowsFunction(r Request, p Provider, name string) bool {
 }
 
 type functionDeclaration struct {
-	Type     string `json:"type"`
-	Name     string `json:"name"`
+	Type                 string          `json:"type"`
+	Name                 string          `json:"name"`
+	InputSchema          json.RawMessage `json:"input_schema"`
+	FunctionDeclarations []struct {
+		Name string `json:"name"`
+	} `json:"functionDeclarations"`
 	Function *struct {
 		Name string `json:"name"`
 	} `json:"function"`
+}
+
+func (d functionDeclaration) declares(protocol Protocol, name string) bool {
+	switch protocol {
+	case ProtocolAnthropic:
+		return (d.Type == "" || d.Type == "custom") && d.Name == name && len(d.InputSchema) > 0
+	case ProtocolGemini:
+		for _, function := range d.FunctionDeclarations {
+			if function.Name == name {
+				return true
+			}
+		}
+		return false
+	default:
+		return d.Type == "function" && d.name(protocol) == name
+	}
 }
 
 func (d functionDeclaration) name(protocol Protocol) string {
@@ -86,12 +106,26 @@ func checkToolOverrides(protocol Protocol, overrides map[string]json.RawMessage)
 			if decl.Type == "function" && (decl.name(protocol) == "" || (protocol == ProtocolOpenAIResponse && decl.Function != nil)) {
 				return fmt.Errorf("providers: tools[%d] 不符合 %s 的 function 声明", i, protocol)
 			}
+			if protocol == ProtocolAnthropic && (decl.Type == "custom" || len(decl.InputSchema) > 0) &&
+				(decl.Name == "" || !decl.declares(protocol, decl.Name)) {
+				return fmt.Errorf("providers: tools[%d] 不符合 Anthropic 自定义工具声明", i)
+			}
+			if protocol == ProtocolGemini {
+				for _, function := range decl.FunctionDeclarations {
+					if function.Name == "" {
+						return fmt.Errorf("providers: tools[%d] 缺少 Gemini 函数名称", i)
+					}
+				}
+			}
 		}
 	}
 	var choice functionDeclaration
 	if raw := overrides["tool_choice"]; json.Unmarshal(raw, &choice) == nil && choice.Type == "function" &&
 		(choice.name(protocol) == "" || (protocol == ProtocolOpenAIResponse && choice.Function != nil)) {
 		return fmt.Errorf("providers: tool_choice 不符合 %s 的指定函数格式", protocol)
+	}
+	if protocol == ProtocolAnthropic && choice.Type == "tool" && choice.Name == "" {
+		return fmt.Errorf("providers: tool_choice 缺少 Anthropic 工具名称")
 	}
 	return nil
 }
