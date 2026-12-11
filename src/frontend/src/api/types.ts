@@ -115,6 +115,7 @@ export type {
   ModelView,
   PresetInfo,
   ProtocolOption,
+  ProviderGroup,
   ProviderRefreshOutcome,
   ProviderView,
   RefreshRoutesResult,

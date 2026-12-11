@@ -122,11 +122,11 @@ export interface ModelChoice {
   provider_name: string;
   // alias：渠道的显示别名（空 = 没有）；模型面板的组头优先显示它，但它**不是**键。
   alias?: string;
+  group?: ModelListItem["group"];
   upstream_id: string;
   brand?: string;
   owner?: string;
   icon?: string;
-  flat?: number;
   [key: string]: unknown;
 }
 
@@ -138,7 +138,7 @@ export interface ModelGroup {
 }
 
 type ModelOptionSource = ModelLike & Pick<ModelListItem,
-  "provider" | "provider_name" | "upstream_id" | "alias" | "brand" | "owned_by" | "icon">;
+  "provider" | "provider_name" | "upstream_id" | "alias" | "group" | "brand" | "owned_by" | "icon">;
 
 // 下拉项（`/models` 的行 → {value,label}）。
 // 渠道只决定请求走哪条路；归属优先采用模型规则的品牌，未配置时才读上游发现字段。
@@ -149,6 +149,7 @@ export function modelOption(m: ModelOptionSource): ModelChoice {
     provider_name: m.provider_name || m.provider,
     // 别名只是显示层；`value` 仍由 provider id + upstream_id 拼成。
     alias: String(m.alias ?? "").trim(),
+    group: m.group,
     upstream_id: m.upstream_id,
     brand: m.brand,
     owner: m.brand?.trim() || m.owned_by?.trim() || undefined,
@@ -397,18 +398,35 @@ export const ORPHAN_MODEL_GROUP = "\u0000orphan";
 
 export type ModelBrowseMode = "owner" | "channel";
 
-export interface ModelPickerGroup {
+interface ModelPickerRow extends ModelChoice {
+  flat: number;
+  channelLabel: string;
+}
+
+export interface ModelPickerGroup<Item extends ModelChoice = ModelChoice> {
   id: string;
   label: string;
-  items: ModelChoice[];
+  items: Item[];
 }
 
 export function groupModelChoices(groups: ModelGroup[], mode: ModelBrowseMode): ModelPickerGroup[] {
   if (mode === "channel") {
-    return groups.flatMap(({ provider, providerName, items }) => {
+    const channels = new Map<string, ModelPickerGroup>();
+    for (const { provider, providerName, items } of groups) {
       const first = items[0];
-      return first ? [{ id: `channel:${provider}`, label: first.alias || first.provider_name || providerName || provider, items }] : [];
-    });
+      if (!first) continue;
+      const folder = first.group;
+      if (!folder) {
+        const id = `channel:${provider}`;
+        channels.set(id, { id, label: first.alias || first.provider_name || providerName || provider, items });
+        continue;
+      }
+      const id = `folder:${folder.id}`;
+      const existing = channels.get(id);
+      if (existing) existing.items.push(...items);
+      else channels.set(id, { id, label: folder.name, items: [...items] });
+    }
+    return [...channels.values()];
   }
 
   const owners = new Map<string, ModelPickerGroup>();
@@ -434,21 +452,31 @@ export function groupModelChoices(groups: ModelGroup[], mode: ModelBrowseMode): 
 }
 
 function modelMatches(m: ModelChoice, query: string): boolean {
-  return !query || [m.label, m.alias, m.provider_name, m.upstream_id, m.owner].some((s) => s?.toLowerCase().includes(query));
+  const channel = m.group && parseModelKey(m.value)?.provider;
+  return !query || [m.label, m.alias, m.provider_name, m.upstream_id, m.owner, m.group?.name, channel]
+    .some((s) => s?.toLowerCase().includes(query));
+}
+
+function modelPickerRow(model: ModelChoice, flat: number): ModelPickerRow {
+  const channel = model.group && parseModelKey(model.value)?.provider;
+  const label = model.alias || model.provider_name || channel || "";
+  // 同组的渠道可以同名，显示标识才能区分指向不同渠道的同款模型。
+  const channelLabel = channel && channel !== label ? `${label} (${channel})` : label;
+  return { ...model, flat, channelLabel };
 }
 
 // 先选择分组、再搜索并编号；上下键只沿可见结果走，不会跳到另一个组。
-export function filterModelGroups(groups: ModelPickerGroup[], query = "", orphan: ModelChoice | null = null): ModelPickerGroup[] {
+export function filterModelGroups(groups: ModelPickerGroup[], query = "", orphan: ModelChoice | null = null): ModelPickerGroup<ModelPickerRow>[] {
   const q = query.trim().toLowerCase();
-  const out: ModelPickerGroup[] = [];
+  const out: ModelPickerGroup<ModelPickerRow>[] = [];
   let flat = 0;
   if (orphan && modelMatches(orphan, q)) {
-    out.push({ id: ORPHAN_MODEL_GROUP, label: "当前（不在列表）", items: [{ ...orphan, flat: flat++ }] });
+    out.push({ id: ORPHAN_MODEL_GROUP, label: "当前（不在列表）", items: [modelPickerRow(orphan, flat++)] });
   }
   for (const { id, label, items } of groups) {
-    const matches: ModelChoice[] = [];
+    const matches: ModelPickerRow[] = [];
     for (const item of items) {
-      if (modelMatches(item, q)) matches.push({ ...item, flat: flat++ });
+      if (modelMatches(item, q)) matches.push(modelPickerRow(item, flat++));
     }
     if (matches.length) out.push({ id, label, items: matches });
   }

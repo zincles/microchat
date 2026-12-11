@@ -346,7 +346,7 @@ function onMenuEscape(event: KeyboardEvent): void {
           v-model="modelQuery"
           class="model-search"
           type="search"
-          placeholder="搜索模型、归属或渠道…"
+          placeholder="搜索模型、归属、渠道或渠道组…"
           aria-label="搜索模型"
           role="combobox"
           aria-expanded="true"
@@ -394,17 +394,17 @@ function onMenuEscape(event: KeyboardEvent): void {
                   <span v-else>{{ g.label }}</span>
                 </div>
               </div>
-              <div v-for="m in g.items" :key="m.value" :id="optionId(m.flat!)" role="row" class="model-item"
+              <div v-for="m in g.items" :key="m.value" :id="optionId(m.flat)" role="row" class="model-item"
                 :aria-selected="m.value === selected" :class="{ sel: m.value === selected, active: m.flat === modelActive }"
                 @click="pickModel(m.value)">
                 <div class="model-item-main" role="gridcell">
                   <ModelIcon :icon="m.icon" :brand="m.brand" />
                   <div class="model-item-copy">
-                    <button class="model-select" type="button" tabindex="-1" :title="`${m.alias || m.provider_name} / ${m.upstream_id || m.label}`">{{ m.label }}</button>
-                    <span v-if="modelBrowse === 'owner' || (m.upstream_id && m.upstream_id !== m.label)" class="model-item-id">
-                      <template v-if="modelBrowse === 'owner' && (m.alias || m.provider_name)">
-                        <button class="model-channel-inline" type="button" :aria-label="`编辑渠道：${m.alias || m.provider_name}`"
-                          @click.stop="openChannelEditor(m.value)">{{ m.alias || m.provider_name }}</button>
+                    <button class="model-select" type="button" tabindex="-1" :title="`${m.channelLabel} / ${m.upstream_id || m.label}`">{{ m.label }}</button>
+                    <span v-if="modelBrowse === 'owner' || m.group || (m.upstream_id && m.upstream_id !== m.label)" class="model-item-id">
+                      <template v-if="(modelBrowse === 'owner' || m.group) && m.channelLabel">
+                        <button class="model-channel-inline" type="button" :aria-label="`编辑渠道：${m.channelLabel}`"
+                          @click.stop="openChannelEditor(m.value)">{{ m.channelLabel }}</button>
                         <span v-if="m.upstream_id && m.upstream_id !== m.label"> · </span>
                       </template>
                       <template v-if="m.upstream_id !== m.label">{{ m.upstream_id }}</template>

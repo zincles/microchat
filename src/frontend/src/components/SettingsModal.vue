@@ -8,6 +8,7 @@ import AppearancePane from "./AppearancePane.vue";
 import SegmentEditor from "./SegmentEditor.vue";
 import assistantPreset from "../../presets/assistant.json";
 import ProviderEditor from "./ProviderEditor.vue";
+import ProviderDirectory from "./ProviderDirectory.vue";
 import ModelRulesEditor from "./ModelRulesEditor.vue";
 import type { AgentTemplate } from "./AgentEditor.vue";
 import UpdatePane from "./UpdatePane.vue";
@@ -21,7 +22,7 @@ import CloseButton from "./CloseButton.vue";
 import RequestLoading from "./RequestLoading.vue";
 import { ICONS } from "../assets/icons.ts";
 import { sharedApi } from "../utils/prefs.ts";
-import { groupModelsByProvider, modelOption, modelLabel, providerChoices, modelChoicesFor, modelKey, parseModelKey, providerDisplayName } from "../utils/format.ts";
+import { groupModelsByProvider, modelOption, modelLabel, providerChoices, modelChoicesFor, modelKey, parseModelKey } from "../utils/format.ts";
 import type { ModelGroup } from "../utils/format.ts";
 import { SETTINGS_SECTIONS, type SettingsLocation } from "../utils/settingsCatalog.ts";
 import { settingsBackTarget } from "../utils/settingsNavigation.ts";
@@ -34,7 +35,7 @@ import { useSettingsReads, settingsReadKeys, requiredSettingsReads } from "../co
 import { useSettingsSessionList } from "../composables/useSettingsSessionList.ts";
 import { modelsLibrary } from "../composables/modelsLibrary.ts";
 import type { ConfirmOptions, QuickProvider } from "../types/app.ts";
-import type { Agent, AgentsConfig, ChatConfig, CreateAgentRequest, ProviderView, Segment, SessionView, TavernPreset } from "../api/types.ts";
+import type { Agent, AgentsConfig, ChatConfig, CreateAgentRequest, ProviderGroup, ProviderView, Segment, SessionView, TavernPreset } from "../api/types.ts";
 
 interface ChatForm {
   title_chars: string | number;
@@ -399,6 +400,7 @@ function agentTypeTitle(a: Agent): string {
   return "基础提示词 + 片段";
 }
 const providers = ref<ProviderView[]>([]);
+const providerGroups = shallowRef<ProviderGroup[]>([]);
 // 新会话默认值跟顶栏一样，只提供聊天模型。标题能力继续使用完整模型清单。
 const allModelGroups = computed(() => groupModelsByProvider(modelLibrary.snapshot.value));
 const modelGroups = computed<ModelGroup[]>(() => allModelGroups.value.map((g) => ({
@@ -415,7 +417,13 @@ const titleModelOptions = computed<Array<{ value: string; label: string }>>(() =
   g.items.map((item) => ({ value: modelKey(g.provider, item.upstream_id), label: `${g.provider} / ${modelLabel(item)}` }))));
 const editProvider = ref<ProviderView | "new" | null>(null); // null | 'new' | provider（二级编辑器）
 const providerEditorKey = shallowRef(0);
+const newProviderGroup = shallowRef<ProviderGroup>();
+function startProviderCreate(groupId: string): void {
+  startProviderEdit("new");
+  newProviderGroup.value = providerGroups.value.find((group) => group.id === groupId);
+}
 function startProviderEdit(provider: ProviderView | "new"): void {
+  newProviderGroup.value = undefined;
   providerEditorKey.value++;
   editProvider.value = provider;
 }
@@ -740,6 +748,15 @@ function readProviderList(): Promise<void> {
   return readSetting("providers", () => api.providers(), (data) => { providers.value = data ?? []; }, "渠道列表失败");
 }
 
+function readProviderGroups(): Promise<void> {
+  return readSetting("providerGroups", () => api.providerGroups(), (data) => { providerGroups.value = data; }, "读取渠道组失败");
+}
+
+function onProviderGroupsChanged(): void {
+  emit("models-changed");
+  void readProviderList();
+  void readProviderGroups();
+}
 function loadModels(): Promise<void> {
   return readSetting("models", () => modelLibrary.refresh(), null, "读取模型列表失败");
 }
@@ -793,7 +810,7 @@ async function askDeleteProvider(id: string): Promise<void> {
 watch([tab, providerTab, agentNeedsPresets, () => props.only, editProvider], ([page, channelTab, needsPresets, only, editor]) => {
   const listVisible = channelTab === "list" && !editor && (only !== "provider" || !props.quickProvider);
   const loads = { chat: loadChat, defaults: loadDefaults, agents: loadAgents, providers: readProviderList,
-    models: loadModels, tavern: loadTavernPresets };
+    providerGroups: readProviderGroups, models: loadModels, tavern: loadTavernPresets };
   for (const key of requiredSettingsReads(page, listVisible, needsPresets)) {
     if (key === "sessions") sessionList.ensureLoaded();
     else ensureRead(key, loads[key]);
@@ -954,35 +971,15 @@ defineExpose({ handleAppBack });
             </VTabs>
             <VTabsWindow v-model="providerTab" class="agent-window">
             <VTabsWindowItem value="list">
-            <RequestLoading v-if="awaitingFirstRead('providers')" label="读取渠道列表…" />
-            <div v-else class="panel-head">
-              <h3>渠道<template v-if="reads.providers.ready">（{{ providers.length }}）</template></h3>
-              <VBtn color="primary" variant="flat" size="small" type="button" @click="startProviderEdit('new')">新建渠道</VBtn>
+            <RequestLoading v-if="awaitingFirstRead('providers') || awaitingFirstRead('providerGroups')" label="读取渠道列表…" />
+            <ProviderDirectory v-else-if="reads.providers.ready && reads.providerGroups.ready"
+              :providers="providers" :groups="providerGroups" :deleting="pendingProviderDeletes"
+              :busy="reads.providers.pending || reads.providerGroups.pending"
+              @edit="startProviderEdit" @remove="askDeleteProvider" @create="startProviderCreate" @changed="onProviderGroupsChanged" />
+            <div v-if="reads.providerGroups.error" class="row">
+              <p class="status" role="alert">{{ reads.providerGroups.error }}</p>
+              <VBtn variant="text" size="small" @click="readProviderGroups">重试</VBtn>
             </div>
-            <ul v-if="providers.length" id="provider-list" class="settings-list" aria-label="渠道">
-              <li v-for="p in providers" :key="p.id" class="settings-list-row">
-                <VBtn type="button" variant="text" class="settings-list-entry manage-entry" @click="startProviderEdit(p)">
-                  <span class="settings-list-copy">
-                    <span class="manage-meta manage-name">
-                      <strong>{{ providerDisplayName(p) }}</strong>
-                      <code v-if="providerDisplayName(p) !== p.id">{{ p.id }}</code>
-                      <span v-if="p.disabled">已停用</span>
-                    </span>
-                    <span class="manage-meta">
-                      <span>{{ p.vendor_name || p.vendor }}</span>
-                      <span>{{ p.models?.length ?? 0 }} 个模型</span>
-                      <span>{{ p.has_key ? "密钥已配置" : "未配置密钥" }}</span>
-                      <span v-if="p.model_filter" :title="`只导入匹配：${p.model_filter}`">已筛选</span>
-                    </span>
-                  </span>
-                  <span class="settings-list-chevron" aria-hidden="true" v-html="ICONS.chevronRight"></span>
-                </VBtn>
-                <div class="manage-actions">
-                  <VBtn variant="text" size="small" type="button" class="manage-delete" :loading="pendingProviderDeletes.has(p.id)" :disabled="pendingProviderDeletes.has(p.id)" @click="askDeleteProvider(p.id)" :aria-label="`删除 ${providerDisplayName(p)}`">删除</VBtn>
-                </div>
-              </li>
-            </ul>
-            <p v-else-if="reads.providers.ready" class="manage-empty">还没有渠道</p>
             <div v-if="reads.providers.error" class="row">
               <p class="status" role="alert">{{ reads.providers.error }}</p>
               <VBtn v-if="only === 'provider'" variant="text" size="small" @click="openRequestedProvider">重试</VBtn>
@@ -1002,6 +999,7 @@ defineExpose({ handleAppBack });
             :key="providerEditorKey"
             :visible="tab === 'provider' && providerTab === 'list'"
             :provider="editProvider === 'new' ? null : editProvider"
+            :new-group="newProviderGroup"
             :ask="ask"
             @close="closeProviderEditor"
             @saved="onProviderSaved"

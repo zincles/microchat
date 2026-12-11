@@ -60,6 +60,7 @@ import type {
   ModelRulesView,
   ModelView,
   PresetInfo,
+  ProviderGroup,
   ProviderRefreshOutcome,
   ProviderView,
   RefreshRoutesResult,
@@ -562,6 +563,12 @@ export function createApi({ base, fetchFn = fetch }: CreateApiOptions) {
     putDefaults: (body: Partial<DefaultsConfig>) =>
       call<DefaultsConfig>("PUT", "/config/defaults", body),
     providers: () => call<ProviderView[]>("GET", "/providers"),
+    providerGroups: () => call<ProviderGroup[]>("GET", "/provider-groups"),
+    createProviderGroup: (body: { name: string; provider_ids?: string[] }) =>
+      call<ProviderGroup>("POST", "/provider-groups", body),
+    patchProviderGroup: (id: string, body: { name?: string; provider_ids?: string[] }) =>
+      call<ProviderGroup>("PATCH", `/provider-groups/${enc(id)}`, body),
+    deleteProviderGroup: (id: string) => call<null>("DELETE", `/provider-groups/${enc(id)}`),
     getProviderAPIKey: (id: string) =>
       call<{ api_key: string }>("GET", `/providers/${enc(id)}/api-key`, undefined, { cache: "no-store" }),
     // ST JSONL 按原文导入，标题走 query。

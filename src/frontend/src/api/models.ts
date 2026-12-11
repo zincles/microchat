@@ -25,6 +25,7 @@ export interface ModelView {
 export interface ModelListItem {
   provider: string;
   provider_name: string | null;
+  group?: ProviderGroup;
   // 渠道别名（空 = 没有别名）；模型选择器的组头优先显示它。
   alias?: string;
   upstream_id: string;
@@ -113,8 +114,14 @@ export interface PresetInfo {
   identities: string[];
 }
 
+export interface ProviderGroup {
+  id: string;
+  name: string;
+}
+
 export interface ProviderView {
   id: string;
+  group?: ProviderGroup;
   local_tool_provider?: string;
   disabled: boolean;
   // 显示别名（空 = 沿用 name / id 的旧回退）。id 才是唯一标识，别名不参与匹配。
@@ -162,6 +169,7 @@ export interface ProviderRefreshOutcome {
 
 export interface CreateProviderRequest {
   id: string;
+  group_id?: string;
   local_tool_provider?: string;
   disabled?: boolean;
   name?: string;

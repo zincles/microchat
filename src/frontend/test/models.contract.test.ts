@@ -155,6 +155,37 @@ test("模型面板：按渠道分组、搜索命中显示名 / 渠道名 / 上�
   assert.deepEqual(filterModelGroups(channelGroups, "没有这个模型"), []);
 });
 
+test("模型面板：渠道组可见、可搜索，同名模型仍能区分实际渠道", () => {
+  const folder = { id: "folder", name: "Folder" };
+  const sharedModel = {
+    upstream_id: "gpt-4o", name: "GPT-4o", display_name: null,
+    thinking_levels: [], replay_reasoning: false, brand: "OpenAI",
+  };
+  const groups = groupModelsByProvider([
+    { ...sharedModel, provider: "east", provider_name: "共同渠道", alias: "共同别名", group: folder },
+    { ...sharedModel, provider: "folder", provider_name: "Folder" },
+    { ...sharedModel, provider: "west", provider_name: "共同渠道", alias: "共同别名", group: folder },
+  ]).map(({ provider, items }) => ({ provider, items: items.map(modelOption) }));
+  assert.deepEqual(groups.map((group) => group.provider), ["east", "folder", "west"]);
+
+  const channels = groupModelChoices(groups, "channel");
+  assert.deepEqual(channels.map((group) => [group.label, group.items.length]), [["Folder", 2], ["Folder", 1]]);
+  assert.notEqual(channels[0].id, channels[1].id);
+
+  const [folderMatches] = filterModelGroups(channels, "fOlDeR");
+  const values = [modelKey("east", "gpt-4o"), modelKey("west", "gpt-4o")];
+  const rowIdentities = ["共同别名 (east)", "共同别名 (west)"];
+  assert.deepEqual(folderMatches.items.map((item) => item.value), values);
+  assert.deepEqual(folderMatches.items.map((item) => item.channelLabel), rowIdentities);
+  assert.deepEqual(filterModelGroups(channels, "west")[0].items.map((item) => item.value), [values[1]]);
+
+  const owners = groupModelChoices(groups, "owner");
+  assert.deepEqual(owners.map((group) => group.label), ["OpenAI"]);
+  const ownerMatches = filterModelGroups(owners, "Folder")[0].items.filter((item) => item.group);
+  assert.deepEqual(ownerMatches.map((item) => item.value), values);
+  assert.deepEqual(ownerMatches.map((item) => item.channelLabel), rowIdentities);
+});
+
 test("模型面板：扁平序号连续（上下键要能一条条走完可见列表）", () => {
   const channelGroups = groupModelChoices(modelSample(), "channel");
   // 顺序 = 分组顺序 + 组内顺序；序号 0..n-1 连续无洞
@@ -241,12 +272,10 @@ test("渠道编辑器：协议下拉来自后端，界面不自己列协议表",
   assert.match(code, /label: option\.label, value: option\.protocol/, "接口类型没显示中文名");
 });
 
-test("渠道列表：服务商打中文名，内部 id 挂在 title 上", () => {
-  const settings = readSource("components/SettingsModal.vue");
+test("渠道列表和编辑器显示服务商名称", () => {
+  const directory = readSource("components/ProviderDirectoryRow.vue");
   const editor = readSource("components/ProviderEditor.vue");
-  assert.match(settings, /p\.vendor_name/, "列表没显示 vendor 的中文名");
-  // 协议列已从列表移除（用户说"说什么话"看不懂）；它只在编辑器里，用中文名 + id 附后。
-  assert.ok(!/p\.protocol_name/.test(settings), "列表又把 protocol 那列加回来了");
+  assert.match(directory, /\.vendor_name/, "列表没显示服务商的中文名");
   assert.match(editor, /label: option\.label, value: option\.protocol/, "编辑器里的接口类型没显示中文名");
   // id 不能丢：手改 providers.json 的人得能对上号
   assert.match(editor, /label: p\.name \+ \(p\.vendor \?/, "vendor 的内部 id 没跟着显示名");
@@ -447,6 +476,6 @@ test("渠道别名：编辑框可填、保存发 alias，不碰 new_id", () => {
   assert.match(editor, /alias\.value = p\.alias \?\? ""/, "编辑态没带入已保存的别名");
   assert.match(editor, /body\.alias = alias\.value\.trim\(\)/, "保存时没有把别名发出去");
   assert.ok(!/body\.new_id = alias/.test(editor), "别名被当成渠道标识发了");
-  const settings = readSource("components/SettingsModal.vue");
-  assert.match(settings, /providerDisplayName\(p\)/, "渠道列表没显示别名");
+  const directory = readSource("components/ProviderDirectoryRow.vue");
+  assert.match(directory, /providerDisplayName\(props\.provider\)/, "渠道列表没显示别名");
 });

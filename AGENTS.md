@@ -804,12 +804,18 @@ Mermaid chunk 在首次渲染时向已通过 Cookie 校验的网页入口请求�
 
 渠道的 `disabled` 缺省为 `false`；PATCH 省略不改。停用会删除已导入模型和模型级覆盖，保留渠道配置、密钥与历史引用。停用后跳过发现，进行中的发现也不能重新写回模型。重新启用后可再次导入。
 
+渠道组为单层显示目录。`providers.json` 的 `groups` 保存 `{id,name}`，每条渠道用可选 `group_id` 指向一个组。移动、重命名或解散分组只修改此文件。模型、会话、路由、端点和密钥仍按实际渠道保存。组可以为空，解散后成员回到列表顶层。
+
 | 方法 | 路径 | 请求体 | 响应 | 说明 |
 |---|---|---|---|---|
 | GET | `/providers` | — | `[ProviderView]` | `has_key` 表示密钥是否已配置。`base_url` 是生效地址，`alias` 是显示别名。支持生图的渠道返回 `image_families` 和可选的 `image_models`，从发现结果与随版本提供的官方型号派生。|
+| GET | `/provider-groups` | — | `[ProviderGroup]` | 返回单层组目录，包含空组。渠道和模型列表上的可选 `group` 使用同一份 `{id,name}`。 |
+| POST | `/provider-groups` | `{name,provider_ids?}` | `ProviderGroup` · 201 | 创建组并可同时移入已有渠道，组标识由后端生成。 |
+| PATCH | `/provider-groups/{group_id}` | `{name?,provider_ids?}` | `ProviderGroup` | 更新组名或完整成员列表。指定成员从原组移入，移除的成员回到顶层。组不能作为成员。 |
+| DELETE | `/provider-groups/{group_id}` | — | 204 | 解散该组，成员渠道及模型保留。 |
 | GET | `/providers/presets` | — | `[PresetInfo]` | **内建预设清单**（kind / 端点 / 密钥环境变量 / 会话头 / 可选身份）—— 界面靠它生成"选一个内置 provider"的下拉 |
 | GET | `/providers/{provider_id}/api-key` | — | `{"api_key":"…"}` | 编辑器按渠道读取已保存的密钥。浏览器须同源，响应不缓存。未配置时为空串，运行时使用的环境变量不回传，渠道不存在返回 404。 |
-| POST | `/providers` | `CreateProviderReq` | `ProviderView` · 201 | `api_key` 写进 `providers.json`；重名 → 409 |
+| POST | `/providers` | `CreateProviderReq` | `ProviderView` · 201 | `api_key` 写进 `providers.json`。可用 `group_id` 在既有组内创建。渠道标识重名返回 409。 |
 | PATCH | `/providers/{provider_id}` | `UpdateProviderReq` | `ProviderView` | `api_key`：`None` = 不动，`""` = 清除。`model_filter` 同三态（`""` = 不筛）；**改了要再 `POST …/refresh` 才生效**。`alias` 同三态（`""` = 清别名）且**只改显示、不改 id**。**`new_id` = 改渠道标识**（2026-11-05）：配置与库里的引用（`sessions.provider` / `models` / `model_route` / `provider_state` / `summaries.provider`）**一起搬**；撞已有渠道或在库里有同名数据 ⇒ **409**（**不合并**）；空 / 纯空白 ⇒ 422。先写配置、再搬库，库失败会把配置改回去 |
 | DELETE | `/providers/{provider_id}` | — | 204 | 密钥随记录一起没 |
 | POST | `/providers/{provider_id}/refresh` | — | `ProviderView` | **POST**（会写发现态）：拉 `/models` 并落库 |
@@ -1156,8 +1162,8 @@ Flow 的 `judge` 节点吃左侧 `state` 输入，节点配置里填 `provider`/
 - 接线全在 `src/App.vue`（SFC 直接挂模板）；`src/api/client.ts` 只调 `/api/v1`；`src/utils/` 放纯函数（contract 测试钉住请求形状）。
 - **TypeScript**：应用源码、Vite 配置和行为测试共用一次严格检查（`npm run typecheck`）。领域契约由 `npm test` 执行。`npm run test:browser` 用隔离 Go 服务和真实 Chromium 覆盖桌面与触屏交互，首次安装见 [Web 开发说明](docs/frontend.md)。
 - **启动状态。** 页面启动时并行探测同源 `/api/v1` 与首屏数据。设置、生图、项目主视图、上下文和 Flow 画布在打开时按需加载。连接失败显示状态和错误，不要求填写服务器地址、账号或口令。
-- **模型选择器**：顶栏模型按钮打开浮板，依次是搜索、分组方式、横向页签、模型列表和操作栏。默认「按归属」，将跨渠道模型按规则 `brand` 归组，未配品牌时用上游 `owned_by`，都没有归到「未标注归属」。归属名不分大小写合并，每个型号仍按渠道分别列出，行内标明渠道。「按渠道」保留按别名 → 渠道名 → id 浏览的方式。
-  两种方式共用「全部」与分组页签，支持鼠标拖动、滚轮、触屏横滑及键盘左右键。切换分组方式保留搜索词，结果从头显示。搜索匹配模型名、上游 ID、归属和渠道；先选组再搜索和从零编号，搜索框的上下键 / Enter 只操作可见结果。当前使用与键盘指向分别显示。
+- **模型选择器**：默认「按归属」，按模型品牌或上游归属浏览。「按渠道」将同一渠道组显示为一个页签，独立渠道仍用别名、名称或标识。成员模型显示所属实际渠道，同款模型在不同入口仍可分别选择。
+  两种方式共用「全部」与分组页签，支持鼠标拖动、滚轮、触屏横滑及键盘左右键。切换分组方式保留搜索词，结果从头显示。搜索匹配模型名、上游 ID、归属、渠道和渠道组。设置的渠道列表可以展开单层渠道组，组内新建渠道或编辑已有成员。
   「设当前为新会话默认」用 `PUT /config/defaults` 只保存当前已选的 `provider` / `model`；搜索高亮不算当前模型，默认助手和已有会话不改。继承默认值的草稿重新打开时使用新设置；手动选过模型的草稿保留自己的选择。
   选单底部可编辑正在浏览的渠道（「全部」或按归属时编辑当前模型所属渠道）、新增渠道，以及刷新所有渠道。编辑和新建直达同一渠道表单；「启用渠道」保存后生效，重新启用时表单会刷新模型。批量刷新跳过已停用渠道，成功结果刷新选单，失败按渠道报出。
   **尺寸**（2026-11-18 用户定：「漂亮点、稍微大一点；移动设备几乎占完屏幕」）：

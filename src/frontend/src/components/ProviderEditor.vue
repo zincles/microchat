@@ -19,6 +19,7 @@ import type {
   ModelView,
   PresetInfo,
   ProtocolOption,
+  ProviderGroup,
   ProviderView,
   TestProviderRequest,
   UpdateProviderRequest,
@@ -26,6 +27,7 @@ import type {
 
 const props = withDefaults(defineProps<{
   provider?: ProviderView | null;
+  newGroup?: ProviderGroup;
   visible?: boolean;
   ask?: ((text: string, options?: ConfirmOptions) => Promise<boolean>) | null;
 }>(), { provider: null, ask: null, visible: true });
@@ -35,6 +37,11 @@ const api = sharedApi();
 
 const fieldId = useId();
 const isNew = !props.provider;
+const editorTitle = computed(() => {
+  if (isNew) return props.newGroup ? `在「${props.newGroup.name}」中新建渠道` : "新建渠道";
+  const channel = ready.value ? `渠道「${pid.value}」（${modelCount.value} 个模型）` : `渠道「${props.provider?.id ?? ""}」`;
+  return props.provider?.group ? `${props.provider.group.name} / ${channel}` : channel;
+});
 const pid = ref("");
 // alias：渠道在界面上的显示别名（空 = 沿用 name / id 的旧回退）。
 // 它**只影响显示** —— id 仍是会话 / 模型 / 路由引用的键，改名才走 new_id 那条路。
@@ -238,6 +245,7 @@ async function save(source: "save" | "apply-rules" = "save"): Promise<void> {
       if (!id) { status.value = "渠道标识不能为空"; return; }
       const body: CreateProviderRequest = {
         id,
+        ...(props.newGroup ? { group_id: props.newGroup.id } : {}),
         ...(disabled ? { disabled } : {}),
         ...(alias.value.trim() ? { alias: alias.value.trim() } : {}),
         ...(vendor.value ? { vendor: vendor.value } : {}),
@@ -397,7 +405,7 @@ function onCustomRulesSaved(rules: ModelRule[]): void {
   <div class="detail-pane">
     <div class="panel-head">
       <SettingsBack :disabled="!!action" @back="emit('close')" />
-      <span class="status">{{ isNew ? "新建渠道" : ready ? `渠道「${pid}」（${modelCount} 个模型）` : `渠道「${props.provider?.id ?? ''}」` }}</span>
+      <span class="status">{{ editorTitle }}</span>
     </div>
     <RequestLoading v-if="loading" label="正在读取渠道设置…" />
     <div v-else-if="loadError" class="row">

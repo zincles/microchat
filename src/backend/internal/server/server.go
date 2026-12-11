@@ -87,6 +87,10 @@ func New(st *store.Store, paths config.Paths, chatService *chat.Service,
 	s.mux.HandleFunc("GET /api/v1/sessions/{session_id}/logs", s.listCallLogs)
 	// provider / 模型 / 渠道（registry 那一层）
 	s.mux.HandleFunc("GET /api/v1/providers", s.listProviders)
+	s.mux.HandleFunc("GET /api/v1/provider-groups", s.listProviderGroups)
+	s.mux.HandleFunc("POST /api/v1/provider-groups", s.saveProviderGroup)
+	s.mux.HandleFunc("PATCH /api/v1/provider-groups/{group_id}", s.saveProviderGroup)
+	s.mux.HandleFunc("DELETE /api/v1/provider-groups/{group_id}", s.deleteProviderGroup)
 	// 内建预设清单（字面段优先于 {id}，Go 的 ServeMux 自己保证）
 	s.mux.HandleFunc("GET /api/v1/providers/presets", s.listProviderPresets)
 	s.mux.HandleFunc("POST /api/v1/providers", s.createProvider)

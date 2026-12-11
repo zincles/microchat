@@ -15,7 +15,7 @@ test("settings only read dependencies needed by the visible page", () => {
   assert.deepEqual(requiredSettingsReads("agent", false, false), ["agents"]);
   assert.deepEqual(requiredSettingsReads("agent", false, true), ["agents", "tavern"]);
   assert.deepEqual(requiredSettingsReads("prompt", false, false), ["agents"]);
-  assert.deepEqual(requiredSettingsReads("provider", true, false), ["providers"]);
+  assert.deepEqual(requiredSettingsReads("provider", true, false), ["providers", "providerGroups"]);
   assert.deepEqual(requiredSettingsReads("provider", false, false), []);
   assert.deepEqual(requiredSettingsReads("session", false, false), ["sessions"]);
   assert.deepEqual(requiredSettingsReads("tavern", false, false), ["agents", "tavern"]);

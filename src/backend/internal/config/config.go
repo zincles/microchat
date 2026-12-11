@@ -465,6 +465,7 @@ type Provider struct {
 	// LocalToolProvider 指定执行 web_search/web_fetch 的 DeepSeek 渠道。空值只在 DeepSeek 自身启用这两个本地工具。
 	LocalToolProvider string `json:"local_tool_provider,omitempty"`
 	ID                string `json:"id"`
+	GroupID           string `json:"group_id,omitempty"`
 	Disabled          bool   `json:"disabled,omitempty"`
 	Name              string `json:"name"`
 	// Alias：渠道在界面上的**别名**（可选，2026-11-09 用户定）。
@@ -530,6 +531,7 @@ type Timeouts struct {
 
 type ProvidersConfig struct {
 	Providers []Provider `json:"providers"`
+	Groups    []ProviderGroup `json:"groups,omitempty"`
 }
 
 // AgentWrites 串行化 agents.json 的完整读改写，由调用方持锁。
@@ -608,6 +610,12 @@ func LoadProviders(paths Paths) (ProvidersConfig, error) {
 	var providers ProvidersConfig
 	if err := json.Unmarshal(raw, &providers); err != nil {
 		return ProvidersConfig{}, err
+	}
+	for i := range providers.Groups {
+		providers.Groups[i].Name = strings.TrimSpace(providers.Groups[i].Name)
+	}
+	if err := providers.ValidateProviderGroups(); err != nil {
+		return ProvidersConfig{}, fmt.Errorf("providers.json：%w", err)
 	}
 	for index := range providers.Providers {
 		if err := ValidateModelDefineRules(providers.Providers[index].ModelDefineRules); err != nil {

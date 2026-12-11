@@ -19,6 +19,7 @@ import (
 type ProviderView struct {
 	LocalToolProvider string `json:"local_tool_provider,omitempty"`
 	ID                string `json:"id"`
+	Group             *config.ProviderGroup `json:"group,omitempty"`
 	Disabled          bool   `json:"disabled"`
 	// Alias：界面显示用的别名（空 = 沿用 name / id 的旧回退）。`id` 永远是唯一标识。
 	Alias    string  `json:"alias"`
@@ -77,6 +78,7 @@ type ModelView struct {
 type ModelListItem struct {
 	Provider     string  `json:"provider"`
 	ProviderName *string `json:"provider_name"`
+	Group        *config.ProviderGroup `json:"group,omitempty"`
 	// Alias：渠道别名（空 = 没有别名）。模型选择器的组头用它优先显示。
 	Alias       string  `json:"alias"`
 	UpstreamID  string  `json:"upstream_id"`
@@ -98,6 +100,7 @@ type ModelListItem struct {
 type CreateProviderReq struct {
 	LocalToolProvider string            `json:"local_tool_provider,omitempty"`
 	ID                string            `json:"id"`
+	GroupID           string            `json:"group_id"`
 	Disabled          bool              `json:"disabled"`
 	Name              *string           `json:"name"`
 	Alias             *string           `json:"alias"` // 显示别名（省略 / 空 = 没有别名）
@@ -189,6 +192,7 @@ func (s *Server) listProviders(w http.ResponseWriter, r *http.Request) {
 	views := make([]ProviderView, 0, len(configs.Providers))
 	for _, provider := range configs.Providers {
 		view := s.providerViewWithModels(cfg, provider)
+		view.Group = configs.ProviderGroup(provider.GroupID)
 		lastRefresh, _ := s.store.LastRefreshAt(provider.ID)
 		view.LastRefreshAt = lastRefresh
 		views = append(views, view)
@@ -241,6 +245,12 @@ func (s *Server) createProvider(w http.ResponseWriter, r *http.Request) {
 	}
 	provider := config.Provider{ID: req.ID, Disabled: req.Disabled, LocalToolProvider: strings.TrimSpace(req.LocalToolProvider), Headers: req.Headers,
 		APIKey: deref(req.APIKey), ModelFilter: deref(req.ModelFilter), ModelDefineRules: req.ModelDefineRules}
+	provider.GroupID = req.GroupID
+	group := configs.ProviderGroup(provider.GroupID)
+	if provider.GroupID != "" && group == nil {
+		writeError(w, http.StatusUnprocessableEntity, "invalid", "渠道组不存在")
+		return
+	}
 	if req.MaxConcurrency != nil {
 		if *req.MaxConcurrency < 0 {
 			writeError(w, http.StatusUnprocessableEntity, "invalid", "max_concurrency 不能是负数")
@@ -293,7 +303,9 @@ func (s *Server) createProvider(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, providerView(provider))
+	view := providerView(provider)
+	view.Group = group
+	writeJSON(w, http.StatusCreated, view)
 }
 
 func (s *Server) updateProvider(w http.ResponseWriter, r *http.Request) {
@@ -394,7 +406,8 @@ func (s *Server) updateProvider(w http.ResponseWriter, r *http.Request) {
 			renamed = true
 		}
 	}
-	original := append([]config.Provider(nil), configs.Providers...)
+	original := configs
+	original.Providers = slices.Clone(configs.Providers)
 	configs.Providers[index] = provider
 	if renamed {
 		for i := range configs.Providers {
@@ -413,7 +426,7 @@ func (s *Server) updateProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.store.UpdateProviderData(oldID, provider.ID, provider.Disabled); err != nil {
-		if revertErr := s.saveProviders(config.ProvidersConfig{Providers: original}); revertErr != nil {
+		if revertErr := s.saveProviders(original); revertErr != nil {
 			logx.Errorf("渠道 %q 更新失败后回滚配置失败：%v", oldID, revertErr)
 			writeError(w, http.StatusInternalServerError, "internal", "渠道更新失败，且配置没能改回去")
 			return
@@ -428,7 +441,9 @@ func (s *Server) updateProvider(w http.ResponseWriter, r *http.Request) {
 	if renamed || provider.Disabled {
 		registry.InvalidateDiscovery(s.paths, oldID)
 	}
-	writeJSON(w, http.StatusOK, providerView(provider))
+	view := providerView(provider)
+	view.Group = configs.ProviderGroup(provider.GroupID)
+	writeJSON(w, http.StatusOK, view)
 }
 
 // deleteProvider：删渠道 = **配置 + 库里痕迹一起删**（2026-10-22 修）。
@@ -539,16 +554,19 @@ func (s *Server) refreshProvider(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	updated, found, err := s.providerByID(id)
+	configs, err := config.LoadProviders(s.paths)
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
+	updated, found := configs.Get(id)
 	if !found {
 		writeError(w, http.StatusNotFound, "not_found", "渠道不存在")
 		return
 	}
-	writeJSON(w, http.StatusOK, s.providerViewWithModels(cfg, updated))
+	view := s.providerViewWithModels(cfg, updated)
+	view.Group = configs.ProviderGroup(updated.GroupID)
+	writeJSON(w, http.StatusOK, view)
 }
 
 // TestProviderReq：测试连通性时可覆盖表单里的值（不保存）。nil / 空 = 用已保存的。
@@ -679,6 +697,7 @@ func (s *Server) listModels(w http.ResponseWriter, r *http.Request) {
 	}
 	names := map[string]*string{}
 	aliases := map[string]string{}
+	groups := make(map[string]*config.ProviderGroup)
 	protocols := map[string]string{}
 	rulesByProvider := map[string][]config.ModelDefineRule{}
 	disabled := make(map[string]bool)
@@ -690,6 +709,9 @@ func (s *Server) listModels(w http.ResponseWriter, r *http.Request) {
 		view := providerView(provider)
 		names[provider.ID] = view.Name
 		aliases[provider.ID] = view.Alias
+		if group := configs.ProviderGroup(provider.GroupID); group != nil {
+			groups[provider.ID] = group
+		}
 		protocols[provider.ID] = view.Protocol
 		rulesByProvider[provider.ID] = provider.ModelDefineRules
 	}
@@ -706,6 +728,7 @@ func (s *Server) listModels(w http.ResponseWriter, r *http.Request) {
 		view := modelView(cfg, row, protocols[row.Provider], rulesByProvider[row.Provider])
 		items = append(items, ModelListItem{
 			Provider: row.Provider, ProviderName: names[row.Provider], Alias: aliases[row.Provider],
+			Group:          groups[row.Provider],
 			UpstreamID:     view.UpstreamID,
 			Name:           view.Name,
 			DisplayName:    view.DisplayName,

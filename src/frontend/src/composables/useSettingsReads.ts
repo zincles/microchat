@@ -1,7 +1,7 @@
 import { reactive } from "vue";
 import type { SettingsLocation } from "../utils/settingsCatalog.ts";
 
-export const settingsReadKeys = ["chat", "defaults", "agents", "providers", "models", "sessions", "tavern"] as const;
+export const settingsReadKeys = ["chat", "defaults", "agents", "providers", "providerGroups", "models", "sessions", "tavern"] as const;
 type SettingsReadKey = (typeof settingsReadKeys)[number];
 
 export function requiredSettingsReads(
@@ -14,7 +14,7 @@ export function requiredSettingsReads(
     case "agent": return agentNeedsPresets ? ["agents", "tavern"] : ["agents"];
     case "prompt": return ["agents"];
     case "tavern": return ["agents", "tavern"];
-    case "provider": return channelListVisible ? ["providers"] : [];
+    case "provider": return channelListVisible ? ["providers", "providerGroups"] : [];
     case "session": return ["sessions"];
     default: return [];
   }

@@ -108,6 +108,7 @@ const currentModelChoice = computed(() => {
     provider: draft.provider,
     provider_name: channel?.name ?? null,
     alias: channel?.alias,
+    group: channel?.group,
     upstream_id: draft.model,
   });
 });
@@ -118,6 +119,7 @@ const modelGroups = computed<ModelGroup[]>(() => availableProviders.value.map((p
     provider: provider.id,
     provider_name: provider.name,
     alias: provider.alias,
+    group: provider.group,
   })),
 })));
 const qualityOptions = computed(() => draft.family === "grok-image" ? grokQualities : qualities);
