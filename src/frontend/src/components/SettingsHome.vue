@@ -89,8 +89,8 @@ const performance = shallowRef<ServerStatus | null>(null);
 const performancePending = shallowRef(false);
 let performanceRequest: AbortController | undefined;
 const performanceError = shallowRef("");
-watch(() => [props.mode, props.active] as const, async ([mode, active], _previous, onCleanup) => {
-  if (mode !== "overview" || !active) return;
+watch(() => [props.mode, props.active, searching.value] as const, async ([mode, active, isSearching], _previous, onCleanup) => {
+  if (mode !== "overview" || !active || isSearching) return;
   const controller = new AbortController();
   performanceRequest = controller;
   performancePending.value = true;
