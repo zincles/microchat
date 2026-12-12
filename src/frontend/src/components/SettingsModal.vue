@@ -416,6 +416,7 @@ const {
 const titleModelOptions = computed<Array<{ value: string; label: string }>>(() => allModelGroups.value.flatMap((g) =>
   g.items.map((item) => ({ value: modelKey(g.provider, item.upstream_id), label: `${g.provider} / ${modelLabel(item)}` }))));
 const editProvider = ref<ProviderView | "new" | null>(null); // null | 'new' | provider（二级编辑器）
+const providerListRequested = shallowRef(false);
 const providerEditorKey = shallowRef(0);
 const newProviderGroup = shallowRef<ProviderGroup>();
 function startProviderCreate(groupId: string): void {
@@ -425,6 +426,7 @@ function startProviderCreate(groupId: string): void {
 function startProviderEdit(provider: ProviderView | "new"): void {
   newProviderGroup.value = undefined;
   providerEditorKey.value++;
+  providerListRequested.value = false;
   editProvider.value = provider;
 }
 // 渠道页本身也分两页：列表 / 全局模型规则（后者与列表同级，不塞进单个渠道的详情）。
@@ -450,6 +452,7 @@ async function openRequestedProvider(): Promise<void> {
 }
 
 function closeProviderEditor(): void {
+  providerListRequested.value = false;
   if (props.only === "provider") emit("close");
   else editProvider.value = null;
 }
@@ -478,9 +481,8 @@ function focusSettingAnchor(anchor?: string): boolean {
 }
 async function openSetting({ page, anchor }: SettingsLocation): Promise<void> {
   pendingAnchor.value = undefined;
-  if (anchor === "global-model-rules") {
-    providerTab.value = "global";
-  }
+  providerListRequested.value = page === "provider" && anchor === "provider-list";
+  if (page === "provider") providerTab.value = anchor === "global-model-rules" ? "global" : "list";
   tab.value = page;
   await nextTick();
   if (tab.value !== page) return;
@@ -807,8 +809,8 @@ async function askDeleteProvider(id: string): Promise<void> {
 }
 
 // 只在进入对应页面或编辑器时读取其依赖；离开后保留结果及草稿。
-watch([tab, providerTab, agentNeedsPresets, () => props.only, editProvider], ([page, channelTab, needsPresets, only, editor]) => {
-  const listVisible = channelTab === "list" && !editor && (only !== "provider" || !props.quickProvider);
+watch([tab, providerTab, agentNeedsPresets, () => props.only, editProvider, providerListRequested], ([page, channelTab, needsPresets, only, editor, listRequested]) => {
+  const listVisible = channelTab === "list" && (!editor || listRequested) && (only !== "provider" || !props.quickProvider);
   const loads = { chat: loadChat, defaults: loadDefaults, agents: loadAgents, providers: readProviderList,
     providerGroups: readProviderGroups, models: loadModels, tavern: loadTavernPresets };
   for (const key of requiredSettingsReads(page, listVisible, needsPresets)) {
@@ -839,7 +841,7 @@ function handleAppBack(): void {
   const target = settingsBackTarget({
     page: tab.value, direct: !!props.only, inspector: !!inspectingPreset.value,
     agentEditor: !!editAgent.value, segmentEditor: !!editSeg.value,
-    providerEditor: !!editProvider.value, providerTab: providerTab.value,
+    providerEditor: !!editProvider.value && !providerListRequested.value, providerTab: providerTab.value,
   });
   switch (target) {
     case "inspector": inspectingPreset.value = null; return;
@@ -873,7 +875,9 @@ defineExpose({ handleAppBack });
     <div ref="settingsBody" class="settings-body">
       <div class="settings-box">
         <div class="settings-cols">
-        <SettingsHome v-if="visited.has('home')" v-show="!only && tab === 'home'" ref="settingsHome" @select="openSetting" />
+        <SettingsHome v-if="visited.has('home')" v-show="!only && tab === 'home'" ref="settingsHome"
+          :providers="providers" :providers-ready="reads.providers.ready" :providers-pending="reads.providers.pending"
+          :providers-error="reads.providers.error" @select="openSetting" />
         <section v-if="visited.has('chat')" v-show="tab === 'chat'" id="panel-chat" class="panel">
           <RequestLoading v-if="formWaiting.defaults" label="读取新会话默认设置…" />
           <p v-else-if="formError('defaults')" class="status" role="alert">{{ formError('defaults') }}</p>
@@ -964,7 +968,7 @@ defineExpose({ handleAppBack });
         </section>
         <section v-if="visited.has('provider')" v-show="tab === 'provider'" id="panel-provider" class="panel">
           <RequestLoading v-if="providerRefreshes && providerTab === 'list' && !awaitingFirstRead('providers')" label="刷新渠道列表…" />
-          <div v-show="!editProvider || providerTab === 'global'">
+          <div v-show="!editProvider || providerListRequested || providerTab === 'global'">
             <VTabs v-model="providerTab" class="agent-tabs" density="compact" align-tabs="start">
               <VTab value="list">渠道列表</VTab>
               <VTab value="global">全局模型规则</VTab>
@@ -972,7 +976,7 @@ defineExpose({ handleAppBack });
             <VTabsWindow v-model="providerTab" class="agent-window">
             <VTabsWindowItem value="list">
             <RequestLoading v-if="awaitingFirstRead('providers') || awaitingFirstRead('providerGroups')" label="读取渠道列表…" />
-            <ProviderDirectory v-else-if="reads.providers.ready && reads.providerGroups.ready"
+            <ProviderDirectory v-else-if="reads.providers.ready && reads.providerGroups.ready" id="setting-provider-list" tabindex="-1"
               :providers="providers" :groups="providerGroups" :deleting="pendingProviderDeletes"
               :busy="reads.providers.pending || reads.providerGroups.pending"
               @edit="startProviderEdit" @remove="askDeleteProvider" @create="startProviderCreate" @changed="onProviderGroupsChanged" />
@@ -983,6 +987,7 @@ defineExpose({ handleAppBack });
             <div v-if="reads.providers.error" class="row">
               <p class="status" role="alert">{{ reads.providers.error }}</p>
               <VBtn v-if="only === 'provider'" variant="text" size="small" @click="openRequestedProvider">重试</VBtn>
+              <VBtn v-else variant="text" size="small" @click="readProviderList">重试</VBtn>
             </div>
             <p v-else-if="quickProviderMissing" class="status" role="alert">所选渠道已不存在，可以从列表选择其他渠道。</p>
             <p v-if="routesStatus" class="status" role="status">{{ routesStatus }}</p>
@@ -995,9 +1000,9 @@ defineExpose({ handleAppBack });
           <ProviderEditor
             ref="providerEditor"
             v-if="editProvider"
-            v-show="providerTab === 'list'"
+            v-show="providerTab === 'list' && !providerListRequested"
             :key="providerEditorKey"
-            :visible="tab === 'provider' && providerTab === 'list'"
+            :visible="tab === 'provider' && providerTab === 'list' && !providerListRequested"
             :provider="editProvider === 'new' ? null : editProvider"
             :new-group="newProviderGroup"
             :ask="ask"
