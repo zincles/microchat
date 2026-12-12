@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import type { AgentsConfig, ProviderView } from "../../src/api/types.ts";
+import type { AgentsConfig, Prefs, PrefsView, ProviderView } from "../../src/api/types.ts";
 
 async function openSidebar(page: Page): Promise<void> {
   if (await page.locator("#sessions-bar").evaluate(el => el.hasAttribute("inert"))) {
@@ -9,12 +9,19 @@ async function openSidebar(page: Page): Promise<void> {
 }
 
 test("设置概览收起渠道入口，全部设置保留完整目录、搜索与返回焦点", async ({ page, request }) => {
-  const [providerResponse, agentsResponse] = await Promise.all([
-    request.get("/api/v1/providers"), request.get("/api/v1/agents"),
+  const [providerResponse, agentsResponse, prefsResponse] = await Promise.all([
+    request.get("/api/v1/providers"), request.get("/api/v1/agents"), request.get("/api/v1/config/prefs"),
   ]);
-  expect(providerResponse.ok() && agentsResponse.ok()).toBe(true);
+  expect(providerResponse.ok() && agentsResponse.ok() && prefsResponse.ok()).toBe(true);
   const providers = await providerResponse.json() as ProviderView[];
   const agents = await agentsResponse.json() as AgentsConfig;
+  let prefsView = await prefsResponse.json() as PrefsView;
+  await page.route("**/api/v1/config/prefs", async route => {
+    if (route.request().method() === "PUT") {
+      prefsView = { ...prefsView, prefs: route.request().postDataJSON() as Prefs };
+    }
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(prefsView) });
+  });
   const expectedModels = providers.reduce((sum, provider) => sum + provider.models.length, 0);
   const expectedAgents = agents.agents.filter(agent => !agent.hidden).length;
   const expectedSegments = agents.segments?.length ?? 0;
@@ -31,7 +38,24 @@ test("设置概览收起渠道入口，全部设置保留完整目录、搜索�
   await expect(overview.getByRole("button", { name: "查看渠道列表" })).toBeVisible();
   await expect(home.getByRole("button", { name: `智能体：${expectedAgents.toLocaleString("zh-CN")} 个` })).toBeVisible();
   await expect(home.getByRole("button", { name: `提示词片段：${expectedSegments.toLocaleString("zh-CN")} 个` })).toBeVisible();
-  await expect(home.getByRole("button", { name: /^主题：(亮色|暗色)；风格：(Miuix|MD3)$/ })).toBeVisible();
+  const themeModes = ["light", "dark", "auto"] as const;
+  let currentTheme = themeModes.find(mode => mode === prefsView.prefs.theme) ?? "auto";
+  const themeControl = home.getByRole("button", { name: /^主题：/ });
+  const styleControl = home.getByRole("button", { name: /^风格：/ });
+  await expect(themeControl).toHaveAccessibleName(`主题：${currentTheme === "auto" ? "自动" : currentTheme === "dark" ? "暗色" : "亮色"}，点击在亮色、暗色、自动之间循环切换`);
+  for (let step = 0; step < themeModes.length; step++) {
+    currentTheme = themeModes[(themeModes.indexOf(currentTheme) + 1) % themeModes.length];
+    await themeControl.click();
+    await expect.poll(() => prefsView.prefs.theme).toBe(currentTheme);
+    await expect(themeControl).toHaveAccessibleName(`主题：${currentTheme === "auto" ? "自动" : currentTheme === "dark" ? "暗色" : "亮色"}，点击在亮色、暗色、自动之间循环切换`);
+  }
+  let currentStyle = prefsView.prefs.theme_style === "md3" ? "md3" : "miuix";
+  for (const style of [currentStyle === "miuix" ? "md3" : "miuix", currentStyle] as const) {
+    currentStyle = style;
+    await styleControl.click();
+    await expect.poll(() => prefsView.prefs.theme_style).toBe(currentStyle);
+    await expect(styleControl).toHaveAccessibleName(`风格：${currentStyle === "miuix" ? "Miuix" : "MD3"}，点击在 Miuix 和 MD3 之间切换`);
+  }
   await expect(home.getByRole("button", { name: /^性能：RAM .+，CPU .+$/ })).toBeVisible();
   const performanceCard = home.getByRole("button", { name: /^性能：RAM .+，CPU .+$/ });
   await expect(performanceCard).toBeVisible();
@@ -55,7 +79,7 @@ test("设置概览收起渠道入口，全部设置保留完整目录、搜索�
   await expect.poll(() => overview.evaluate(el => {
     const cards = [...el.children].filter(child => child.matches(".overview-models, .overview-stat")).map(child => child.getBoundingClientRect());
     const wideCards = [...el.querySelectorAll(":scope > .overview-wide-card")].map(child => child.getBoundingClientRect());
-    if (cards.length !== 3 || wideCards.length !== 2) return false;
+    if (cards.length !== 3 || wideCards.length !== 1) return false;
     const [large, upper, lower] = cards;
     const gap = Number.parseFloat(getComputedStyle(el).rowGap);
     return large.left >= 0 && large.right <= innerWidth && upper.right <= innerWidth && lower.right <= innerWidth
@@ -80,9 +104,7 @@ test("设置概览收起渠道入口，全部设置保留完整目录、搜索�
   await home.getByRole("button", { name: new RegExp(`^提示词片段：${expectedSegments.toLocaleString("zh-CN")} 个$`) }).click();
   await expect(page.locator("#panel-prompt")).toBeVisible();
   await page.getByRole("button", { name: "返回设置目录" }).click();
-  await home.getByRole("button", { name: /^主题：(亮色|暗色)；风格：(Miuix|MD3)$/ }).click();
-  await expect(page.locator("#panel-appearance")).toBeVisible();
-  await page.getByRole("button", { name: "返回设置目录" }).click();
+  await expect(home.getByRole("button", { name: /^主题：/ })).toBeVisible();
   await home.getByRole("button", { name: /^性能：RAM .+，CPU .+$/ }).click();
   await expect(page.locator("#panel-server-status .resource-row").first()).toBeVisible();
   await page.getByRole("button", { name: "返回设置目录" }).click();

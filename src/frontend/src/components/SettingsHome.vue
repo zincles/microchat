@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, shallowRef, useTemplateRef, watch } from "vue";
 import { VBtn, VTextField } from "vuetify/components";
 import { ICONS } from "../assets/icons.ts";
-import { markdownTypes, sharedApi, themePref, themeStylePref } from "../utils/prefs.ts";
+import { markdownTypes, saveTheme, saveThemeStyle, sharedApi, themePref, themeStylePref } from "../utils/prefs.ts";
 import type { ProviderView, ServerStatus } from "../api/types.ts";
 import { searchSettings, SETTINGS_GROUPS, type SettingsLocation } from "../utils/settingsCatalog.ts";
 
@@ -64,26 +64,22 @@ function restoreFocus(mode: "overview" | "all"): void {
 }
 defineExpose({ restoreFocus });
 
-const theme = shallowRef({ mode: themePref(), style: themeStylePref(), systemDark: false });
+const theme = shallowRef({ mode: themePref(), style: themeStylePref() });
 function syncTheme(): void {
-  theme.value = { ...theme.value, mode: themePref(), style: themeStylePref() };
+  theme.value = { mode: themePref(), style: themeStylePref() };
 }
-let systemColorScheme: MediaQueryList | undefined;
-onMounted(() => {
-  systemColorScheme = window.matchMedia("(prefers-color-scheme: dark)");
-  theme.value = { mode: themePref(), style: themeStylePref(), systemDark: systemColorScheme.matches };
-  window.addEventListener("mc-theme-changed", syncTheme);
-  systemColorScheme.addEventListener("change", onSystemThemeChanged);
-});
-function onSystemThemeChanged(event: MediaQueryListEvent): void {
-  theme.value = { ...theme.value, systemDark: event.matches };
-}
-onUnmounted(() => {
-  window.removeEventListener("mc-theme-changed", syncTheme);
-  systemColorScheme?.removeEventListener("change", onSystemThemeChanged);
-});
-const themeLabel = computed(() => (theme.value.mode === "auto" ? theme.value.systemDark : theme.value.mode === "dark") ? "暗色" : "亮色");
+onMounted(() => window.addEventListener("mc-theme-changed", syncTheme));
+onUnmounted(() => window.removeEventListener("mc-theme-changed", syncTheme));
+const themeLabel = computed(() => theme.value.mode === "auto" ? "自动" : theme.value.mode === "dark" ? "暗色" : "亮色");
 const styleLabel = computed(() => theme.value.style === "miuix" ? "Miuix" : "MD3");
+function cycleTheme(): void {
+  const modes = ["light", "dark", "auto"] as const;
+  const current = modes.indexOf(themePref());
+  saveTheme(modes[(current + 1) % modes.length]);
+}
+function toggleThemeStyle(): void {
+  saveThemeStyle(themeStylePref() === "miuix" ? "md3" : "miuix");
+}
 
 const performance = shallowRef<ServerStatus | null>(null);
 const performancePending = shallowRef(false);
@@ -173,11 +169,15 @@ const cpuLabel = computed(() => performance.value?.cpu_percent == null ? "—" :
         <strong>{{ props.libraryReady ? `${number.format(props.segmentCount)} 个` : '—' }}</strong>
         <span class="overview-arrow" aria-hidden="true" v-html="ICONS.chevronRight"></span>
       </VBtn>
-      <VBtn type="button" variant="flat" class="overview-link-card overview-wide-card"
-        :aria-label="`主题：${themeLabel}；风格：${styleLabel}`" @click="select({ page: 'appearance' }, $event)">
-        <span class="overview-link-title">主题</span>
-        <strong>主题：{{ themeLabel }} · 风格：{{ styleLabel }}</strong>
-        <span class="overview-arrow" aria-hidden="true" v-html="ICONS.chevronRight"></span>
+      <VBtn type="button" variant="flat" class="overview-link-card overview-toggle-card"
+        :aria-label="`主题：${themeLabel}，点击在亮色、暗色、自动之间循环切换`" @click="cycleTheme">
+        <span class="overview-link-title">主题 · 点击循环切换</span>
+        <strong>{{ themeLabel }}</strong>
+      </VBtn>
+      <VBtn type="button" variant="flat" class="overview-link-card overview-toggle-card"
+        :aria-label="`风格：${styleLabel}，点击在 Miuix 和 MD3 之间切换`" @click="toggleThemeStyle">
+        <span class="overview-link-title">风格 · 点击切换</span>
+        <strong>{{ styleLabel }}</strong>
       </VBtn>
       <VBtn type="button" variant="flat" class="overview-link-card overview-wide-card overview-performance"
         :aria-label="`性能：RAM ${ramLabel}，CPU ${cpuLabel}`" :aria-busy="performancePending"
