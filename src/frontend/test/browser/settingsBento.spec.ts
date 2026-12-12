@@ -29,6 +29,13 @@ test("设置概览收起渠道入口，全部设置保留完整目录、搜索�
   page.on("request", request => {
     if (request.url().endsWith("/api/v1/system/status")) statusRequests.push(request.url());
   });
+  const totalMemory = 16 * 1024 ** 3;
+  await page.route("**/api/v1/system/status", route => route.fulfill({ json: {
+    cpu_cores: 8,
+    cpu_percent: 18.4,
+    memory: { total_bytes: totalMemory, available_bytes: 9 * 1024 ** 3 },
+    process_rss_bytes: 256 * 1024 ** 2,
+  } }));
   await page.goto("/");
   await openSidebar(page);
   await page.getByRole("button", { name: "设置", exact: true }).click();
@@ -60,9 +67,15 @@ test("设置概览收起渠道入口，全部设置保留完整目录、搜索�
   const performanceCard = home.getByRole("button", { name: /^性能：RAM .+，CPU .+$/ });
   await expect(performanceCard).toBeVisible();
   await expect(performanceCard).toHaveAttribute("aria-busy", "false");
-  await expect(performanceCard).not.toContainText("RAM：—");
-  await expect(performanceCard).toContainText(/CPU：\d+\.\d+%/);
+  await expect(performanceCard).toContainText("7.0 GiB / 16.0 GiB");
+  await expect(performanceCard).toContainText("18.4%");
+  const meterWidths = await performanceCard.locator(".overview-meter > span").evaluateAll(elements =>
+    elements.map(element => Number.parseFloat((element as HTMLElement).style.width)));
+  expect(meterWidths[0]).toBeCloseTo(43.75, 1);
+  expect(meterWidths[1]).toBeCloseTo(18.4, 1);
   expect(statusRequests).toHaveLength(1);
+  await expect(overview.getByRole("group", { name: "今日 Token，暂未统计" })).not.toContainText(/—|\bM\b/);
+  await expect(overview.getByRole("group", { name: "今日成本，暂未统计" })).not.toContainText(/—|\$/);
   await expect(home.getByRole("button", { name: /^(智能体|提示词片段|外观与输入|性能)$/ })).toHaveCount(0);
   await expect(overview.getByText("模型数", { exact: true })).toBeVisible();
   await expect(overview.getByText(expectedModels.toLocaleString("zh-CN"), { exact: true })).toBeVisible();
@@ -77,13 +90,17 @@ test("设置概览收起渠道入口，全部设置保留完整目录、搜索�
   await overviewButton.focus();
   await expect(overviewButton).toBeFocused();
   await expect.poll(() => overview.evaluate(el => {
-    const cards = [...el.children].filter(child => child.matches(".overview-models, .overview-stat")).map(child => child.getBoundingClientRect());
-    const wideCards = [...el.querySelectorAll(":scope > .overview-wide-card")].map(child => child.getBoundingClientRect());
-    if (cards.length !== 3 || wideCards.length !== 1) return false;
+    const tallCards = [...el.querySelectorAll<HTMLElement>(":scope > .overview-double-card")].map(child => child.getBoundingClientRect());
+    const cards = [...el.querySelectorAll<HTMLElement>(":scope > .overview-models, :scope > .overview-stat")].map(child => child.getBoundingClientRect());
+    const wideCards = [...el.querySelectorAll<HTMLElement>(":scope > .overview-wide-card")].map(child => child.getBoundingClientRect());
+    if (cards.length !== 3 || tallCards.length !== 2 || wideCards.length !== 1) return false;
     const [large, upper, lower] = cards;
     const gap = Number.parseFloat(getComputedStyle(el).rowGap);
+    const doubleRowHeight = 2 * 5.3 * Number.parseFloat(getComputedStyle(el).fontSize) + gap;
     return large.left >= 0 && large.right <= innerWidth && upper.right <= innerWidth && lower.right <= innerWidth
       && Math.abs(large.height - upper.height - lower.height - gap) < 1
+      && tallCards.every(card => card.height >= doubleRowHeight - 1 && card.left >= 0 && card.right <= innerWidth)
+      && Math.abs(tallCards[0].top - tallCards[1].top) < 1
       && wideCards.every(card => Math.abs(card.width - el.getBoundingClientRect().width) < 1 && card.left >= 0 && card.right <= innerWidth);
   })).toBe(true);
   await overviewButton.press("Enter");
