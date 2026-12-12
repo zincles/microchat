@@ -129,6 +129,7 @@ const agents = computed(() => {
   return source.map((agent) => pending.renames.reduce((current, rename) => remapSegmentReferences(current, rename.oldId, rename.newId), agent));
 });
 const segmentsLib = computed(() => props.agentsLibrary.snapshot.value?.segments ?? []);
+const visibleAgentCount = computed(() => agents.value.filter((agent) => !agent.hidden).length);
 const builtinAgentsOpen = ref(false);
 const editAgent = ref<Agent | "new" | null>(null);
 const agentTemplate = ref<AgentTemplate | null>(null);
@@ -893,7 +894,9 @@ defineExpose({ handleAppBack });
         <div class="settings-cols">
         <SettingsHome v-if="visited.has('home')" v-show="!only && (tab === 'home' || tab === 'all')" ref="settingsHome"
           :providers="providers" :providers-ready="reads.providers.ready" :providers-pending="reads.providers.pending"
-          :providers-error="reads.providers.error" :mode="tab === 'all' ? 'all' : 'overview'"
+          :providers-error="reads.providers.error" :agent-count="visibleAgentCount"
+          :segment-count="segmentsLib.length" :library-ready="reads.agents.ready" :library-error="reads.agents.error"
+          :active="!only && (tab === 'home' || tab === 'all')" :mode="tab === 'all' ? 'all' : 'overview'"
           @select="openSetting" @all-settings="openAllSettings" />
         <section v-if="visited.has('chat')" v-show="tab === 'chat'" id="panel-chat" class="panel">
           <RequestLoading v-if="formWaiting.defaults" label="读取新会话默认设置…" />

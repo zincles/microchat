@@ -17,7 +17,7 @@ export function requiredSettingsReads(
     case "provider": return channelListVisible ? ["providers", "providerGroups"] : [];
     case "session": return ["sessions"];
     case "all": return [];
-    case "home": return ["providers"];
+    case "home": return ["providers", "agents"];
     default: return [];
   }
 }

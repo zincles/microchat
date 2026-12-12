@@ -9,7 +9,7 @@ import { settingsBackTarget } from "../src/utils/settingsNavigation.ts";
 
 
 test("settings only read dependencies needed by the visible page", () => {
-  assert.deepEqual(requiredSettingsReads("home", true, true), ["providers"]);
+  assert.deepEqual(requiredSettingsReads("home", true, true), ["providers", "agents"]);
   assert.deepEqual(requiredSettingsReads("all", true, true), []);
   assert.deepEqual(requiredSettingsReads("update", true, true), []);
   assert.deepEqual(requiredSettingsReads("appearance", true, true), []);
