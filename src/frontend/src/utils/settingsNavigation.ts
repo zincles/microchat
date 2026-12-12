@@ -1,7 +1,7 @@
 import type { SettingsLocation } from "./settingsCatalog.ts";
 
 interface SettingsLayers {
-  page: SettingsLocation["page"] | "home";
+  page: SettingsLocation["page"] | "home" | "all";
   direct: boolean;
   inspector: boolean;
   agentEditor: boolean;

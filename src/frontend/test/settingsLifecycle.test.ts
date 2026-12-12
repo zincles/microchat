@@ -10,6 +10,7 @@ import { settingsBackTarget } from "../src/utils/settingsNavigation.ts";
 
 test("settings only read dependencies needed by the visible page", () => {
   assert.deepEqual(requiredSettingsReads("home", true, true), ["providers"]);
+  assert.deepEqual(requiredSettingsReads("all", true, true), []);
   assert.deepEqual(requiredSettingsReads("update", true, true), []);
   assert.deepEqual(requiredSettingsReads("appearance", true, true), []);
   assert.deepEqual(requiredSettingsReads("agent", false, false), ["agents"]);
@@ -114,6 +115,7 @@ test("an older settings read cannot overwrite a newer successful refresh", async
 test("back navigation respects the visible page even with several hidden editor drafts", () => {
   const layers = { direct: false, inspector: true, agentEditor: true, segmentEditor: true, providerEditor: true, providerTab: "list" as const };
   assert.equal(settingsBackTarget({ ...layers, page: "home" }), "close");
+  assert.equal(settingsBackTarget({ ...layers, page: "all" }), "directory");
   assert.equal(settingsBackTarget({ ...layers, page: "chat" }), "directory");
   assert.equal(settingsBackTarget({ ...layers, page: "agent" }), "agent");
   assert.equal(settingsBackTarget({ ...layers, page: "prompt" }), "segment");

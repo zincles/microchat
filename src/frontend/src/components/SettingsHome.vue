@@ -6,25 +6,37 @@ import { markdownTypes } from "../utils/prefs.ts";
 import type { ProviderView } from "../api/types.ts";
 import { searchSettings, SETTINGS_GROUPS, type SettingsLocation } from "../utils/settingsCatalog.ts";
 
-const props = defineProps<{ providers: ProviderView[]; providersReady: boolean; providersPending: boolean; providersError: string }>();
+const props = defineProps<{ providers: ProviderView[]; providersReady: boolean; providersPending: boolean; providersError: string; mode: "overview" | "all" }>();
 
-const emit = defineEmits<{ select: [target: SettingsLocation] }>();
+const emit = defineEmits<{ select: [target: SettingsLocation]; allSettings: [event: MouseEvent] }>();
 const query = shallowRef("");
 const searchForm = useTemplateRef<HTMLFormElement>("searchForm");
 const searching = computed(() => !!query.value.trim());
 const modelCount = computed(() => props.providers.reduce((total, provider) => total + (provider.models?.length ?? 0), 0));
 const number = new Intl.NumberFormat("zh-CN");
-const results = computed(() => searchSettings(query.value, markdownTypes()));
+const results = computed(() => {
+  const all = searchSettings(query.value, markdownTypes());
+  return props.mode === "all" ? all : all.filter((entry) => entry.page !== "provider");
+});
 type Entry = SettingsLocation & { label: string; desc: string; icon: keyof typeof ICONS };
 const directory: { label: string; entries: Entry[] }[] = SETTINGS_GROUPS.map(({ label, pages }) => ({
   label, entries: pages.map(({ id: page, ...entry }) => ({ page, ...entry })),
 }));
-const visibleGroups = computed(() => searching.value ? [{ label: "搜索结果", entries: results.value }] : directory);
+const overviewDirectory = computed(() => directory
+  .map((group) => ({ ...group, entries: group.entries.filter((entry) => entry.page !== "provider") }))
+  .filter((group) => group.entries.length));
+const visibleGroups = computed(() => searching.value
+  ? [{ label: "搜索结果", entries: results.value }]
+  : props.mode === "all" ? directory : overviewDirectory.value);
 
-let lastEntry: HTMLElement | null = null;
+const lastEntry: Record<"overview" | "all", HTMLElement | null> = { overview: null, all: null };
 function select(entry: SettingsLocation, event?: MouseEvent): void {
-  lastEntry = (event?.currentTarget as HTMLElement | null) ?? null;
+  lastEntry[props.mode] = (event?.currentTarget as HTMLElement | null) ?? null;
   emit("select", entry);
+}
+function openAllSettings(event: MouseEvent): void {
+  lastEntry.overview = event.currentTarget as HTMLElement;
+  emit("allSettings", event);
 }
 function selectFirst(): void {
   if (results.value[0]) select(results.value[0]);
@@ -34,11 +46,12 @@ function clearSearch(event: KeyboardEvent): void {
   event.stopPropagation();
   query.value = "";
 }
-function restoreFocus(): void {
-  const entry = lastEntry?.isConnected ? lastEntry : searchForm.value?.querySelector("input");
-  entry?.focus();
+function restoreFocus(mode: "overview" | "all"): void {
+  const entry = lastEntry[mode];
+  (entry?.isConnected ? entry : searchForm.value?.querySelector("input"))?.focus();
 }
 defineExpose({ restoreFocus });
+
 </script>
 
 <template>
@@ -50,7 +63,7 @@ defineExpose({ restoreFocus });
         <template #prepend-inner><span class="settings-search-icon" aria-hidden="true" v-html="ICONS.search"></span></template>
       </VTextField>
     </form>
-    <section v-if="!searching" class="settings-overview" aria-label="模型与用量概览">
+    <section v-if="props.mode === 'overview' && !searching" class="settings-overview" aria-label="模型与用量概览">
       <VBtn type="button" variant="flat" class="overview-models" aria-label="查看渠道列表"
         :aria-busy="props.providersPending" aria-describedby="overview-counts"
         @click="select({ page: 'provider', anchor: 'provider-list' }, $event)">
@@ -95,6 +108,11 @@ defineExpose({ restoreFocus });
         </ul>
       </section>
     </template>
+    <VBtn v-if="props.mode === 'overview'" type="button" variant="tonal" class="settings-all-entry" @click="openAllSettings">
+      <span class="settings-all-icon" aria-hidden="true" v-html="ICONS.list"></span>
+      <span class="settings-all-label">全部设置</span>
+      <span class="settings-list-chevron" aria-hidden="true" v-html="ICONS.chevronRight"></span>
+    </VBtn>
   </section>
 </template>
 
@@ -117,4 +135,10 @@ defineExpose({ restoreFocus });
 .overview-providers { margin-block-start: var(--chat-space); }
 .overview-note { color: var(--md-on-surface-variant); font-size: var(--md-type-body-small); line-height: 1.5; }
 .overview-status { grid-column: 1 / -1; margin: 0; color: var(--md-on-surface-variant); font-size: var(--md-type-body-medium); }
+.overview-models:focus-visible, .settings-all-entry:focus-visible { outline: 3px solid var(--md-primary); outline-offset: 2px; }
+.settings-all-icon { display: inline-flex; flex: none; }
+.settings-all-icon :deep(svg) { width: 1.2em; height: 1.2em; }
+#app .settings-all-entry { display: flex; width: 100%; min-width: 0; min-height: var(--md-touch-target); height: auto; justify-content: flex-start; gap: var(--chat-space); margin-block-start: var(--chat-space); padding-inline: var(--settings-inset); border-radius: var(--md-shape-xl); color: var(--md-on-surface); text-align: start; letter-spacing: normal; text-transform: none; }
+.settings-all-entry :deep(.v-btn__content) { display: flex; flex: 1 1 auto; align-items: center; justify-content: flex-start; gap: var(--chat-space); white-space: normal; }
+.settings-all-label { flex: 1 1 auto; min-width: 0; font-size: var(--md-type-body-large); }
 </style>

@@ -8,7 +8,7 @@ async function openSidebar(page: Page): Promise<void> {
   }
 }
 
-test("设置首页展示渠道概览并直达渠道列表，搜索仍可返回", async ({ page, request }) => {
+test("设置概览收起渠道入口，全部设置保留完整目录、搜索与返回焦点", async ({ page, request }) => {
   const providerResponse = await request.get("/api/v1/providers");
   expect(providerResponse.ok()).toBe(true);
   const providers = await providerResponse.json() as ProviderView[];
@@ -26,6 +26,9 @@ test("设置首页展示渠道概览并直达渠道列表，搜索仍可返回",
   await expect(overview.getByText(`供应商：${providers.length.toLocaleString("zh-CN")} 个`, { exact: true })).toBeVisible();
   await expect(overview.getByRole("group", { name: "今日 Token，暂未统计" })).toBeVisible();
   await expect(overview.getByRole("group", { name: "今日成本，暂未统计" })).toBeVisible();
+  await expect(home.getByRole("button", { name: "渠道与模型规则", exact: true })).toHaveCount(0);
+  const allSettings = home.getByRole("button", { name: "全部设置", exact: true });
+  await expect(allSettings).toBeVisible();
 
   const overviewButton = overview.getByRole("button", { name: "查看渠道列表" });
   await overviewButton.focus();
@@ -43,15 +46,26 @@ test("设置首页展示渠道概览并直达渠道列表，搜索仍可返回",
   await expect(directory.getByRole("list", { name: "渠道" })).toBeVisible();
   await page.getByRole("button", { name: "返回设置目录" }).click();
 
-  await home.getByRole("button", { name: /^渠道与模型规则/ }).click();
+  await allSettings.click();
+  await expect(page.getByRole("heading", { name: "全部设置" })).toBeVisible();
+  await expect(home.getByRole("button", { name: "渠道与模型规则", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: /^渠道与模型规则/ }).click();
   await page.getByRole("tab", { name: "全局模型规则" }).click();
-  await page.getByRole("button", { name: "返回设置目录" }).click();
-  await overviewButton.click();
-  await expect(page.getByRole("tab", { name: "渠道列表" })).toHaveAttribute("aria-selected", "true");
-  await expect(directory.getByRole("list", { name: "渠道" })).toBeVisible();
-  await page.getByRole("button", { name: "返回设置目录" }).click();
+  await page.getByRole("button", { name: "返回全部设置" }).click();
+  await page.getByRole("button", { name: "返回设置概览" }).click();
 
   const search = home.getByRole("searchbox", { name: "搜索设置" });
+  await search.fill("渠道与模型规则");
+  await expect(overview).toBeHidden();
+  await expect(home.getByRole("status").filter({ hasText: "没有找到匹配的设置" })).toBeVisible();
+  await home.getByRole("button", { name: "全部设置", exact: true }).click();
+  const providerSearchResult = home.getByRole("button", { name: "渠道与模型规则", exact: true });
+  await expect(providerSearchResult).toBeVisible();
+  await providerSearchResult.click();
+  await page.getByRole("button", { name: "返回全部设置" }).click();
+  await expect(search).toHaveValue("渠道与模型规则");
+  await page.getByRole("button", { name: "返回设置概览" }).click();
+
   await search.fill("字号");
   await expect(overview).toBeHidden();
   const result = home.getByRole("button", { name: "界面缩放", exact: true });

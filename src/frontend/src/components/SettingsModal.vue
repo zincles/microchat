@@ -100,11 +100,13 @@ function formError(page: keyof typeof formReads, stale = false): string {
 const settingsHome = useTemplateRef<InstanceType<typeof SettingsHome>>("settingsHome");
 const settingsTitle = useTemplateRef<HTMLHeadingElement>("settingsTitle");
 const settingsBody = useTemplateRef<HTMLDivElement>("settingsBody");
-const tab = ref<SettingsLocation["page"] | "home">(props.only || "home");
-// 目录切换不是页签。按需挂载，切页隐藏而不丢失搜索或编辑草稿。
+const tab = ref<SettingsLocation["page"] | "home" | "all">(props.only || "home");
+// 概览与完整目录共用有状态的目录组件，切换子页时保留搜索与编辑草稿。
 const visited = reactive(new Set([tab.value]));
+const directoryOrigin = shallowRef<"home" | "all">("home");
 const activeTitle = computed(() => {
   if (tab.value === "home") return "设置";
+  if (tab.value === "all") return "全部设置";
   return SETTINGS_SECTIONS.find((s) => s.id === tab.value)?.label ?? "设置";
 });
 watch([() => props.only, () => props.quickProvider], ([mode, request], [oldMode, oldRequest]) => {
@@ -481,6 +483,7 @@ function focusSettingAnchor(anchor?: string): boolean {
 }
 async function openSetting({ page, anchor }: SettingsLocation): Promise<void> {
   pendingAnchor.value = undefined;
+  if (tab.value === "home" || tab.value === "all") directoryOrigin.value = tab.value;
   providerListRequested.value = page === "provider" && anchor === "provider-list";
   if (page === "provider") providerTab.value = anchor === "global-model-rules" ? "global" : "list";
   tab.value = page;
@@ -492,12 +495,25 @@ async function openSetting({ page, anchor }: SettingsLocation): Promise<void> {
     settingsTitle.value?.focus({ preventScroll: true });
   }
 }
-async function backToDirectory(): Promise<void> {
-  tab.value = "home";
+async function openAllSettings(): Promise<void> {
+  directoryOrigin.value = "home";
+  providerListRequested.value = false;
+  tab.value = "all";
   await nextTick();
-  if (tab.value !== "home") return;
+  if (tab.value !== "all") return;
   if (settingsBody.value) settingsBody.value.scrollTop = 0;
-  settingsHome.value?.restoreFocus();
+  settingsTitle.value?.focus({ preventScroll: true });
+}
+const settingsBackLabel = computed(() => tab.value === "all" ? "返回设置概览"
+  : directoryOrigin.value === "all" ? "返回全部设置" : "返回设置目录");
+async function backToDirectory(): Promise<void> {
+  const destination = tab.value === "all" ? "home" : directoryOrigin.value;
+  tab.value = destination;
+  await nextTick();
+  if (tab.value !== destination) return;
+  if (settingsBody.value) settingsBody.value.scrollTop = 0;
+  settingsHome.value?.restoreFocus(destination === "all" ? "all" : "overview");
+
 }
 const routesStatus = ref("");
 const pendingProviderDeletes = reactive(new Set<string>());
@@ -867,7 +883,7 @@ defineExpose({ handleAppBack });
   <section id="settings-view" :class="{ 'flow-agent-open': agentFlowOpen }">
     <div class="settings-bar">
       <slot name="sidebar-toggle" />
-      <SettingsBack v-if="!only && tab !== 'home'" label="返回设置目录" @back="backToDirectory" />
+      <SettingsBack v-if="!only && tab !== 'home'" :label="settingsBackLabel" @back="backToDirectory" />
       <h2 ref="settingsTitle" class="settings-title" tabindex="-1">{{ activeTitle }}</h2>
       <CloseButton id="settings-close" label="退出设置" title="退出设置（Esc）" @click="$emit('close')" />
     </div>
@@ -875,9 +891,10 @@ defineExpose({ handleAppBack });
     <div ref="settingsBody" class="settings-body">
       <div class="settings-box">
         <div class="settings-cols">
-        <SettingsHome v-if="visited.has('home')" v-show="!only && tab === 'home'" ref="settingsHome"
+        <SettingsHome v-if="visited.has('home')" v-show="!only && (tab === 'home' || tab === 'all')" ref="settingsHome"
           :providers="providers" :providers-ready="reads.providers.ready" :providers-pending="reads.providers.pending"
-          :providers-error="reads.providers.error" @select="openSetting" />
+          :providers-error="reads.providers.error" :mode="tab === 'all' ? 'all' : 'overview'"
+          @select="openSetting" @all-settings="openAllSettings" />
         <section v-if="visited.has('chat')" v-show="tab === 'chat'" id="panel-chat" class="panel">
           <RequestLoading v-if="formWaiting.defaults" label="读取新会话默认设置…" />
           <p v-else-if="formError('defaults')" class="status" role="alert">{{ formError('defaults') }}</p>

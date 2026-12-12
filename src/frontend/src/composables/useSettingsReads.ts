@@ -5,7 +5,7 @@ export const settingsReadKeys = ["chat", "defaults", "agents", "providers", "pro
 type SettingsReadKey = (typeof settingsReadKeys)[number];
 
 export function requiredSettingsReads(
-  page: SettingsLocation["page"] | "home",
+  page: SettingsLocation["page"] | "home" | "all",
   channelListVisible: boolean,
   agentNeedsPresets: boolean,
 ): readonly SettingsReadKey[] {
@@ -16,6 +16,7 @@ export function requiredSettingsReads(
     case "tavern": return ["agents", "tavern"];
     case "provider": return channelListVisible ? ["providers", "providerGroups"] : [];
     case "session": return ["sessions"];
+    case "all": return [];
     case "home": return ["providers"];
     default: return [];
   }
