@@ -24,6 +24,15 @@
   --composer-corner-inset: var(--chat-space);
   background-color: var(--md-surface-container);
 }
+/* 亮色输入卡保持轻表面，用底色层次与细边界区分页面。 */
+.composer-shell.v-theme--light {
+  background-color: var(--md-surface-container);
+}
+.composer-shell.v-theme--miuix-light {
+  --composer-border: 1px;
+  background-color: var(--md-surface-bright);
+  box-shadow: var(--shadow-1);
+}
 .image-composer:is(.v-theme--miuix-light, .v-theme--miuix-dark):focus-within {
   box-shadow: inset 0 0 0 var(--v-miuix-focus-width) var(--md-primary);
 }

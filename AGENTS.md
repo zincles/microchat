@@ -1240,8 +1240,7 @@ Flow 的 `judge` 节点吃左侧 `state` 输入，节点配置里填 `provider`/
   **宽度与正文一致**（2026-11-07 用户定）：`#composer` 不再是 `left:0;right:0` 全宽，而是
   `width: min(calc(100% - 1.2em), var(--read-col, 840px))` + `left:50%` / `translateX(-50%)`；
   桌面宽 840 与 `.messages-inner` 对齐，手机两侧留 0.6em。
-  **颜色降亮**：输入框 `bg-color="surface-container"`（不是 high）；发送键 `primary-container`
-  （深蓝底 + on-primary-container 图标），不再用亮 `primary` 大圆。
+  聊天和生图共用输入卡表面。亮色 MD3 用主题容器色与细描边；亮色 Miuix 用白色表面、浅灰细边和轻微阴影区分页面。暗色沿用原有表面。聊天聚焦不改变外框，生图保留自己的焦点提示。
 - **思考档位在输入卡下方的控件行**：
   `ThinkingMenu` 住在 toolbar 里，紧挨它右边是**工具状态**：`工具：无` 或
   `工具：2` / `工具：3`（数量来自 `GET /models` 的 `server_tools` + `local_tools`；
@@ -1336,7 +1335,7 @@ Flow 的 `judge` 节点吃左侧 `state` 输入，节点配置里填 `provider`/
   Cloudflare 终结 TLS 并开 brotli + HTTP/2（缓存头已经由上面的中间件给出，不会被吃掉）。
 - **MD3 风格层（2026-11-05 用户定：「目标是完美的 MD3 风格 + 动画 + 加载效果」，先改左栏）**：
   **Vuetify 是颜色权威**：四套配色住 `themePalettes.ts`，MD3 暗色保留 Gemini 的中性底面与降饱和容器色；Miuix 借鉴灰白、纯黑底面和蓝色强调，按网页对比度调整。状态层强度按风格取值，组件不另抄配色。形状、动效和字体令牌仍在 `theme.css`。
-  Miuix 的表单和搜索框使用字段填充色、16px 圆角与主色焦点框；Vuetify 选择菜单使用 20px 圆角浮层和留白的 12px 选项。聊天输入卡在 `Composer.vue` 单独使用主题容器色，不跟随字段提亮；保留工具栏内距。MD3 样式不受影响。
+  Miuix 的表单和搜索框使用字段填充色、16px 圆角与主色焦点框；Vuetify 选择菜单使用 20px 圆角浮层和留白的 12px 选项。聊天和生图输入卡共用 `composer-shell.css` 的主题表面与描边，保留各自工具栏内距。
   所有 Miuix `VDialog` 统一使用亮一级的表面、32px 圆角和亮暗遮罩，网页上加细边，避免和下方页面混在一起。网页全屏编辑不画外框；锚定菜单与 MD3 不套这组样式。
   **落点先左栏 + 顶栏 + 输入区**（2026-11-05 第二刀；2026-11-06 起上下文三 tab 用 VTabs（压缩内再三个子 tab）、顶栏工作区用 VTabs + VTabsWindow、消息/摘要操作键用 VBtn）：左栏规则以 `#sessions-bar` 前缀收口
   （`.bar-head` / `.empty` 是共享类，直接改会波及上下文工作区）。左栏结构 = MD3 navigation drawer：
