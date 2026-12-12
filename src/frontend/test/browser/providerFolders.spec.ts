@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { expect, test } from "@playwright/test";
 import type { Session } from "../../src/api/types.ts";
 
-test("渠道文件夹聚合同款模型并保留实际渠道，解散后渠道回到顶层", async ({ page, request }, { project }) => {
+test("渠道组聚合同款模型并保留实际渠道，解散后渠道回到顶层", async ({ page, request }, { project }) => {
   const folder = `网关 ${project.name}`;
   const channels = ["入口甲", "入口乙"].map((alias, index) => ({ alias, id: `folder-${project.name}-${index}` }));
   const upstream = createServer((_, response) => {
@@ -41,10 +41,10 @@ test("渠道文件夹聚合同款模型并保留实际渠道，解散后渠道�
     await openSidebar();
     await page.getByRole("button", { name: title, exact: true }).click();
     await openSettings();
-    await page.getByRole("button", { name: "新建文件夹" }).click();
-    const dialog = page.getByRole("dialog");
-    await dialog.getByRole("textbox", { name: "文件夹名称" }).fill(folder);
-    const members = dialog.getByRole("combobox", { name: "文件夹成员" });
+    await page.getByRole("button", { name: "新建渠道组" }).click();
+    const dialog = page.getByRole("dialog", { name: "新建渠道组" });
+    await dialog.getByRole("textbox", { name: "渠道组名称" }).fill(folder);
+    const members = dialog.getByRole("combobox", { name: "渠道组成员" });
     await members.press("ArrowDown");
     for (const channel of channels) await page.getByRole("option", { name: new RegExp(`^${channel.alias}.*${channel.id}`) }).click();
     await members.press("Escape");
@@ -70,8 +70,8 @@ test("渠道文件夹聚合同款模型并保留实际渠道，解散后渠道�
     }).toEqual([channels[1].id, "shared-model"]);
 
     await openSettings();
-    await page.getByRole("button", { name: `解散文件夹 ${folder}` }).click();
-    await page.getByRole("dialog").getByRole("button", { name: "确认解散" }).click();
+    await page.getByRole("button", { name: `解散渠道组 ${folder}` }).click();
+    await page.getByRole("dialog", { name: "解散渠道组" }).getByRole("button", { name: "确认解散" }).click();
     await expect(directory.getByRole("button", { name: new RegExp(`^${folder}`) })).toHaveCount(0);
     for (const { alias, id } of channels) await expect(directory.getByRole("button", { name: new RegExp(`^${alias} ${id}.*1 个模型`) })).toBeVisible();
     expect(await page.locator("#settings-view").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);

@@ -52,7 +52,7 @@ const options = computed(() => providers.map(provider => {
   const name = providerDisplayName(provider);
   const channel = name === provider.id ? name : `${name}（${provider.id}）`;
   const protocol = provider.protocol_name || provider.protocol;
-  const location = provider.group ? `文件夹：${provider.group.name}` : "未分组";
+  const location = provider.group ? `渠道组：${provider.group.name}` : "未分组";
   return { value: provider.id, title: [channel, protocol, location].filter(Boolean).join(" · ") };
 }));
 
@@ -109,7 +109,7 @@ async function submit() {
     <div class="panel-head directory-head">
       <h3>渠道（{{ providers.length }}）</h3>
       <div class="directory-actions">
-        <VBtn ref="addGroup" variant="tonal" size="small" type="button" :disabled="busy" @click="openEditor($event)">新建文件夹</VBtn>
+        <VBtn ref="addGroup" variant="tonal" size="small" type="button" :disabled="busy" @click="openEditor($event)">新建渠道组</VBtn>
         <VBtn color="primary" variant="flat" size="small" type="button" :disabled="busy" @click="emit('create', '')">新建渠道</VBtn>
       </div>
     </div>
@@ -127,9 +127,9 @@ async function submit() {
               aria-hidden="true" v-html="ICONS.chevronRight"></span>
           </VBtn>
           <div class="manage-actions directory-actions">
-            <VBtn variant="text" size="small" type="button" :disabled="busy" :aria-label="`编辑文件夹 ${group.name}`"
+            <VBtn variant="text" size="small" type="button" :disabled="busy" :aria-label="`编辑渠道组 ${group.name}`"
               @click="openEditor($event, group)">编辑</VBtn>
-            <VBtn variant="text" size="small" type="button" class="manage-delete" :disabled="busy" :aria-label="`解散文件夹 ${group.name}`"
+            <VBtn variant="text" size="small" type="button" class="manage-delete" :disabled="busy" :aria-label="`解散渠道组 ${group.name}`"
               @click="openEditor($event, group, true)">解散</VBtn>
           </div>
         </div>
@@ -138,7 +138,7 @@ async function submit() {
             <ProviderDirectoryRow v-for="provider in members" :key="provider.id" :provider="provider" :busy="busy"
               :deleting="deleting.has(provider.id)" @edit="emit('edit', provider)" @remove="emit('remove', provider.id)" />
           </ul>
-          <p v-else class="manage-empty">文件夹内还没有渠道</p>
+          <p v-else class="manage-empty">组内还没有渠道</p>
           <VBtn color="primary" variant="text" size="small" type="button" :disabled="busy"
             :aria-label="`在 ${group.name} 中新建渠道`" @click="emit('create', group.id)">在此新建渠道</VBtn>
         </div>
@@ -154,14 +154,14 @@ async function submit() {
       <VCard v-if="editor">
         <form @submit.prevent="submit">
           <VCardTitle :id="`${directoryId}-title`" class="directory-dialog-title">
-            {{ editor.kind === "dissolve" ? "解散文件夹" : editor.kind === "edit" ? "编辑文件夹" : "新建文件夹" }}
+            {{ editor.kind === "dissolve" ? "解散渠道组" : editor.kind === "edit" ? "编辑渠道组" : "新建渠道组" }}
           </VCardTitle>
           <VCardText>
             <p v-if="editor.kind === 'dissolve'">解散「{{ editor.group.name }}」后，成员会回到渠道列表顶层，所有渠道和模型都会保留。</p>
             <template v-else>
-              <VTextField v-model="name" label="文件夹名称" variant="outlined" density="compact" required autofocus :disabled="saving" />
-              <VSelect v-model="selected" :items="options" label="文件夹成员" multiple variant="outlined" density="compact"
-                :disabled="saving" hint="可留空。取消选择会将成员移回顶层，选择其他文件夹的渠道会将其移入此处。" persistent-hint>
+              <VTextField v-model="name" label="渠道组名称" variant="outlined" density="compact" required autofocus :disabled="saving" />
+              <VSelect v-model="selected" :items="options" label="渠道组成员" multiple variant="outlined" density="compact"
+                :disabled="saving" hint="可留空。取消选择会将渠道移回顶层，选择其他组的渠道会将其移入当前组。" persistent-hint>
                 <template #selection="{ index }"><span v-if="index === 0">已选择 {{ selected.length }} 个渠道</span></template>
               </VSelect>
             </template>
