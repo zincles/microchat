@@ -340,8 +340,11 @@ onUnmounted(() => {
         <span>账户</span>
         <span v-if="onlineClients !== null" class="online-count" aria-label="在线客户端数量">{{ onlineClients }}</span>
       </button>
-      <button id="settings-open" class="icon-btn" type="button" title="设置" aria-label="设置"
-        @click="emit('open-settings')" v-html="ICONS.settings"></button>
+      <VBtn id="settings-open" class="settings-entry" type="button" variant="flat" title="设置"
+        @click="emit('open-settings')">
+        <span class="settings-entry-icon" aria-hidden="true" v-html="ICONS.settings"></span>
+        <span>设置</span>
+      </VBtn>
     </div>
   </VNavigationDrawer>
   <VMenu id="session-options" v-model="menuOpen" :target="menu?.anchor" location="bottom end" :offset="8"
@@ -366,7 +369,11 @@ onUnmounted(() => {
  .account-icon { display: inline-flex; flex: none; width: 1.1em; height: 1.1em; }
  .account-icon :deep(svg) { width: 100%; height: 100%; }
  .online-count { margin-inline-start: auto; color: var(--md-on-surface-variant); font-size: var(--md-type-label-medium); }
-#settings-open { flex: none; }
+#settings-open { flex: none; min-width: 0; height: var(--chat-control); padding-inline: var(--chat-space); border-radius: var(--md-shape-full); background: var(--md-primary-container); color: var(--md-on-primary-container); font: inherit; letter-spacing: normal; }
+.settings-entry :deep(.v-btn__content) { display: inline-flex; align-items: center; gap: .4em; }
+.settings-entry-icon { display: inline-flex; flex: none; width: 1.2em; height: 1.2em; }
+.settings-entry-icon :deep(svg) { width: 100%; height: 100%; }
+#settings-open:focus-visible { outline: 2px solid var(--md-primary); outline-offset: 2px; }
 .account-button:focus-visible { outline: 2px solid var(--md-primary); outline-offset: -2px; }
 </style>
 
