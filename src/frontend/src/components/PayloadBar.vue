@@ -14,7 +14,7 @@ import AdvancedCompact from "./AdvancedCompact.vue";
 import CloseButton from "./CloseButton.vue";
 import RequestLoading from "./RequestLoading.vue";
 import SessionCallLog from "./SessionCallLog.vue";
-import { treeTotals } from "../utils/tree.ts";
+import { compactTreeOverview, treeTotals } from "../utils/tree.ts";
 import type { TreeNode } from "../utils/tree.ts";
 import { parseWireMessages, previewBlock } from "../utils/payload.ts";
 import { depthText } from "../utils/format.ts";
@@ -113,6 +113,8 @@ const payloadText = computed(() => props.wire ? JSON.stringify(props.wire, null,
 const tableNames = computed(() => Object.keys(props.stateTables).sort());
 const stateVariableCount = computed(() => Object.values(props.stateTables).reduce((n, table) => n + Object.keys(table).length, 0));
 const totals = computed(() => (props.tree ? treeTotals(props.tree) : null));
+
+const treeStats = computed(() => (props.tree ? compactTreeOverview(props.tree) : null));
 
 // 折叠集合：只收**有孩子的节点**（叶子折了没意义）。
 function collapsibleSet(nodes?: TreeNode[] | null): Set<string> {
@@ -391,13 +393,8 @@ function previewCompact(): void {
         <div v-if="!tree" class="workspace-empty" role="status"><strong>暂无压缩结构</strong><p>建立会话并加载历史后，这里会显示消息与摘要的覆盖关系。</p></div>
         <template v-else>
         <div class="ctree-head">
-          <div class="ctree-overview">
-            <h3>消息与摘要</h3>
-            <span v-if="totals" class="ctree-total">原文 {{ totals.rawChars.toLocaleString() }} 字 · 历史发送量约 {{ totals.sent.toLocaleString() }} tokens</span>
-          </div>
-          <!-- 一键折叠（2026-10-29 用户定）。**只折叠、没有展开** —— 与载荷页同一个口径：
-               收起是收拾，铺开是倾泻（这一页里常有一整份 system prompt 压出来的摘要）。
-               全收起来了就禁用，不留一个"点了没反应"的样子。 -->
+          <h3>压缩概览</h3>
+          <!-- 一键折叠：只折叠，不做一键展开。 -->
           <VBtn
             v-if="tree || compactWire"
             variant="text"
@@ -407,6 +404,27 @@ function previewCompact(): void {
             :title="compactAllCollapsed ? '已经全部折叠了' : '把树和下面的分块都收起来'"
             @click="collapseCompact"
           >折叠全部</VBtn>
+        </div>
+        <div v-if="tree.length && treeStats" class="ctree-overview" aria-label="压缩统计">
+          <div class="ctree-stat-grid">
+            <div class="ctree-stat">
+              <strong class="ctree-stat-value compressed">{{ treeStats.compressedBlocks.toLocaleString() }}</strong>
+              <span>已压缩块</span>
+            </div>
+            <div class="ctree-stat">
+              <strong class="ctree-stat-value">{{ treeStats.uncompressedMessages.toLocaleString() }}</strong>
+              <span>未压缩消息</span>
+            </div>
+          </div>
+          <div class="ctree-layers" aria-label="摘要层级">
+            <span class="ctree-layers-title">摘要层级</span>
+            <span v-for="layer in treeStats.summaryLayers" :key="layer.level" class="ctree-layer">
+              <span>{{ layer.level > 0 ? `压缩 ${layer.level} 次` : "层级未知" }}</span>
+              <b>{{ layer.count }} 份</b>
+            </span>
+            <span v-if="!treeStats.summaryLayers.length" class="ctree-layer-empty">尚无摘要</span>
+          </div>
+          <span v-if="totals" class="ctree-total">原文 {{ totals.rawChars.toLocaleString() }} 字 · 历史发送量约 {{ totals.sent.toLocaleString() }} tokens</span>
         </div>
         <p v-if="!tree.length" class="workspace-action-note" role="status">当前会话还没有历史消息。</p>
         <CompactTree v-else

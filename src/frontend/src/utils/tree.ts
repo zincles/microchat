@@ -200,3 +200,36 @@ export function treeTotals(nodes?: TreeNode[] | null): { rawChars: number; sent:
   }
   return { rawChars, sent };
 }
+
+export interface CompactTreeOverview {
+  compressedBlocks: number;
+  uncompressedMessages: number;
+  summaryLayers: Array<{ level: number; count: number }>;
+}
+
+// compactTreeOverview：摘要只按当前顶层计覆盖块数，不能把嵌套层重复相加；
+// 未压缩消息只数树顶原文，其余层级统计整棵摘要树中的摘要份数。
+export function compactTreeOverview(nodes?: TreeNode[] | null): CompactTreeOverview {
+  let compressedBlocks = 0;
+  let uncompressedMessages = 0;
+  const layers = new Map<number, number>();
+  const walk = (items: TreeNode[], topLevel: boolean): void => {
+    for (const node of items) {
+      if (node.kind === "message") {
+        if (topLevel) uncompressedMessages++;
+        continue;
+      }
+      if (topLevel) compressedBlocks += node.blocks;
+      layers.set(node.level, (layers.get(node.level) ?? 0) + 1);
+      walk(node.children, false);
+    }
+  };
+  walk(nodes ?? [], true);
+  return {
+    compressedBlocks,
+    uncompressedMessages,
+    summaryLayers: [...layers.entries()]
+      .sort(([a], [b]) => a - b)
+      .map(([level, count]) => ({ level, count })),
+  };
+}

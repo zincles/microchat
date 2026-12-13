@@ -111,11 +111,21 @@
 .ctree-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 0.65em; margin: 0 0 0.8em; }
 .ctree-actions .blocks-input { flex: 1 1 7em; max-width: 13em; min-width: 0; }
 .compact-actions-buttons .v-btn { flex: none; }
-/* 压缩页顶上那行：左边是总量，右边是「折叠全部」（2026-10-29）。 */
-.ctree-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0.5em; margin: 1em 0 0.6em; }
-.ctree-overview { flex: 1 1 16em; min-width: 0; }
-.ctree-overview h3 { margin: 0; font-size: var(--md-type-title-small); }
-.ctree-total { color: var(--md-on-surface); font-size: var(--md-type-label-medium); }
+.ctree-head { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 0.5em; margin: 1em 0 0.35em; }
+.ctree-head h3 { margin: 0; font-size: var(--md-type-title-small); font-weight: 500; }
+.ctree-overview { display: grid; grid-template-columns: minmax(12em, 0.7fr) minmax(0, 1fr); align-items: center; gap: 0.45em 1.2em; padding: 0.65em 0; margin-bottom: 0.45em; border-bottom: 1px solid var(--md-outline-variant); }
+.ctree-stat-grid { display: flex; align-items: stretch; gap: 1em; }
+.ctree-stat { display: grid; grid-template-columns: auto minmax(0, 1fr); align-content: center; align-items: baseline; column-gap: 0.45em; padding-inline-end: 1em; border-inline-end: 1px solid var(--md-outline-variant); }
+.ctree-stat:last-child { padding-inline-end: 0; border-inline-end: 0; }
+.ctree-stat-value { grid-row: span 2; color: var(--md-on-surface); font-size: var(--md-type-title-large); font-weight: 600; line-height: 1; }
+.ctree-stat-value.compressed { color: var(--md-primary); }
+.ctree-stat > span { color: var(--md-on-surface-variant); font-size: var(--md-type-label-small); white-space: nowrap; }
+.ctree-layers { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.35em 0.75em; min-width: 0; }
+.ctree-layers-title { flex: none; color: var(--md-on-surface-variant); font-size: var(--md-type-label-small); }
+.ctree-layer { display: inline-flex; align-items: baseline; gap: 0.3em; padding-inline-start: 0.5em; border-inline-start: 2px solid var(--md-primary); color: var(--md-on-surface-variant); font-size: var(--md-type-label-small); white-space: nowrap; }
+.ctree-layer b { color: var(--md-on-surface); font-weight: 600; }
+.ctree-layer-empty { color: var(--md-on-surface-variant); font-size: var(--md-type-label-small); }
+.ctree-total { grid-column: 1 / -1; margin: 0; color: var(--md-on-surface-variant); font-size: var(--md-type-label-small); }
 /* 压缩那发的载荷（「看载荷」按钮拉回来的那一发）—— 复用 .pv-* 那套渲染，只补它自己的头。
    放"载荷 tab"里也行，但那是**这一轮要发的**；压缩是另一发，混在一起会让人认错。 */
 #compact-payload { margin: 0 0 0.7em; padding: 0.5em 0 0; border: none; border-top: 1px solid var(--line); border-radius: 0; background: none; }
@@ -144,6 +154,12 @@ button.ctree-label:focus-visible { outline-offset: -2px; }
   .ctree-label { flex-wrap: wrap; align-content: center; }
   .ctree-name { flex-shrink: 1; white-space: normal; overflow-wrap: anywhere; }
   .ctree-preview { flex-basis: 100%; padding-inline-start: 1.6em; }
+}
+
+@media (max-width: 700px) {
+  .ctree-overview { grid-template-columns: minmax(0, 1fr); gap: 0.55em; }
+  .ctree-stat-grid { gap: 0.7em; }
+  .ctree-stat { padding-inline-end: 0.7em; }
 }
 .ctree-tag { flex: none; font-style: normal; font-size: var(--md-type-label-small); color: var(--md-primary); border: 1px solid currentColor; border-radius: var(--md-shape-full); padding: 0 0.35em; }
 .ctree-tag.dirty { color: var(--md-error); }

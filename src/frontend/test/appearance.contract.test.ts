@@ -43,8 +43,10 @@ test("Miuix：输入控件填充、字段 focus ring 与选择列表使用原生
     "outlined 表单字段未进入 Miuix 填充面");
   assert.match(css, /\.v-field--focused[^\{]*\{[\s\S]{0,180}var\(--v-miuix-focus-width\)[\s\S]{0,80}var\(--v-theme-primary\)/,
     "Miuix 输入字段缺少主色内描边");
-  assert.match(css, /\.v-overlay\.v-menu:is\([^)]*miuix[^)]*\) > \.v-overlay__content\s*\{[^}]*var\(--v-miuix-popup-radius\)[^}]*var\(--md-elev-2\)/,
-    "弹出选择列表未适配 Miuix 浮层形状");
+  assert.match(css, /\.v-overlay\.v-menu:is\([^)]*miuix[^)]*\) > \.v-overlay__content\s*\{[^}]*background:\s*transparent[^}]*border:\s*0[^}]*overflow:\s*visible/s,
+    "菜单定位盒应透明且不裁切表面");
+  assert.match(css, /\.v-menu > \.v-overlay__content \.v-list\s*\{[^}]*border:\s*1px solid var\(--md-outline-variant\)[^}]*border-radius:\s*var\(--v-miuix-popup-radius\)[^}]*background:\s*rgb\(var\(--v-theme-surface-container\)\)[^}]*box-shadow:\s*var\(--md-elev-2\)/s,
+    "菜单表面的边框、底色与圆角应落在同一层");
   assert.match(css, /\.v-list-item--active[\s\S]{0,160}primary-container/, "菜单选中项未使用 Miuix 主色容器");
   assert.match(css, /\.v-list:is\([^)]*miuix[^)]*\) \.v-list-item\s*\{[^}]*var\(--v-miuix-option-radius\)/,
     "Miuix 菜单项未采用独立圆角");

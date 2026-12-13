@@ -921,7 +921,7 @@ button.danger:hover { background: color-mix(in srgb, var(--md-error) 8%, transpa
  * 以前 14 条规则各写一遍 `font-variant-numeric`，现在只在这里写一次。 */
 .model-group-count, .task-time, .task-progress, .ctx-used, .ctx-pct,
 .ctx-val, .pv-idx, .msg-ident, .msg-foot, .context-count,
-.sum-range, .sum-pos, .scale-value, .online-count { font-variant-numeric: tabular-nums; }
+.sum-range, .sum-pos, .scale-value, .online-count, .ctree-stat-value { font-variant-numeric: tabular-nums; }
 
 
 /* ═══════════════════════════════════════════════════════════════════════════

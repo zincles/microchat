@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { parseWireMessages, previewBlock } from "../src/utils/payload.ts";
-import { buildCompactTree, treeTotals } from "../src/utils/tree.ts";
+import { buildCompactTree, compactTreeOverview, treeTotals } from "../src/utils/tree.ts";
 import { readSource, readGlobalCss } from "./helpers/contractSource.ts";
 
 test("载荷分块：默认全折叠；预览单行截断（换行压空格）", () => {
@@ -135,9 +135,9 @@ test("压缩树：区间成目录、嵌套成子目录、used 标出装配真跳
     { id: "m4", idx: 4, role: "assistant", content: "d".repeat(65), summary_id: "s2" },
     { id: "m5", idx: 5, role: "user", content: "e".repeat(26) },
   ];
-  const s1 = { id: "s1", parent_summary_id: "s3", type: "message", begin_message_id: "m1", end_message_id: "m2", blocks: 1, tokens: 40, dirty: false };
-  const s2 = { id: "s2", parent_summary_id: "s3", type: "message", begin_message_id: "m3", end_message_id: "m4", blocks: 1, tokens: 30, dirty: false };
-  const s3 = { id: "s3", parent_summary_id: null, type: "summary", begin_message_id: "m1", end_message_id: "m4", blocks: 2, tokens: 50, dirty: false };
+  const s1 = { id: "s1", parent_summary_id: "s3", type: "message", begin_message_id: "m1", end_message_id: "m2", blocks: 1, tokens: 40, dirty: false, level: 1 };
+  const s2 = { id: "s2", parent_summary_id: "s3", type: "message", begin_message_id: "m3", end_message_id: "m4", blocks: 1, tokens: 30, dirty: false, level: 1 };
+  const s3 = { id: "s3", parent_summary_id: null, type: "summary", begin_message_id: "m1", end_message_id: "m4", blocks: 2, tokens: 50, dirty: false, level: 2 };
   // 只有 s3（最粗同左端）该被标 used；s1/s2 是它孩子
   const tree = buildCompactTree(msgs, [s1, s2, s3]);
   assert.equal(tree.length, 2, "顶层 = s3 + 尾条原文");
@@ -156,6 +156,11 @@ test("压缩树：区间成目录、嵌套成子目录、used 标出装配真跳
   assert.equal(top.children[0].children[0].tokens, 100);
   const totals = treeTotals(tree);
   assert.deepEqual(totals, { rawChars: 130 + 130 + 65 + 65 + 26, sent: 50 + 20 });
+  assert.deepEqual(compactTreeOverview(tree), {
+    compressedBlocks: 2,
+    uncompressedMessages: 1,
+    summaryLayers: [{ level: 1, count: 2 }, { level: 2, count: 1 }],
+  });
 });
 
 test("压缩树：左端对不上就不算 used（照原文发那条）", () => {
