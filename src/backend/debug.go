@@ -667,7 +667,6 @@ func (e *debugEnv) board() int {
 	return 0
 }
 
-
 // usageOf：某个渠道的**套餐余量** —— 只读 GET（不碰会话、不调模型、不发消息）。
 //
 // 不给参数 ⇒ 取 `providers.json` 里第一个 `opencode-go` 渠道；给了就按 id 找。

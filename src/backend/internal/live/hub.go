@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	LeaseDuration     = 90 * time.Second
+	LeaseDuration    = 90 * time.Second
 	subscriberBuffer = 16
 )
 

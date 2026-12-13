@@ -226,4 +226,3 @@ func acquireInstanceLock(dataDir string) (func(), error) {
 	}
 	return func() { _ = file.Close() }, nil
 }
-
