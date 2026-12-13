@@ -297,10 +297,9 @@ export function renderMarkdown(text?: string | null, options: RenderOptions = {}
     stash.push({ body, display: false, open: "\\(", close: "\\)" });
     return `\u0000MATH${stash.length - 1}\u0000`;
   });
-  // 行内 $…$：**闭合 `$` 后面允许紧跟中文标点**（`$u(x)\to 0$，` / `$A-B$）`）。
-  // 旧规则要求闭合后是空白，于是中文里的 `$…$，` 永远配不上，解析器会一路吃到下一个 `$`，
-  // 把两句话之间的正文当成一条畸形公式涂红（2026-11-03 用户报的红色块）。
-  tmp = tmp.replace(/(?<![\\$])\$(?!\$|\s)([^$\n]+?)(?<!\s)\$(?!\$)/g, (_m: string, body: string) => {
+  // 闭合符可以紧跟中文标点。数字前的 `$` 不能闭合上一段；
+  // `$0.5百万` 这类金额也不能用后面的公式开头作闭合符。
+  tmp = tmp.replace(/(?<![\\$])\$(?!\$|\s|\d+(?:[.,]\d+)*[ \t]*(?:[\/，。；：、（][ \t]*)?\p{Script=Han})([^$\n\u0000]+?)(?<!\s)\$(?![\d$])/gu, (_m: string, body: string) => {
     stash.push({ body, display: false, open: "$", close: "$" });
     return `\u0000MATH${stash.length - 1}\u0000`;
   });

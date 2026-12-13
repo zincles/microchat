@@ -119,6 +119,19 @@ test("Markdown 渲染：HTML 一律转义、数学走 KaTeX 占位", () => {
   assert.ok(renderMarkdown("$x^2$").includes("katex"));
 });
 
+test("Markdown：美元金额保留文字，旁边的行内公式正常渲染", () => {
+  const pricing = renderMarkdown("每百万 $0.50百万（无缓存时，折合人民币约 3.5 元）；开启上下文缓存后 $0.05 / 百万。", { enabled: true });
+  assert.doesNotMatch(pricing, /class="katex/);
+  assert.match(pricing, /\$0\.50百万（无缓存时，折合人民币约 3\.5 元）；开启上下文缓存后 \$0\.05 \/ 百万/);
+
+  const mixed = renderMarkdown("价格 $5 到 $10；每百万 $0.50，公式$x+1$，数式$2x$，常数$3$。", { enabled: true });
+  assert.match(mixed, /价格 \$5 到 \$10；每百万 \$0\.50，公式/);
+  assert.equal([...mixed.matchAll(/class="katex"/g)].length, 3);
+  assert.match(mixed, /<annotation[^>]*>x\+1<\/annotation>/);
+  assert.match(mixed, /<annotation[^>]*>2x<\/annotation>/);
+  assert.match(mixed, /<annotation[^>]*>3<\/annotation>/);
+});
+
 test("markdown 逐类型关掉时：原样显示（不是渲染成别的、也不是吃掉标记）", () => {
   const cases = [
     ["粗体", "**粗**", "**粗**"],
