@@ -9,6 +9,8 @@
 .draft-welcome h2 { margin: 0; font-size: var(--md-type-title-large); font-weight: 500; letter-spacing: -0.01em; color: var(--md-on-surface); }
 .dw-sub { margin: 0; color: var(--md-on-surface-variant); font-size: var(--md-type-body-medium); word-break: break-word; }
 .dw-sep { margin: 0 0.45em; opacity: 0.55; }
+.dw-identity { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.15em 0.75em; max-width: 100%; }
+.dw-identity > span { min-width: 0; overflow-wrap: anywhere; }
 /* 桌面空草稿把欢迎语与同一张输入卡排成一组。 */
 @media (min-width: 701px) and (not (pointer: coarse)) {
   .empty-draft { justify-content: center; padding-block-start: var(--chat-controls-h, var(--chat-nav-size)); gap: calc(2 * var(--chat-space)); }
@@ -62,6 +64,10 @@
     transition: opacity var(--md-dur-250) var(--md-ease-standard);
   }
   #content.drawer-dragging, #content.drawer-dragging::after { transition: none; }
+  /* 抽屉跟手时只合成已有的几何变换；预先提升图层，避免首个拖动帧临时栅格化整页。 */
+  #content.drawer-dragging { will-change: transform; }
+  #content.drawer-dragging::after { will-change: opacity; }
+  #sessions-bar:has(~ #content.drawer-dragging) { will-change: transform; }
   #chat-col, .runner-pane { --chat-inset: calc(2 * var(--chat-space)); }
   .workspace-controls { padding-inline: var(--chat-space); gap: calc(var(--chat-space) / 2); }
   /* Vuetify VTab 默认 min-width 90 ⇒ 四个 tab 在 390px 下会溢出、show-arrows 吃掉 104px。
@@ -591,8 +597,11 @@
 .msg .think-body { white-space: pre-wrap; word-break: break-word; margin-top: 0.4em; color: var(--md-on-surface-variant); line-height: 1.5; }
 /* 等首字节时两段文案在同一格交替淡入淡出，星芒微光沿环继续旋转。 */
 .msg .typing { display: flex; gap: var(--chat-space); align-items: center; padding: calc(var(--chat-space) / 2) 0; color: var(--md-on-surface-variant); font-size: var(--md-type-label-medium); }
+.msg .think-body { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0.35em 0; padding-inline-start: 0.9em; border-inline-start: 2px solid var(--md-outline-variant); line-height: 1.65; }
+.msg .typing { display: flex; align-items: center; padding-block: 0.35em; color: var(--md-on-surface-variant); font-size: var(--md-type-body-medium); line-height: 1.5; }
 .typing-label { display: grid; min-width: 0; }
 .typing-label > span { grid-area: 1 / 1; }
+.typing-label > span { grid-area: 1 / 1; justify-self: start; }
 .typing-row-enter-active { transition: opacity var(--md-dur-200) var(--md-ease-standard); }
 .typing-row-leave-active { transition: opacity var(--md-dur-100) var(--md-ease-standard); }
 .typing-phase-enter-active, .typing-phase-leave-active { transition: opacity var(--md-dur-200) var(--md-ease-standard); }
@@ -605,6 +614,8 @@
 .msg .tool-status { display: flex; gap: 0.4em; align-items: center; padding: 0.4em 0; color: var(--md-primary); font-size: var(--md-type-body-medium); }
 .msg .tool-status .tool-dot { width: 0.5em; height: 0.5em; border-radius: 50%; background: currentColor; animation: tool-pulse 1s var(--md-ease-standard) infinite; }
 @keyframes tool-pulse { 0%, 100% { opacity: 0.35; transform: scale(0.85); } 50% { opacity: 1; transform: scale(1); } }
+.chat-step-icon { display: inline-flex; align-items: center; flex: none; }
+.chat-step-icon svg { width: 1.15em; height: 1.15em; }
 /* 工具调用卡（不是正文）：一条消息内可按 seq 列多次；来源列表在它下面。 */
 .msg .tool-cards { display: flex; flex-direction: column; gap: 0.16em; margin: 0.25em 0 0.35em; }
 .msg .tool-card { min-width: 0; font-size: var(--md-type-label-medium); color: var(--md-on-surface-variant); }
@@ -614,6 +625,7 @@
 .msg .tool-card[open] > summary::before { content: "▾"; }
 .msg .tool-card-name, .msg .tool-card-source, .msg .tool-issue, .msg .tool-pending, .msg .tool-card-count { flex: none; white-space: nowrap; }
 .msg .tool-card-name { color: var(--md-primary); }
+.msg .tool-card-name { color: var(--md-on-surface); font-weight: 500; }
 .msg .tool-card-source { color: var(--md-on-surface-variant); opacity: 0.75; font-size: var(--md-type-label-small); }
 .msg .tool-card-query { flex: 1 1 7em; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .msg .tool-card-count { margin-inline-start: auto; }
@@ -667,7 +679,7 @@
 .icon-btn:hover { color: var(--tg-text); background: var(--mix-8); }
 /* —— 设置视图（与对话同级；左栏右边那一整块，不是弹窗）—— */
 /* 设置页头固定，只有 .settings-body 滚动。 */
-#settings-view { --settings-width: 760px; --settings-inset: calc(2 * var(--chat-space));
+#settings-view, #account-view { --settings-width: 760px; --settings-inset: calc(2 * var(--chat-space));
   flex: 1 1 auto; display: flex; flex-direction: column; min-width: 0; min-height: 0;
   background: var(--md-surface); color: var(--md-on-surface); }
 .settings-bar { flex: none; display: flex; align-items: center; gap: calc(var(--chat-space) / 2);
@@ -1056,6 +1068,7 @@ button.danger:hover { background: color-mix(in srgb, var(--md-error) 8%, transpa
 /* 思考折叠的 summary / 展开箭头（MD3 可展开列表）。 */
 .msg .think summary { cursor: pointer; list-style: none; color: var(--md-on-surface-variant);
   font-size: var(--md-type-label-medium); font-weight: 500; letter-spacing: 0.02em; }
+.msg .think > summary { display: flex; align-items: center; gap: 0.45em; min-height: 1.8em; cursor: pointer; list-style: none; color: var(--md-on-surface-variant); font-size: var(--md-type-body-medium); font-weight: 500; }
 .msg .think summary::-webkit-details-marker { display: none; }
 .msg .think summary::before { content: "▸ "; }
 .msg .think[open] summary::before { content: "▾ "; }

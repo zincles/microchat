@@ -32,16 +32,18 @@ onMounted(loadAccount);
 </script>
 
 <template>
-  <main id="account-view" class="account-pane" aria-labelledby="account-title">
-    <header class="account-header">
+  <main id="account-view" aria-labelledby="account-title">
+    <header class="settings-bar">
       <slot name="sidebar-toggle" />
       <VBtn class="account-back" variant="text" @click="emit('back')">
         <span aria-hidden="true" v-html="ICONS.arrowLeft"></span>
         返回对话
       </VBtn>
-      <h1 id="account-title">账户</h1>
+      <h1 id="account-title" class="settings-title">账户</h1>
     </header>
-    <div v-if="account" class="account-grid" role="group" aria-label="账户概览">
+    <div class="settings-body">
+      <div class="settings-box account-box">
+        <div v-if="account" class="account-grid" role="group" aria-label="账户概览">
       <section class="account-identity" aria-labelledby="account-identity-title">
         <span class="account-identity-icon" aria-hidden="true" v-html="ICONS.user"></span>
         <div class="account-identity-copy">
@@ -71,21 +73,20 @@ onMounted(loadAccount);
         </div>
       </section>
     </div>
-    <div v-else-if="error" class="account-state">
-      <p role="alert">{{ error }}</p>
-      <VBtn variant="text" @click="loadAccount">重试</VBtn>
+        <div v-else-if="error" class="account-state">
+          <p role="alert">{{ error }}</p>
+          <VBtn variant="text" @click="loadAccount">重试</VBtn>
+        </div>
+        <RequestLoading v-else label="读取账户…" />
+      </div>
     </div>
-    <RequestLoading v-else label="读取账户…" />
   </main>
 </template>
 <style scoped>
 
-.account-pane { flex: 1 1 auto; min-width: 0; width: min(100%, 52rem); margin: 0 auto; padding: clamp(1rem, 4vw, 2rem); color: var(--md-on-surface); }
-.account-header { display: flex; align-items: center; gap: 1rem; }
-.account-header h1 { margin: 0; font-size: var(--md-type-title-large); font-weight: 500; }
 .account-back :deep(.v-btn__content) { display: inline-flex; align-items: center; gap: 0.45em; }
 .account-back :deep(svg) { width: 1.1em; height: 1.1em; }
-.account-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--chat-space); margin-block-start: calc(2 * var(--chat-space)); }
+.account-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--chat-space); }
 .account-identity, .account-card { display: flex; min-width: 0; flex-direction: column; align-items: flex-start; border-radius: var(--md-shape-xl); }
  .account-identity { grid-column: 1; grid-row: 1 / span 2; justify-content: space-between; min-height: 14em; padding: calc(2 * var(--chat-space)); background: var(--md-primary-container); color: var(--md-on-primary-container); }
  .account-mode { grid-column: 2; grid-row: 1; }

@@ -39,6 +39,29 @@ test("账户概览以便当盒展示身份和实例状态", async ({ page }) => 
     expect(geometry.rects[".account-workspace"].y).toBeGreaterThan(geometry.rects[".account-identity"].bottom);
     expect(Math.abs(geometry.rects[".account-workspace"].width - geometry.width)).toBeLessThan(1);
   }
+  const accountBox = await account.locator(".settings-box").evaluate(element => {
+    const { x, width } = element.getBoundingClientRect();
+    const content = document.querySelector("#content")!.getBoundingClientRect();
+    return { x: x - content.x, width: width / content.width,
+      inset: getComputedStyle(document.querySelector("#account-view")!).getPropertyValue("--settings-inset").trim() };
+  });
+  await page.getByRole("button", { name: "返回对话" }).click();
+  await expect(account).toBeHidden();
+  if (await page.locator("#sessions-bar").evaluate(element => element.hasAttribute("inert"))) {
+    await page.getByRole("button", { name: "打开会话栏", exact: true }).click();
+  }
+  await page.locator("#settings-open").click();
+  const settingsBox = page.locator("#settings-view .settings-box").first();
+  await expect(settingsBox).toBeVisible();
+  const settingsGeometry = await settingsBox.evaluate(element => {
+    const { x, width } = element.getBoundingClientRect();
+    const content = document.querySelector("#content")!.getBoundingClientRect();
+    return { x: x - content.x, width: width / content.width,
+      inset: getComputedStyle(document.querySelector("#settings-view")!).getPropertyValue("--settings-inset").trim() };
+  });
+  expect(Math.abs(accountBox.x - settingsGeometry.x)).toBeLessThan(1);
+  expect(Math.abs(accountBox.width - settingsGeometry.width)).toBeLessThan(0.001);
+  expect(accountBox.inset).toBe(settingsGeometry.inset);
   expect(pageErrors).toEqual([]);
 });
 
