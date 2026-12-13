@@ -15,7 +15,7 @@ services:
     container_name: microchat
     restart: unless-stopped
     ports:
-      # 对外反代指向 8788。调试登录可直接获取 Cookie，对外访问仍需反代鉴权。
+      # 对外反代指向 8788，并提供 HTTPS。可在应用内启用所有者登录。
       - "127.0.0.1:8788:8788"
       # 本机 Vite 开发服务及脚本直连 API 用。
       - "127.0.0.1:8787:8787"
@@ -25,6 +25,8 @@ services:
       # 「更新」按钮：后端写这个标记，entrypoint 看见后原地重编译并重启前后端。
       # 也用它区分“容器部署（能自动重启）”与宿主二进制。
       MICROCHAT_RESTART_FILE: /app/data/.restart-request
+      # 本机开发时可启用容器内的源码监听，沿用同一个容器和数据目录。
+      MICROCHAT_WATCH_SOURCE: "${MICROCHAT_WATCH_SOURCE:-0}"
       # **默认为空 = 不限制任何 Host**（2026-11-02 用户定：域名部署不该要先撞一次 403
       # 再回来配环境变量）。空着就什么域名都能访问 —— 反代、内网 IP、隧道全都不用配。
       #

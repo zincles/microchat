@@ -16,6 +16,8 @@ npm run build
 
 `npm run typecheck` 检查应用源码、Vite 配置和行为测试。`npm test` 用 Node test runner 执行按领域维护的契约和行为测试。DOM 测试通过 `test/helpers/browser.ts` 安装环境，结束时卸载应用并恢复全局变量。`dist/` 和 `node_modules/` 不入库。开发时可另起后端或使用本机容器的 `8787`。Vite 默认将安全入口和 `/api` 代理到 `127.0.0.1:8787`。
 
+Podman 容器可用 `MICROCHAT_WATCH_SOURCE=1 podman compose up -d` 开启源码监听。entrypoint 每 2 秒核对前后端源码哈希，变化连续两次稳定后重新构建、重启服务；关闭时设为 `0` 并重新创建容器。常规容器仍可用 `podman compose restart` 手动重建。
+
 首次运行浏览器回归前执行 `npx playwright install chromium --only-shell`，之后运行 `npm run test:browser`。脚本构建发布产物，以临时数据目录和本地示例渠道启动真实 Go 服务，在桌面与 390px 触屏 Chromium 验证导航、设置、工作流与跨会话保存。
 
 ## 聊天界面的约定

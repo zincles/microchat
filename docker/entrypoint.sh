@@ -30,7 +30,7 @@ mkdir -p /build
 GO_HASH_FILE=/build/.microchat-go-hash
 WEB_HASH_FILE=/build/.microchat-web-hash
 go_source_hash() {
-  (find src/backend -type f -print | sort | xargs sha256sum) | sha256sum | cut -d' ' -f1
+  find src/backend -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1
 }
 web_source_hash() {
   {
@@ -38,7 +38,7 @@ web_source_hash() {
     sha256sum docker/entrypoint.sh
     find src/frontend \
       \( -type d \( -name node_modules -o -name dist -o -name .vite -o -name test \) -prune \) -o \
-      -type f -print | sort | xargs sha256sum
+      -type f -print0 | sort -z | xargs -0 sha256sum
   } | sha256sum | cut -d' ' -f1
 }
 GO_HASH=$(go_source_hash)
@@ -103,10 +103,29 @@ cd /app
 /tmp/microchat-server -addr "0.0.0.0:$PORT" -web-addr "0.0.0.0:8788" -web-dir /build/web/dist &
 BACK=$!
 trap 'kill "$BACK" 2>/dev/null || true; wait "$BACK" 2>/dev/null || true; exit 0' TERM INT
+WATCH_SOURCE=${MICROCHAT_WATCH_SOURCE:-0}
+PENDING_SOURCE=
+if [ "$WATCH_SOURCE" = 1 ]; then
+  echo "[entrypoint] 容器内监听前后端源码"
+fi
+
+source_changed() {
+  [ "$WATCH_SOURCE" = 1 ] || return 1
+  current="$(go_source_hash):$(web_source_hash)"
+  if [ "$current" = "$GO_HASH:$WEB_HASH" ]; then
+    PENDING_SOURCE=
+  elif [ "$current" = "$PENDING_SOURCE" ]; then
+    return 0
+  else
+    # 连续两次看到相同的新版本再重建，合并编辑器连续写入。
+    PENDING_SOURCE=$current
+  fi
+  return 1
+}
 while kill -0 "$BACK" 2>/dev/null; do
   # 保留端口发布、卷和容器，重新读源码与依赖并启动新版。
-  if [ -f "$RESTART_FILE" ]; then
-    echo "[entrypoint] 收到更新重启请求，重新编译前后端"
+  if [ -f "$RESTART_FILE" ] || source_changed; then
+    echo "[entrypoint] 收到更新请求或源码已变化，重建前后端"
     rm -f "$RESTART_FILE"
     kill "$BACK" 2>/dev/null || true
     wait "$BACK" 2>/dev/null || true

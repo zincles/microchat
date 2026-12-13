@@ -180,10 +180,8 @@ podman compose restart                                    # ← **每次提交�
   “旧镜像兼容路径”现场 `apk add --no-cache git`（脚本是 bind 的，所以源码更新后 restart 就能补）。
   ⚠ Go 编译必须带 `-buildvcs=false`：容器里 /app 是 bind 的、属主常与容器 root 不同，
   即便装了 git，`go build` 的 VCS stamping 也会因 dubious ownership 回 128（2026-11-09 实踩）。
-- **热重载**：**Go 没有任何内建热重载**（标准库不监视文件；生态里是 air 那类第三方工具）——我们的口径就是"`restart` = 重编译"。
-  前端要 **HMR** 用宿主 `./node_modules/.bin/vite`（:5173）：它读同一份后端配置、代理到 `127.0.0.1:8787`
-  —— 那正是容器的**回环口**（见上）⇒ 改前端文件即时热更新，而数据只有容器一个写者、宿主 node_modules 也不受影响。
-  容器页面由 Go 提供构建产物。
+- **容器源码监听**（可选）：Go 没有内建热重载；常规方式仍是 `podman compose restart` 重新构建并启动。需要容器内自动跟随 bind 源码时，用 `MICROCHAT_WATCH_SOURCE=1 podman compose up -d` 重建容器开启监听；入口每 2 秒比较前后端源码哈希，连续两次稳定后重新构建并启动。依赖或锁文件变化也会按入口现有流程重新安装。关闭时用 `MICROCHAT_WATCH_SOURCE=0 podman compose up -d`；改环境变量需重建容器，单纯 `restart` 不会更新环境。
+  前端也可用宿主 `./node_modules/.bin/vite`（:5173）做 HMR；它读同一份后端配置，代理到 `127.0.0.1:8787`，数据仍只由容器写入。容器页面由 Go 提供生产构建产物。
 - **podman 机器**（本机就是：没装 docker，用户定"专心 podman"）：就用 **`podman compose up -d`** ——
   rootless 用户态更安全、零 shim，provider 是 podman-compose。想敲 `docker compose` 这个词则
   `sudo apt install podman-docker`（`/usr/bin/docker` = `exec podman "$@"`，扒包看过）—— 非必需。
