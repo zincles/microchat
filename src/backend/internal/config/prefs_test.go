@@ -16,12 +16,13 @@ func TestPrefsBoolFieldsRoundTripIndependently(t *testing.T) {
 	paths.ConfigDir = filepath.Join(paths.DataDir, "config")
 
 	want := Prefs{
-		Markdown:      MarkdownPrefs{Enabled: new(true)},
-		Preview:       new(false),
-		CommandMenu:   new(true),
-		ChromeHide:    new(true),
-		PayloadViz:    new(false),
-		BarLeftHidden: new(true),
+		Markdown:         MarkdownPrefs{Enabled: new(true)},
+		Preview:          new(false),
+		CommandMenu:      new(true),
+		ChromeHide:       new(true),
+		PayloadViz:       new(false),
+		BarLeftHidden:    new(true),
+		UpdateAutoRebase: new(true),
 	}
 	if err := SavePrefs(paths, want); err != nil {
 		t.Fatalf("SavePrefs: %v", err)
@@ -45,6 +46,7 @@ func TestPrefsBoolFieldsRoundTripIndependently(t *testing.T) {
 	check("chrome_hide", got.ChromeHide, true)
 	check("payload_viz", got.PayloadViz, false)
 	check("bar_left_hidden", got.BarLeftHidden, true)
+	check("update_auto_rebase", got.UpdateAutoRebase, true)
 }
 
 // 缺文件时返回的是默认值；而且这些默认值的指针必须彼此独立 ——
@@ -52,7 +54,7 @@ func TestPrefsBoolFieldsRoundTripIndependently(t *testing.T) {
 func TestDefaultPrefsBoolPointersAreDistinct(t *testing.T) {
 	def := DefaultPrefs()
 	if def.Preview == nil || def.PayloadPreview == nil || def.CommandMenu == nil || def.ChromeHide == nil ||
-		def.PayloadViz == nil || def.BarLeftHidden == nil {
+		def.PayloadViz == nil || def.BarLeftHidden == nil || def.UpdateAutoCheck == nil || def.UpdateAutoRebase == nil {
 		t.Fatal("默认值里有 nil 的布尔指针")
 	}
 	*def.PayloadPreview = false
@@ -67,6 +69,13 @@ func TestDefaultPrefsBoolPointersAreDistinct(t *testing.T) {
 	*def.CommandMenu = true
 	if *def.PayloadViz || *def.BarLeftHidden {
 		t.Fatal("command_menu 与 payload_viz / bar_left_hidden 共用了同一个指针")
+	}
+	if *def.UpdateAutoRebase {
+		t.Fatal("自动变基默认应关闭")
+	}
+	*def.UpdateAutoRebase = true
+	if !*def.UpdateAutoCheck {
+		t.Fatal("自动变基与自动检查共用了同一个指针")
 	}
 }
 func TestDefaultPrefsThemeStyleIsMiuixAndKeepsExplicitMD3(t *testing.T) {

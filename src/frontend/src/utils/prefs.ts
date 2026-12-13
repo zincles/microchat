@@ -92,6 +92,7 @@ const FALLBACK_PREFS: Prefs = {
   message_editor: { reasoning: false, fullscreen: false },
   stream_effect: "typewriter",
   update_auto_check: true,
+  update_auto_rebase: false,
   brand_name: "MicroChat",
   brand_icon: "spark",
   welcome_text: "有什么想聊的？",
@@ -526,6 +527,10 @@ export function saveBarLeftHidden(on: boolean): void { setPref("bar_left_hidden"
 // `/update`，发现 remote_relation=behind 时顶部出现「GitHub 有新提交」。
 export function updateAutoCheckOn(): boolean { return flagPref("update_auto_check", true); }
 export function saveUpdateAutoCheck(on: boolean): void { setPref("update_auto_check", !!on); }
+
+// 自动变基只对明确确认的远端分叉生效，默认关闭。
+export function updateAutoRebaseOn(): boolean { return flagPref("update_auto_rebase", false); }
+export function saveUpdateAutoRebase(on: boolean): void { setPref("update_auto_rebase", !!on); }
 
 export function messageEditorPrefs(): MessageEditorPrefs {
   return { reasoning: cache.message_editor?.reasoning === true, fullscreen: cache.message_editor?.fullscreen === true };

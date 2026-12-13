@@ -113,6 +113,55 @@ func TestRebaseConflictAbortsToOriginalCommit(t *testing.T) {
 	}
 }
 
+// 浅克隆在读取到远端新提交后，必须拉全目标分支历史再判断祖先关系。
+func TestReadRemoteShallowCloneReportsBehindNotDiverged(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("没有 git")
+	}
+	root := t.TempDir()
+	remote := filepath.Join(root, "remote.git")
+	seed := filepath.Join(root, "seed")
+	local := filepath.Join(root, "local")
+	other := filepath.Join(root, "other")
+
+	runGit(t, "", "init", "--bare", remote)
+	runGit(t, "", "init", "-b", "main", seed)
+	gitConfig(t, seed)
+	writeFile(t, filepath.Join(seed, "base.txt"), "base\n")
+	runGit(t, seed, "add", ".")
+	runGit(t, seed, "commit", "-m", "base")
+	runGit(t, seed, "remote", "add", "origin", remote)
+	runGit(t, seed, "push", "origin", "main")
+	runGit(t, remote, "symbolic-ref", "HEAD", "refs/heads/main")
+
+	runGit(t, "", "clone", "--depth=1", "file://"+filepath.ToSlash(remote), local)
+	t.Setenv("MICROCHAT_REPO_ROOT", local)
+	localCommit := runGit(t, local, "rev-parse", "HEAD")
+	same := ReadRemote(context.Background(), "main", localCommit)
+	if same.Relation != "same" {
+		t.Fatalf("相同提交关系错误：%+v", same)
+	}
+	if shallow := runGit(t, local, "rev-parse", "--is-shallow-repository"); shallow != "true" {
+		t.Fatalf("相同提交检查不应下载完整历史：shallow=%s", shallow)
+	}
+	runGit(t, "", "clone", remote, other)
+	gitConfig(t, other)
+	writeFile(t, filepath.Join(other, "remote.txt"), "remote\n")
+	runGit(t, other, "add", ".")
+	runGit(t, other, "commit", "-m", "remote update")
+	runGit(t, other, "push", "origin", "main")
+
+	got := ReadRemote(context.Background(), "main", localCommit)
+	if got.Relation != "behind" || got.Behind != 1 {
+		t.Fatalf("浅克隆的落后关系被误判：relation=%q behind=%d remote=%+v", got.Relation, got.Behind, got)
+	}
+	if got.Subject != "remote update" {
+		t.Fatalf("远端提交标题未读取：%q", got.Subject)
+	}
+	if shallow := runGit(t, local, "rev-parse", "--is-shallow-repository"); shallow != "false" {
+		t.Fatalf("关系判断后本地历史仍被截断：%s", shallow)
+	}
+}
 func gitConfig(t *testing.T, dir string) {
 	t.Helper()
 	runGit(t, dir, "config", "user.name", "microchat test")

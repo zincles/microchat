@@ -244,3 +244,24 @@ test("首次同步迁移旧散键，迁移回执保留同期的本地编辑", { 
   assert.equal(persisted.text_scale, "1.15");
   assert.equal(persisted.send, "ctrl-enter");
 });
+
+test("自动变基偏好默认关闭并持久化", async (t) => {
+  installBrowser(t);
+  const saved = Promise.withResolvers<void>();
+  let written: Prefs | undefined;
+  t.mock.method(globalThis, "fetch", async (_input: string, init?: RequestInit) => {
+    if (init?.method === "GET") return view({});
+    written = putBody(init);
+    saved.resolve();
+    return view(written);
+  });
+
+  const prefs = await loadPrefs("auto-rebase-default");
+  assert.equal(prefs.updateAutoRebaseOn(), false);
+  await prefs.syncPrefs();
+  prefs.saveUpdateAutoRebase(true);
+  assert.equal(prefs.updateAutoRebaseOn(), true);
+  prefs.flushPrefs();
+  await saved.promise;
+  assert.equal(written?.update_auto_rebase, true);
+});

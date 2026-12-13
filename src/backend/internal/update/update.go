@@ -51,7 +51,7 @@ type Status struct {
 	Behind         int    `json:"behind,omitempty"`          // 本地落后远端
 }
 
-// Remote：origin 上某个分支的最新提交。只查远端，不改本地 refs（不 fetch）。
+// Remote：origin 分支的提交快照；不切换本地分支，浅克隆需要时补齐祖先历史。
 type Remote struct {
 	Commit   string
 	Short    string
@@ -91,31 +91,68 @@ func ReadRemote(ctx context.Context, branch string, local string) Remote {
 		remote.Relation = "same"
 		return remote
 	}
-	// 远端是本地祖先 ⇒ 本地领先（有未推送提交）。反之本地是远端祖先 ⇒ 落后。
+	// 浅历史无法证明祖先关系时先补全目标分支，再分类；未知绝不报成分叉。
 	code, _ := gitExitCode(ctx, RepoRoot(), "merge-base", "--is-ancestor", commit, local)
-	switch code {
-	case 0:
+	if code == 0 {
 		remote.Relation = "ahead"
 		remote.Ahead = revCount(ctx, commit, local)
-	case 1:
-		code, _ = gitExitCode(ctx, RepoRoot(), "merge-base", "--is-ancestor", local, commit)
-		if code == 0 {
+		return remote
+	}
+	if code != 1 {
+		remote.Relation = "unknown"
+		return remote
+	}
+
+	code, _ = gitExitCode(ctx, RepoRoot(), "merge-base", "--is-ancestor", local, commit)
+	if code == 0 {
+		remote.Relation = "behind"
+		remote.Behind = revCount(ctx, local, commit)
+		return remote
+	}
+	if code != 1 {
+		remote.Relation = "unknown"
+		return remote
+	}
+	if repositoryIsShallow(ctx, RepoRoot()) {
+		if !fetchRemoteHistory(ctx, RepoRoot(), branch) {
+			remote.Relation = "unknown"
+			return remote
+		}
+		remoteAhead, _ := gitExitCode(ctx, RepoRoot(), "merge-base", "--is-ancestor", commit, local)
+		localBehind, _ := gitExitCode(ctx, RepoRoot(), "merge-base", "--is-ancestor", local, commit)
+		switch {
+		case remoteAhead == 0:
+			remote.Relation = "ahead"
+			remote.Ahead = revCount(ctx, commit, local)
+		case localBehind == 0:
 			remote.Relation = "behind"
 			remote.Behind = revCount(ctx, local, commit)
-		} else if code == 1 {
+		case remoteAhead == 1 && localBehind == 1:
 			remote.Relation = "diverged"
-		} else {
+		default:
 			remote.Relation = "unknown"
 		}
-	default:
-		// 远端对象本地没有（还没 fetch）—— 说不出领先/落后，但确实不同。
-		remote.Relation = "unknown"
+		return remote
 	}
+	remote.Relation = "diverged"
 	return remote
 }
 
-// remoteSubject：远程最新提交的标题。对象本地已有就直接读；没有就先 fetch 这个
-// 分支的浅对象（只为了显示一句 commit message，不 merge、不改本地分支）。
+func fetchRemoteHistory(ctx context.Context, root, branch string) bool {
+	ref := "HEAD"
+	if strings.TrimSpace(branch) != "" {
+		ref = branch
+	}
+	_, err := git(ctx, root, "fetch", "--quiet", "--unshallow", "--no-tags", "origin", ref)
+	return err == nil
+}
+
+func repositoryIsShallow(ctx context.Context, root string) bool {
+	out, err := git(ctx, root, "rev-parse", "--is-shallow-repository")
+	return err != nil || strings.TrimSpace(out) == "true"
+}
+
+// remoteSubject：取不到提交对象时只取远端 tip；全历史在祖先关系确实不明时再拉。
 func remoteSubject(ctx context.Context, root, commit, branch string) string {
 	out, err := git(ctx, root, "show", "-s", "--format=%s", commit)
 	if err == nil {
@@ -125,7 +162,12 @@ func remoteSubject(ctx context.Context, root, commit, branch string) string {
 	if strings.TrimSpace(branch) != "" {
 		ref = branch
 	}
-	if _, ferr := git(ctx, root, "fetch", "--quiet", "--depth=1", "--no-tags", "origin", ref); ferr != nil {
+	args := []string{"fetch", "--quiet", "--no-tags"}
+	if repositoryIsShallow(ctx, root) {
+		args = append(args, "--depth=1")
+	}
+	args = append(args, "origin", ref)
+	if _, err := git(ctx, root, args...); err != nil {
 		return ""
 	}
 	out, err = git(ctx, root, "show", "-s", "--format=%s", commit)

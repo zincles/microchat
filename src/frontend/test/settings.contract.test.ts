@@ -151,7 +151,7 @@ test("设置搜索：俗称定位到具体字段，Markdown 分项沿用服务�
     ["Miuix", "appearance", "theme-style"], ["跟随系统", "appearance", "theme"],
     ["默认智能体", "chat", "default-agent"], ["自动压缩", "chat", "auto-compact"],
     ["标题模型", "chat", "title-model"], ["ＭＥＲＭＡＩＤ", "appearance", "markdown-mermaid"], ["Alt", "appearance", "send-mode"],
-    ["历史思考", "provider", "global-model-rules"], ["品牌图标", "update", "brand-icon"],
+    ["历史思考", "provider", "global-model-rules"], ["品牌图标", "update", "brand-icon"], ["自动变基", "update", "auto-rebase"],
   ]) {
     const hit = searchSettings(query, markdown)[0];
     assert.equal(hit?.page, page, query);

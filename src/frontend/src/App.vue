@@ -62,7 +62,7 @@ import { useSessionActions } from "./composables/useSessionActions.ts";
 import { useSessionIndex } from "./composables/useSessionIndex.ts";
 import { useHistoryActions } from "./composables/useHistoryActions.ts";
 import type {
-  CreateSessionRequest, FlowRunTrace, Message,
+  CreateSessionRequest, FlowRunTrace, Message, TaskBoard,
   RunnerConversationTarget, RunnerConversationView, RunnerProjectAction, SessionStatus, SessionView, TurnStatus,
   Session, UpdateSessionRequest,
 } from "./api/types.ts";
@@ -155,7 +155,7 @@ function onPickAction(action: (item: PickerItem) => unknown, item: PickerItem): 
 const {
   reloadSeconds, backendUpdate, backendUpdateMessage, backendUpdating,
   scheduleReload, startUpdatePolling, runBackendUpdate,
-} = useAppUpdate({ api, toast, askConfirm });
+} = useAppUpdate({ api, taskBoard, toast, askConfirm });
 
 // 服务器是**偏好的权威**：先用本地镜像铺第一帧，再问服务器；失败只 toast。
 syncPrefs()

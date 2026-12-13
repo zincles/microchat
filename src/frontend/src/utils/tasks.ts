@@ -27,6 +27,12 @@ export function busySessionIds(board: TaskBoard | null | undefined): string[] {
   return [...ids];
 }
 
+// 自动更新要求确认整个进程没有活跃 Task 或队列；没有任务快照时也按忙碌处理。
+export function hasActiveTasks(board: TaskBoard | null | undefined): boolean {
+  return !board || board.running > 0 || board.tasks.some(task => !task.finished_at) ||
+    board.queues.some(queue => !queue.finished_at);
+}
+
 interface TaskRow extends TaskRecord { depth: number }
 interface TaskGroup { key: string; label: string; items: TaskRow[] }
 const GROUP_LABELS: Record<string, string> = { llm: "模型调用", plain: "其他任务" };

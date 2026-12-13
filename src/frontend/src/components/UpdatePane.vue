@@ -6,7 +6,7 @@
 // `started_at` 变了才刷新 —— 只看 /health 会被尚未被收掉的旧进程骗过去。
 import { computed, onMounted, onUnmounted, ref, shallowRef } from "vue";
 import { VBtn, VSwitch, VTextField } from "vuetify/components";
-import { sharedApi, saveBrandPrefs, prefsSnapshot, refreshPrefs, saveUpdateAutoCheck, updateAutoCheckOn } from "../utils/prefs.ts";
+import { sharedApi, saveBrandPrefs, prefsSnapshot, refreshPrefs, saveUpdateAutoCheck, updateAutoCheckOn, saveUpdateAutoRebase, updateAutoRebaseOn } from "../utils/prefs.ts";
 import { waitForRestart } from "../utils/update.ts";
 import {
   checkPwaUpdate,
@@ -63,6 +63,7 @@ const error = ref("");
 const log = ref("");
 // 自动检查更新：App 每 5 分钟拉一次 /update；这个开关只负责写偏好并通知 App。
 const autoCheck = ref(updateAutoCheckOn());
+const autoRebase = ref(updateAutoRebaseOn());
 
 // PWA 前端壳：当前页面构建身份（构建时注入） vs 服务器 build.json。
 const pageBuildId = typeof __BUILD_ID__ !== "undefined" ? __BUILD_ID__ : "";
@@ -143,6 +144,12 @@ function buildLabel(value: string, fallback: string): string {
 function setAutoCheck(value: boolean | null): void {
   autoCheck.value = !!value;
   saveUpdateAutoCheck(autoCheck.value);
+  window.dispatchEvent(new Event("mc-update-auto-check"));
+}
+
+function setAutoRebase(value: boolean | null): void {
+  autoRebase.value = !!value;
+  saveUpdateAutoRebase(autoRebase.value);
   window.dispatchEvent(new Event("mc-update-auto-check"));
 }
 
@@ -262,7 +269,23 @@ onUnmounted(() => stopPwaInstallListener?.());
                 @update:model-value="setAutoCheck"
               />
             </label>
-            <p id="auto-update-hint" class="hint">开启后每 5 分钟检查 GitHub；只有远端明确落后、工作区干净且容器支持重启时才自动拉取并重启前后端。有未提交修改、分叉、远端状态不明或非容器部署时只提示手动处理。</p>
+            <p id="auto-update-hint" class="hint">开启后每 5 分钟检查；远端确认落后时，工作区干净、没有运行任务且容器支持重启才自动拉取并重启。已确认分叉默认只提示；自动变基需另行开启。历史不完整、非容器部署或有未提交修改时不自动更新。</p>
+          </div>
+
+          <div id="setting-auto-rebase" class="settings-item" tabindex="-1">
+            <label class="field">
+              <span>自动变基（已确认分叉）</span>
+              <VSwitch
+                :model-value="autoRebase"
+                color="primary"
+                density="compact"
+                hide-details
+                :disabled="!autoCheck"
+                aria-describedby="auto-rebase-hint"
+                @update:model-value="setAutoRebase"
+              />
+            </label>
+            <p id="auto-rebase-hint" class="hint">默认关闭。开启后，仅在自动更新已开启、远端分叉关系已确认、工作区干净且容器支持重启时自动变基。若有运行中的任务或队列，会等全部结束后再更新；无法确认任务或提交关系时不会自动执行。</p>
           </div>
 
           <template v-if="status">

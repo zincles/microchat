@@ -142,7 +142,16 @@ test("更新面板：显示提交 + 拉取并重启（由 entrypoint 接手）",
   assert.match(updateBar, /update-backend/, "顶部更新条没有更新前后端的动作");
   assert.match(updateSrc, /autoBackendUpdate/, "更新 composable 没有自动更新 GitHub");
   assert.match(updateSrc, /5 \* 60 \* 1000/, "自动更新不是每 5 分钟");
-  assert.match(updateSrc, /status\.remote_relation !== "behind"/, "自动更新未限制为确认落后的远端");
+  assert.match(updateSrc, /status\.remote_relation !== "behind" && status\.remote_relation !== "diverged"/, "自动更新只接受已确认落后或启用自动变基的分叉");
+  assert.match(updateSrc, /status\.remote_relation === "diverged" && !updateAutoRebaseOn\(\)/, "自动变基未默认受独立偏好限制");
+  assert.match(app, /useAppUpdate\(\{ api, taskBoard, toast, askConfirm \}\)/, "App 没有把同一任务快照传给更新生命周期");
+  assert.match(updateSrc, /hasActiveTasks\(taskBoard\.value\)/, "更新前没有等待任务看板空闲");
+  assert.match(updateSrc, /board = await api\.tasks\(\)/, "更新前没有刷新任务看板");
+  assert.match(updateSrc, /watch\(taskBoard/, "任务结束后没有唤醒等待中的自动更新");
+  assert.match(updateSrc, /rebase \? await api\.rebaseUpdate\(\) : await api\.pullUpdate\(\)/, "自动变基没有调用变基 API");
+  assert.match(pane, /update_auto_rebase|updateAutoRebaseOn/, "自动变基开关没有接持久化偏好");
+  assert.match(pane, /自动变基（已确认分叉）/, "更新面板没有独立自动变基选项");
+  assert.match(pane, /setting-auto-rebase/, "自动变基设置没有搜索锚点");
   assert.match(updateSrc, /if \(status\.dirty\)/, "自动更新未阻止有未提交修改时拉取");
   assert.match(updateSrc, /if \(!status\.restart_supported\)/, "自动更新未要求部署支持重启");
   assert.match(readSource("components/UpdatePane.vue"), /自动更新（每 5 分钟）/, "更新面板没有自动更新开关");

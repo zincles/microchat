@@ -236,6 +236,8 @@ type Prefs struct {
 	// UpdateAutoCheck：每 5 分钟查一次 GitHub 最新提交；发现落后时顶部出现更新条。
 	// 缺字段 = 开（旧 prefs.json 不用改）。
 	UpdateAutoCheck *bool `json:"update_auto_check,omitempty"`
+	// UpdateAutoRebase：自动检查发现已确认分叉时是否允许自动变基；缺字段 = 关闭。
+	UpdateAutoRebase *bool `json:"update_auto_rebase,omitempty"`
 }
 
 const defaultThemeStyle = "miuix"
@@ -247,31 +249,32 @@ const defaultStreamEffect = "typewriter"
 // `=== "1"` 的那些 = false）—— 迁移不该悄悄改掉任何人的现状。
 func DefaultPrefs() Prefs {
 	return Prefs{
-		Markdown:  MarkdownPrefs{}, // Enabled 为 nil ⇒ 开；Disabled 空 ⇒ 全开
-		Theme:     "",
-		ThemeStyle: defaultThemeStyle,
-		TextScale: "",
-		FontBody:  "",
-		FontMono:  "",
-		UserName:  macro.DefaultUserName,
+		Markdown:    MarkdownPrefs{}, // Enabled 为 nil ⇒ 开；Disabled 空 ⇒ 全开
+		Theme:       "",
+		ThemeStyle:  defaultThemeStyle,
+		TextScale:   "",
+		FontBody:    "",
+		FontMono:    "",
+		UserName:    macro.DefaultUserName,
 		BrandName:   "MicroChat",
 		BrandIcon:   "spark",
 		WelcomeText: "有什么想聊的？",
-		Send:      "",
+		Send:        "",
 		// ⚠ 每一格都要**独立**的指针（2026-11-02 修）。从前写的是 `on := true; off := false`
 		// 然后所有 `&on` / `&off` 共用同一个变量 —— JSON 解码 `command_menu:true` 会把那个
 		// 共享的 `off` 改成 true，连带 `payload_viz` / `bar_left_hidden` 一起变；下一行
 		// `payload_viz:false` 又把它改回来。最终值取决于字段在 JSON 里的顺序，
 		// 表现是"开关怎么点都存不住"（实测：界面 on、服务端 off）。
 		// `new(true)` 每次调用都分配一个新变量（Go 1.26）。
-		Preview:         new(true),
-		PayloadPreview:  new(true),
-		CommandMenu:     new(false),
-		ChromeHide:      new(true),
-		PayloadViz:      new(false),
-		BarLeftHidden:   new(false),
-		UpdateAutoCheck: new(true),
-		StreamEffect:    defaultStreamEffect,
+		Preview:          new(true),
+		PayloadPreview:   new(true),
+		CommandMenu:      new(false),
+		ChromeHide:       new(true),
+		PayloadViz:       new(false),
+		BarLeftHidden:    new(false),
+		UpdateAutoCheck:  new(true),
+		UpdateAutoRebase: new(false),
+		StreamEffect:     defaultStreamEffect,
 	}
 }
 

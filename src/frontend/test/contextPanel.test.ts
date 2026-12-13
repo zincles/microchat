@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ContextUsage, TaskBoard, TaskRecord } from "../src/api/types.ts";
 import { contextUsageRows } from "../src/utils/format.ts";
-import { activeTaskGroups } from "../src/utils/tasks.ts";
+import { activeTaskGroups, hasActiveTasks } from "../src/utils/tasks.ts";
 
 const usage: ContextUsage = {
   used_tokens: 9857, budget_tokens: 995904, remaining_tokens: 986047,
@@ -41,4 +41,22 @@ test("任务面板保留全部活跃记录、父子层级与无父记录，完�
   assert.ok(groups[0].items.every(t => t.cancelable));
   const after = activeTaskGroups({ ...board, running: 0, tasks: board.tasks.map(t => ({ ...t, finished_at: 2200 })) });
   assert.deepEqual(after, []);
+});
+
+test("自动更新等待所有活跃 Task 和队列结束，未知任务状态也不放行", () => {
+  assert.equal(hasActiveTasks(null), true);
+  const activeTask: TaskBoard = {
+    now: 2000, running: 1, tasks: [task("turn")], queues: [],
+  };
+  assert.equal(hasActiveTasks(activeTask), true);
+  const activeQueue: TaskBoard = {
+    now: 2000, running: 0, tasks: [],
+    queues: [{ id: "q", kind: "compact", group: "plain", title: "压缩", index: 1, total: 1, state: "进行中", started_at: 1000 }],
+  };
+  assert.equal(hasActiveTasks(activeQueue), true);
+  const idle: TaskBoard = {
+    now: 2000, running: 0, tasks: [task("done", { finished_at: 1500, outcome: "成功" })],
+    queues: [{ id: "q", kind: "compact", group: "plain", title: "压缩", index: 1, total: 1, state: "成功", started_at: 1000, finished_at: 1500 }],
+  };
+  assert.equal(hasActiveTasks(idle), false);
 });

@@ -80,6 +80,7 @@ const FIELDS = [
   ["security", "security-entrance", "安全入口地址", "登录 Cookie 路径"],
   ["security", "security-response", "未授权访问响应", "404 403 黑洞"],
   ["update", "auto-update", "自动更新", "GitHub 每 5 分钟 检查更新"],
+  ["update", "auto-rebase", "自动变基", "GitHub 分叉 远端本地历史 重放提交"],
   ["update", "pwa", "前端缓存（PWA）", "强制刷新 Service Worker 安装版"],
   ["update", "brand-name", "品牌名称", "应用名称 标题"],
   ["update", "brand-icon", "品牌图标", "应用图标 logo"],

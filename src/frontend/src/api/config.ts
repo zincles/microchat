@@ -175,6 +175,7 @@ export interface Prefs {
   message_editor?: MessageEditorPrefs;
   stream_effect?: StreamEffect;
   update_auto_check?: boolean;
+  update_auto_rebase?: boolean;
   brand_name: string;
   brand_icon: "spark" | "chat" | "bot" | "messagePlus";
   welcome_text: string;
