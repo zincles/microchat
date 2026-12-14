@@ -271,6 +271,7 @@ async function copyAgent(agent: Agent): Promise<void> {
       segments: agent.segments,
       latest_prompt_segments: agent.latest_prompt_segments,
       preset_id: agent.preset_id,
+      default_model: agent.default_model,
       prompt_entries: agent.prompt_entries,
       abilities: agent.abilities,
       prepend_state: agent.prepend_state,

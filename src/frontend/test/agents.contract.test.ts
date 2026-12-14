@@ -21,7 +21,7 @@ test("系统提示词拼装：base + 追加段（顺序、空行、缺段跳过�
   assert.deepEqual(missingSegments(["a", "katex"], lib), ["a"]);
 });
 
-test("智能体文件 v3：携带最新用户消息段及所有引用段；导入兼容旧版本", () => {
+test("智能体文件 v4：携带默认模型、最新用户消息段及所有引用段；导入兼容旧版本", () => {
   const lib = [
     { id: "katex", text: "数学用 $…$ 写。" },
     { id: "mcp", text: "需要联网时调用搜索。" },
@@ -30,12 +30,14 @@ test("智能体文件 v3：携带最新用户消息段及所有引用段；导�
   const agent = {
     id: "rp-agent-simple", name: "RP Agent", description: "负责主持与旁白", system_prompt: "你是主持人。",
     segments: ["katex", "合理的RolePlay", "mcp"], latest_prompt_segments: ["katex"], first_message: "开场",
+    default_model: { provider: "openai", model: "gpt-6" },
     // 能力也引用段（2026-10-28）：`mcp` 与 agent 自己那份重叠；`katex` 也被最新用户消息复用。
     abilities: { title: { enabled: false }, compact: { segments: ["mcp", "katex"] } }, prepend_state: true,
   };
   const card = buildCartridge(agent, lib);
-  assert.equal(card.version, 3);
+  assert.equal(card.version, 4);
   assert.equal(card.agent.description, "负责主持与旁白");
+  assert.deepEqual(card.agent.default_model, { provider: "openai", model: "gpt-6" });
   assert.equal(card.agent.system_prompt, "你是主持人。"); // base 原文，**不拼平**
   assert.deepEqual(card.agent.segments, ["katex", "合理的RolePlay", "mcp"]); // 引用照旧
   assert.deepEqual(card.agent.latest_prompt_segments, ["katex"]);
@@ -55,6 +57,7 @@ test("智能体文件 v3：携带最新用户消息段及所有引用段；导�
   const back = cartridgeAgent(card);
   assert.equal(back.agent.name, "RP Agent");
   assert.equal(back.agent.description, "负责主持与旁白");
+  assert.deepEqual(back.agent.default_model, { provider: "openai", model: "gpt-6" });
   assert.deepEqual(back.agent.segments, ["katex", "合理的RolePlay", "mcp"]);
   assert.deepEqual(back.agent.latest_prompt_segments, ["katex"]);
   assert.equal(back.segments.length, 2);

@@ -299,6 +299,8 @@ type Agent struct {
 	Description string `json:"description,omitempty"`
 	// Kind：agent 的实现类型。空 / "prompt" = 现有提示词 Agent；"flow" = 由 FlowGraph 驱动。
 	Kind string `json:"kind,omitempty"`
+	// DefaultModel：新建会话草稿切换到此 Agent 时使用；空 = 保留当前模型。
+	DefaultModel *AgentModel `json:"default_model,omitempty"`
 	// Flow：FlowAgent 的图（editor 存的结构；chat 的 FlowAgent 运行时第一版会解释它）。
 	// 用 RawMessage 是为了让节点 schema 先在前端演进，不在 Go 里复制一份节点表。
 	Flow         *flow.Graph `json:"flow,omitempty"`
@@ -322,6 +324,11 @@ type Agent struct {
 	// PrependState：出站时把当前状态表渲染成 `<current_state>` 块，贴到用户句首。
 	// 缺省 = 关（只有 RP 这类 Agent 需要；一般问答用不到）。
 	PrependState *bool `json:"prepend_state,omitempty"`
+}
+
+type AgentModel struct {
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
 }
 
 // Segment：一段可复用的提示词（"system prompt segment"，用户定 2026-10-11）。
@@ -386,6 +393,15 @@ func (c AgentsConfig) Validate() error {
 			}
 		default:
 			return fmt.Errorf("agent %q 类型只能是 prompt 或 flow", agent.ID)
+		}
+		if agent.DefaultModel != nil {
+			provider, model := strings.TrimSpace(agent.DefaultModel.Provider), strings.TrimSpace(agent.DefaultModel.Model)
+			if (provider == "") != (model == "") {
+				return fmt.Errorf("agent %q 的 default_model 必须同时包含 provider 和 model", agent.ID)
+			}
+			if provider != agent.DefaultModel.Provider || model != agent.DefaultModel.Model {
+				return fmt.Errorf("agent %q 的 default_model provider/model 不能包含首尾空白", agent.ID)
+			}
 		}
 	}
 	return nil
@@ -530,7 +546,7 @@ type Timeouts struct {
 }
 
 type ProvidersConfig struct {
-	Providers []Provider `json:"providers"`
+	Providers []Provider      `json:"providers"`
 	Groups    []ProviderGroup `json:"groups,omitempty"`
 }
 

@@ -33,6 +33,11 @@ export interface PromptEntry {
   system_prompt?: boolean;
 }
 
+export interface AgentModel {
+  provider: string;
+  model: string;
+}
+
 export interface Agent {
   id: string;
   name: string;
@@ -52,6 +57,8 @@ export interface Agent {
   prompt_entries?: PromptEntry[];
   preset_id?: string;
   abilities?: Record<string, AbilityToggle>;
+  /** 新建对话草稿使用的模型；空 = 保留当前模型。 */
+  default_model?: AgentModel;
   prepend_state?: boolean;
 }
 
@@ -83,6 +90,7 @@ export interface CreateAgentRequest {
   latest_prompt_segments?: string[];
   prompt_entries?: PromptEntry[];
   preset_id?: string;
+  default_model?: AgentModel;
   abilities?: Record<string, AbilityToggle>;
   prepend_state?: boolean;
 }
@@ -101,6 +109,7 @@ export interface UpdateAgentRequest {
   prompt_entries?: PromptEntry[];
   preset_id?: string;
   abilities?: Record<string, AbilityToggle>;
+  default_model?: AgentModel;
   prepend_state?: boolean;
 }
 

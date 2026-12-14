@@ -185,6 +185,7 @@ func TestLoadAgentsRejectsInvalidFiles(t *testing.T) {
 		{"系统引用不存在", `{"agents":[{"id":"a","segments":["missing"]}]}`, `agent "a" 引用了不存在的提示词段：missing`},
 		{"最新用户引用不存在", `{"agents":[{"id":"a","latest_prompt_segments":["missing"]}]}`, `agent "a" 的最新用户消息引用了不存在的提示词段：missing`},
 		{"能力引用不存在", `{"agents":[{"id":"a","abilities":{"title":{"segments":["missing"]},"compact":{"segments":["missing"]}}}]}`, `agent "a" 的能力 "compact" 引用了不存在的提示词段：missing`},
+		{"Agent 默认模型必须成对", `{"agents":[{"id":"a","default_model":{"provider":"openai"}}]}`, "必须同时包含 provider 和 model"},
 	} {
 		t.Run(probe.name, func(t *testing.T) {
 			paths := Paths{ConfigDir: t.TempDir()}

@@ -27,54 +27,53 @@ import (
 // 手写 id 的老路仍然通 —— 直接写进 `agents.json`，加载器照收（历史数据不受影响）。
 
 type CreateAgentReq struct {
-	// 名称是**唯一的人类句柄** —— id 由后端生成，不接受指定。
-	Name string `json:"name"`
-	// Description：列表里的一句说明（可选，不参与提示词拼装）。
+	// 名称是唯一的人类句柄，id 由后端生成。
+	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
-	// Kind / Flow：FlowAgent 类型与图（2026-11-11）。空 kind = 传统提示词 Agent。
+	// 空 kind = 传统提示词 Agent。
 	Kind         string      `json:"kind,omitempty"`
 	Flow         *flow.Graph `json:"flow,omitempty"`
 	SystemPrompt string      `json:"system_prompt"`
-	// FirstMessage：首段对话（新会话的第一条 assistant 消息；空 = 不启用）。
-	FirstMessage string `json:"first_message,omitempty"`
-// Segments：系统提示词追加段。引用的段必须在库里 ⇒ 400。
-	Segments []string `json:"segments,omitempty"`
-	// LatestPromptSegments：仅在请求装配中追加到最新用户消息，不进入存档。
+	FirstMessage string      `json:"first_message,omitempty"`
+	// Segments 引用的段必须在库里。
+	Segments             []string `json:"segments,omitempty"`
 	LatestPromptSegments []string `json:"latest_prompt_segments,omitempty"`
-	// PresetID：绑定到酒馆原始预设（tavern_presets.id）；空 = 不绑定。
-	PresetID string `json:"preset_id,omitempty"`
-	// PromptEntries：手工/高级提示词计划（可选；空 = base + segments）。
-	PromptEntries []config.PromptEntry `json:"prompt_entries,omitempty"`
-	// Abilities：能力开关（键 = 能力 id）。**缺省 = 默认全开**；未知的 id ⇒ 400。
-	Abilities    map[string]config.AbilityToggle `json:"abilities,omitempty"`
-	PrependState *bool                           `json:"prepend_state,omitempty"`
+	PresetID             string   `json:"preset_id,omitempty"`
+	// DefaultModel 是新建会话草稿使用的模型；空 = 保留当前模型。
+	DefaultModel  *config.AgentModel              `json:"default_model,omitempty"`
+	PromptEntries []config.PromptEntry            `json:"prompt_entries,omitempty"`
+	Abilities     map[string]config.AbilityToggle `json:"abilities,omitempty"`
+	PrependState  *bool                           `json:"prepend_state,omitempty"`
 }
 
 type UpdateAgentReq struct {
-	Name        *string `json:"name"`
-	Description *string `json:"description"`
-	// Kind / Flow：nil = 不动；"flow" + flow 图 = 保存 FlowAgent。
-	Kind         *string     `json:"kind,omitempty"`
-	Flow         *flow.Graph `json:"flow,omitempty"`
-	SystemPrompt *string     `json:"system_prompt"`
-	// FirstMessage：nil = 不动；`""` = 清掉（首段不启用）；非空 = 写进去。
-	FirstMessage *string `json:"first_message"`
-	// Segments：给了就**整段替换**这串引用（nil = 不动；`[]` = 清空）。引用的段必须在库里 ⇒ 400。
-	Segments []string `json:"segments,omitempty"`
-	// LatestPromptSegments：给了就整段替换；[] 清空。
-	LatestPromptSegments []string `json:"latest_prompt_segments,omitempty"`
-	// PresetID：nil = 不动；"" = 解绑；非空 = 绑定。
-	PresetID *string `json:"preset_id,omitempty"`
-	// PromptEntries：nil = 不动；[] = 清空；非空 = 整段替换。
-	PromptEntries *[]config.PromptEntry `json:"prompt_entries,omitempty"`
-	// Abilities：给了就**整段替换**这张映射（与 `system_prompt` 一个语义；nil = 不动）。
-	// 未知的能力 id ⇒ 400（写了不生效是最难查的一类问题，不许静默忽略）。
-	Abilities map[string]config.AbilityToggle `json:"abilities,omitempty"`
-	// 把它设为 `agents.json` 的 `default_agent`（新建会话默认用它）。
-	MakeDefault bool `json:"make_default"`
-	// 改 id = **重命名**：连同 `default_agent` 与所有会话的引用一起搬（空串 = 不改）。
-	NewID        *string `json:"new_id"`
-	PrependState *bool   `json:"prepend_state,omitempty"`
+	Name                 *string                         `json:"name"`
+	Description          *string                         `json:"description"`
+	Kind                 *string                         `json:"kind,omitempty"`
+	Flow                 *flow.Graph                     `json:"flow,omitempty"`
+	SystemPrompt         *string                         `json:"system_prompt"`
+	FirstMessage         *string                         `json:"first_message"`
+	Segments             []string                        `json:"segments,omitempty"`
+	LatestPromptSegments []string                        `json:"latest_prompt_segments,omitempty"`
+	PresetID             *string                         `json:"preset_id,omitempty"`
+	PromptEntries        *[]config.PromptEntry           `json:"prompt_entries,omitempty"`
+	Abilities            map[string]config.AbilityToggle `json:"abilities,omitempty"`
+	MakeDefault          bool                            `json:"make_default"`
+	NewID                *string                         `json:"new_id"`
+	// nil = 不动；空对象 = 清除；两格填写 = 更新新会话默认模型。
+	DefaultModel *config.AgentModel `json:"default_model,omitempty"`
+	PrependState *bool              `json:"prepend_state,omitempty"`
+}
+
+func normalizeAgentDefaultModel(model *config.AgentModel) *config.AgentModel {
+	if model == nil {
+		return nil
+	}
+	provider, upstreamID := strings.TrimSpace(model.Provider), strings.TrimSpace(model.Model)
+	if provider == "" && upstreamID == "" {
+		return nil
+	}
+	return &config.AgentModel{Provider: provider, Model: upstreamID}
 }
 
 // validateAgentCatalog 校验最终目录，包括修改影响到的其他智能体。
@@ -184,8 +183,8 @@ func (s *Server) listAgents(w http.ResponseWriter, r *http.Request) {
 	}
 	view := agentsView{
 		DefaultAgent: config.EffectiveDefaultAgent(agents, cfg),
-		Agents: list,
-		Segments: segments,
+		Agents:       list,
+		Segments:     segments,
 	}
 	var buffer bytes.Buffer
 	encoder := json.NewEncoder(&buffer)
@@ -245,19 +244,20 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	agent := config.Agent{
-		ID:            uuid.Must(uuid.NewV7()).String(),
-		Name:          name,
-		Description:   strings.TrimSpace(req.Description),
-		Kind:          strings.TrimSpace(req.Kind),
-		Flow:          req.Flow,
-		SystemPrompt:  req.SystemPrompt,
-		FirstMessage:  req.FirstMessage,
-		Segments:      req.Segments,
+		ID:                   uuid.Must(uuid.NewV7()).String(),
+		Name:                 name,
+		Description:          strings.TrimSpace(req.Description),
+		Kind:                 strings.TrimSpace(req.Kind),
+		Flow:                 req.Flow,
+		SystemPrompt:         req.SystemPrompt,
+		FirstMessage:         req.FirstMessage,
+		Segments:             req.Segments,
 		LatestPromptSegments: req.LatestPromptSegments,
-		PresetID:      req.PresetID,
-		PromptEntries: req.PromptEntries,
-		Abilities:     req.Abilities,
-		PrependState:  req.PrependState,
+		PresetID:             req.PresetID,
+		DefaultModel:         normalizeAgentDefaultModel(req.DefaultModel),
+		PromptEntries:        req.PromptEntries,
+		Abilities:            req.Abilities,
+		PrependState:         req.PrependState,
 	}
 	// 完整目录在 saveAgents 中统一校验。
 	agents.Agents = append(agents.Agents, agent)
@@ -427,6 +427,9 @@ func (s *Server) updateAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.PresetID != nil {
 		agents.Agents[index].PresetID = strings.TrimSpace(*req.PresetID)
+	}
+	if req.DefaultModel != nil {
+		agents.Agents[index].DefaultModel = normalizeAgentDefaultModel(req.DefaultModel)
 	}
 	if req.PromptEntries != nil {
 		agents.Agents[index].PromptEntries = *req.PromptEntries

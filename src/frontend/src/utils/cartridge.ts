@@ -5,10 +5,10 @@
 // - 导入的合并规则：系统里已有同 id 的段（用户段或内置）⇒ **丢弃卡带那份**（用本地的）；
 //   没有 ⇒ 建它，并打上「导入」来源标记（`imported: true`）。
 // - v1 老卡带（agent 的提示词已拼平、无 `segments` 数组）照样能导：字段都可缺省。
-import type { AbilityToggle, Agent, Segment } from "../api/types.ts";
+import type { AbilityToggle, Agent, AgentModel, Segment } from "../api/types.ts";
 import { ABILITY_IDS } from "./format.ts";
 
-export const CARTRIDGE_VERSION = 3;
+export const CARTRIDGE_VERSION = 4;
 
 export interface CartridgeAgent {
   name: string;
@@ -17,6 +17,7 @@ export interface CartridgeAgent {
   segments: string[];
   latest_prompt_segments: string[];
   first_message: string;
+  default_model?: AgentModel;
   abilities: Record<string, AbilityToggle>;
   prepend_state: boolean;
 }
@@ -32,7 +33,7 @@ export interface CartridgeSegment extends Segment {
 }
 
 // buildCartridge：agent（`GET /agents` 的形状）+ 段库 ⇒ 卡带对象。
-type CartridgeSource = Pick<Agent, "name" | "description" | "system_prompt" | "segments" | "latest_prompt_segments" | "first_message" | "abilities" | "prepend_state">;
+type CartridgeSource = Pick<Agent, "name" | "description" | "system_prompt" | "segments" | "latest_prompt_segments" | "first_message" | "default_model" | "abilities" | "prepend_state">;
 
 export function buildCartridge(agent: CartridgeSource, segments?: CartridgeSegment[] | null): Cartridge {
   const refs = (agent.segments ?? []).map((x) => String(x));
@@ -53,6 +54,7 @@ export function buildCartridge(agent: CartridgeSource, segments?: CartridgeSegme
       segments: refs, // 引用照旧
       latest_prompt_segments: latestRefs,
       first_message: agent.first_message ?? "",
+      default_model: agent.default_model,
       abilities: agent.abilities ?? {},
       prepend_state: !!agent.prepend_state,
       // ⚠ 没有 `display_mode`（2026-10-27 删）：显示只有一种形态，卡带里不必再记。
@@ -81,6 +83,12 @@ export function cartridgeAgent(doc: unknown): { agent: CartridgeAgent; segments:
     agent.abilities !== null && typeof agent.abilities === "object"
       ? (agent.abilities as Record<string, AbilityToggle>)
       : {};
+  const rawDefaultModel = agent.default_model !== null && typeof agent.default_model === "object"
+    ? agent.default_model as Record<string, unknown>
+    : null;
+  const defaultModel = rawDefaultModel && String(rawDefaultModel.provider ?? "").trim() && String(rawDefaultModel.model ?? "").trim()
+    ? { provider: String(rawDefaultModel.provider), model: String(rawDefaultModel.model) }
+    : undefined;
   return {
     agent: {
       name: String(agent.name).trim(),
@@ -89,6 +97,7 @@ export function cartridgeAgent(doc: unknown): { agent: CartridgeAgent; segments:
       segments: Array.isArray(agent.segments) ? agent.segments.map((x) => String(x)) : [],
       latest_prompt_segments: Array.isArray(agent.latest_prompt_segments) ? agent.latest_prompt_segments.map((x) => String(x)) : [],
       first_message: String(agent.first_message ?? ""),
+      default_model: defaultModel,
       abilities,
       prepend_state: !!agent.prepend_state,
     },

@@ -285,7 +285,7 @@ const sessionInfo = computed<SessionInfo>(() => {
   if (!draft.value) return sessionsCache.value.find((item) => item.id === sessionID.value) ?? {};
   return {
     id: "", provider: draftPrefs.provider, model: draftPrefs.model,
-    agent_id: draftAgent.value || agentsLibrary.snapshot.value?.default_agent || fallbackDraftAgent.value,
+    agent_id: draftAgent.value || fallbackDraftAgent.value || agentsLibrary.snapshot.value?.default_agent,
     thinking_level: draftPrefs.thinking_level, native_tools_disabled: draftPrefs.native_tools_disabled,
   };
 });
@@ -424,10 +424,20 @@ async function runComposerRequest(action: ComposerRequest, run: () => Promise<vo
   try { await run(); }
   finally { composerRequests.delete(key); }
 }
+function applyDraftAgentDefaultModel(agentID: string): boolean {
+  const agent = agentsLibrary.snapshot.value?.agents.find((item) => item.id === agentID);
+  const target = agent?.default_model;
+  if (!target?.provider || !target.model) return false;
+  Object.assign(draftPrefs, target, { modelSelected: true });
+  refreshPreview();
+  return true;
+}
+
 function selectSessionAgent(id: string): void {
   if (!id) return;
   if (draft.value) {
     draftPrefs.agent = id;
+    applyDraftAgentDefaultModel(id);
     return;
   }
   const sid = sessionID.value;
@@ -987,11 +997,15 @@ async function startDraft() {
   const d = await api.getDefaults().catch(() => null);
   if (my !== epoch || !draft.value) return; // 期间切去别的会话/又开了新草稿：这一发作废
   // 只保留显式选过的组合；继承配置的草稿在入口重新读取当前默认值。
+  if (d) fallbackDraftAgent.value = d.agent ?? "";
   if (d && !draftPrefs.modelSelected) {
     draftPrefs.provider = d.provider ?? "";
     draftPrefs.model = d.model ?? "";
   }
-  if (d) fallbackDraftAgent.value = d.agent ?? "";
+  if (!draftPrefs.modelSelected) {
+    const agentID = draftPrefs.agent || fallbackDraftAgent.value || agentsLibrary.snapshot.value?.default_agent;
+    if (agentID) applyDraftAgentDefaultModel(agentID);
+  }
   refreshStatusline("idle");
   refreshRerolls();
   refreshPreview();

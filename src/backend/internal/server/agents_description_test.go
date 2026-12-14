@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -41,6 +42,37 @@ func TestAgentDescriptionRoundTrip(t *testing.T) {
 		}
 	}
 	t.Fatal("找不到刚建的 agent")
+}
+
+// Agent 的新会话默认模型可创建、更新、清除；渠道和模型必须成对。
+func TestAgentDefaultModelRoundTrip(t *testing.T) {
+	box := newDummySandbox(t)
+	rec := call(box.server, "POST", "/api/v1/agents", `{"name":"模型助手","default_model":{"provider":"openai","model":"gpt-6"}}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("创建 Agent = %d（%s）", rec.Code, rec.Body.String())
+	}
+	created := decodeBody[struct {
+		ID           string `json:"id"`
+		DefaultModel *struct {
+			Provider string `json:"provider"`
+			Model    string `json:"model"`
+		} `json:"default_model"`
+	}](t, rec)
+	if created.DefaultModel == nil || created.DefaultModel.Provider != "openai" || created.DefaultModel.Model != "gpt-6" {
+		t.Fatalf("创建回执未保留默认模型：%+v", created)
+	}
+	rec = call(box.server, "PATCH", "/api/v1/agents/"+created.ID, `{"default_model":{"provider":"grok","model":"grok-4"}}`)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"model":"grok-4"`) {
+		t.Fatalf("更新默认模型 = %d（%s）", rec.Code, rec.Body.String())
+	}
+	rec = call(box.server, "PATCH", "/api/v1/agents/"+created.ID, `{"default_model":{}}`)
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `"default_model"`) {
+		t.Fatalf("清除默认模型 = %d（%s）", rec.Code, rec.Body.String())
+	}
+	rec = call(box.server, "PATCH", "/api/v1/agents/"+created.ID, `{"default_model":{"provider":"openai"}}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("不完整的默认模型应拒绝，得到 %d（%s）", rec.Code, rec.Body.String())
+	}
 }
 
 // FlowAgent 的 kind/flow 由编辑器原样搬运；后端暂不解释节点表。

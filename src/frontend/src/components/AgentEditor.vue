@@ -19,7 +19,7 @@ import SettingsBack from "./SettingsBack.vue";
 import { emptyFlowGraph, normalizeFlowGraph } from "../utils/flow.ts";
 import type { SegmentItem } from "./SegmentList.vue";
 import { VTab, VTabs, VTabsWindow, VTabsWindowItem, VSwitch, VBtn, VTextField, VTextarea, VSelect } from "vuetify/components";
-import type { AbilityToggle, Agent, CreateAgentRequest, FlowGraph, TavernPreset, UpdateAgentRequest } from "../api/types.ts";
+import type { AbilityToggle, Agent, AgentModel, CreateAgentRequest, FlowGraph, TavernPreset, UpdateAgentRequest } from "../api/types.ts";
 import { loadWorkspace } from "../utils/loadWorkspace.ts";
 
 const FlowEditor = loadWorkspace("流程编辑器", () => import("./FlowEditor.vue"));
@@ -34,6 +34,7 @@ export interface AgentTemplate {
   abilities?: Record<string, AbilityToggle>;
   segments?: string[];
   latest_prompt_segments?: string[];
+	default_model?: AgentModel;
 }
 interface AbilityDraft {
   enabled: boolean;
@@ -101,6 +102,7 @@ const name = ref(props.agent?.name ?? props.template?.name ?? "");
 const description = ref(props.agent?.description ?? props.template?.description ?? "");
 const prompt = ref(props.agent?.system_prompt ?? props.template?.system_prompt ?? "");
 const firstMsg = ref(props.agent?.first_message ?? props.template?.first_message ?? "");
+const defaultModel = ref(props.agent?.default_model ? modelKey(props.agent.default_model.provider, props.agent.default_model.model) : props.template?.default_model ? modelKey(props.template.default_model.provider, props.template.default_model.model) : "");
 const rows = ref<Record<string, AbilityDraft>>({});
 const prepend = ref(!!(props.agent?.prepend_state ?? props.template?.prepend_state));
 // 系统提示词、最新用户消息与能力的段引用都使用同一个 SegmentList，编辑与排序规则一致。
@@ -114,6 +116,7 @@ const modelOptions = computed<ModelOption[]>(() => (modelLibrary.snapshot.value 
   value: modelKey(m.provider, m.upstream_id),
   label: `${m.provider}/${modelLabel(m)}`,
 })));
+const defaultModelOptions = computed(() => [{ label: "不指定（不改当前模型）", value: "" }, ...modelOptions.value]);
 const status = ref("");
 const loadingModels = shallowRef(false);
 const modelsReady = computed(() => modelLibrary.snapshot.value !== null);
@@ -227,33 +230,35 @@ async function save(): Promise<void> {
   try {
     const patch = buildAbilitiesPatch(toPatch());
     if (isNew) {
-      const body: CreateAgentRequest = {
-        name: name.value.trim(),
-        description: description.value.trim(),
-        kind: agentKind.value,
-        ...(flow ? { flow } : {}),
-        system_prompt: prompt.value,
-        first_message: firstMsg.value,
-        segments: segs.value,
-        preset_id: presetId.value,
-        latest_prompt_segments: agentKind.value === "flow" ? [] : latestPromptSegs.value,
-        ...(agentKind.value === "flow" ? {} : { abilities: patch }),
-        ...(prepend.value ? { prepend_state: true } : {}),
-      };
-      await api.createAgent(body);
-    } else {
-      const agent = props.agent!;
-      const body: UpdateAgentRequest = {
-        description: description.value.trim(),
-        kind: agentKind.value,
-        ...(flow ? { flow } : {}),
-        system_prompt: prompt.value,
-        first_message: firstMsg.value,
-        segments: segs.value,
-        preset_id: presetId.value,
-        latest_prompt_segments: agentKind.value === "flow" ? [] : latestPromptSegs.value,
-        ...(agentKind.value === "flow" ? {} : { abilities: patch }),
-      };
+		const body: CreateAgentRequest = {
+			name: name.value.trim(),
+			description: description.value.trim(),
+			kind: agentKind.value,
+			...(flow ? { flow } : {}),
+			system_prompt: prompt.value,
+			first_message: firstMsg.value,
+			segments: segs.value,
+			preset_id: presetId.value,
+			...(parseModelKey(defaultModel.value) ? { default_model: parseModelKey(defaultModel.value)! } : {}),
+			latest_prompt_segments: agentKind.value === "flow" ? [] : latestPromptSegs.value,
+			...(agentKind.value === "flow" ? {} : { abilities: patch }),
+			...(prepend.value ? { prepend_state: true } : {}),
+		};
+		await api.createAgent(body);
+	} else {
+		const agent = props.agent!;
+		const body: UpdateAgentRequest = {
+			description: description.value.trim(),
+			kind: agentKind.value,
+			...(flow ? { flow } : {}),
+			system_prompt: prompt.value,
+			first_message: firstMsg.value,
+			segments: segs.value,
+			preset_id: presetId.value,
+			default_model: parseModelKey(defaultModel.value) ?? { provider: "", model: "" },
+			latest_prompt_segments: agentKind.value === "flow" ? [] : latestPromptSegs.value,
+			...(agentKind.value === "flow" ? {} : { abilities: patch }),
+		};
       if (!!prepend.value !== !!agent.prepend_state) body.prepend_state = prepend.value;
       if (name.value.trim() !== agent.name) body.name = name.value.trim();
       if (aid.value.trim() && aid.value.trim() !== agent.id) body.new_id = aid.value.trim();
@@ -267,16 +272,17 @@ async function save(): Promise<void> {
 // 导出卡带（2026-10-11 用户定）：**只导 agent 自己** —— 用到的段**拼平**进 system_prompt、
 // 不留引用（免除依赖，方便再分发；导入后要不要拆段由人后续处理）。
 function exportCartridge(): void {
-  const doc = buildCartridge({
-    name: name.value.trim() || "未命名",
-    description: description.value.trim(),
-    system_prompt: prompt.value,
-    segments: segs.value,
-    first_message: firstMsg.value,
-    latest_prompt_segments: latestPromptSegs.value,
-    abilities: toPatch(),
-    prepend_state: prepend.value,
-  }, props.segments);
+	const doc = buildCartridge({
+		name: name.value.trim() || "未命名",
+		description: description.value.trim(),
+		system_prompt: prompt.value,
+		segments: segs.value,
+		first_message: firstMsg.value,
+		latest_prompt_segments: latestPromptSegs.value,
+		default_model: parseModelKey(defaultModel.value) ?? undefined,
+		abilities: toPatch(),
+		prepend_state: prepend.value,
+	}, props.segments);
   downloadJSON(doc, `${name.value.trim() || "agent"}.card.json`);
   status.value = "已导出智能体文件";
 }
@@ -329,7 +335,7 @@ async function loadModels(): Promise<void> {
 }
 
 onMounted(() => {
-  if (agentKind.value !== "flow") void loadModels();
+  void loadModels();
 });
 onUnmounted(() => {
   active = false;
@@ -376,7 +382,8 @@ defineExpose({ requestBack });
         </div>
         <div class="form-group">
           <h3 class="group-title">对话行为</h3>
-          <label class="field-block"><span>开场白</span><VTextarea v-model="firstMsg" rows="3" density="compact" variant="outlined" hide-details placeholder="新会话里的第一条回复；留空则不启用" /></label>
+			<label class="field"><span>新对话默认模型</span><VSelect v-model="defaultModel" :items="defaultModelOptions" :disabled="!modelsReady" item-title="label" item-value="value" density="compact" variant="outlined" hide-details /></label>
+			<p class="hint">创建新对话草稿或在新对话里切换到这个智能体时应用；未指定时保留当前模型。</p>
           <template v-if="agentKind !== 'flow'">
             <label class="field"><span>在消息开头附上当前状态</span><VSwitch v-model="prepend" color="primary" density="compact" hide-details /></label>
             <label class="field"><span>提示词方案</span><VSelect v-model="presetId" :items="[{ title: '不使用（用本 Agent 的提示词）', value: '' }, ...presets.map(p => ({ title: p.filename, value: p.id }))]" density="compact" variant="outlined" hide-details placeholder="不使用" /></label>
