@@ -10,16 +10,18 @@ import { sharedApi } from "../utils/prefs.ts";
 import { modelsLibrary } from "../composables/modelsLibrary.ts";
 import { ABILITY_IDS, ABILITY_LABELS, ABILITY_TEMPLATE_SEGMENTS, buildAbilitiesPatch, modelAvailable, modelKey, parseModelKey, modelLabel } from "../utils/format.ts";
 import type { AbilityRow } from "../utils/format.ts";
+import { avatarGlyphs, resizeAvatarFile } from "../utils/avatar.ts";
 import { assemblePrompt, abilityPrompt } from "../utils/prompt.ts";
 import { buildCartridge } from "../utils/cartridge.ts";
 import { downloadJSON } from "../utils/download.ts";
 import SegmentList from "./SegmentList.vue";
+import AgentAvatar from "./AgentAvatar.vue";
 import RequestLoading from "./RequestLoading.vue";
 import SettingsBack from "./SettingsBack.vue";
 import { emptyFlowGraph, normalizeFlowGraph } from "../utils/flow.ts";
 import type { SegmentItem } from "./SegmentList.vue";
 import { VTab, VTabs, VTabsWindow, VTabsWindowItem, VSwitch, VBtn, VTextField, VTextarea, VSelect } from "vuetify/components";
-import type { AbilityToggle, Agent, AgentModel, CreateAgentRequest, FlowGraph, TavernPreset, UpdateAgentRequest } from "../api/types.ts";
+import type { AbilityToggle, Agent, AgentAvatarInput, AgentModel, CreateAgentRequest, FlowGraph, TavernPreset, UpdateAgentRequest } from "../api/types.ts";
 import { loadWorkspace } from "../utils/loadWorkspace.ts";
 
 const FlowEditor = loadWorkspace("流程编辑器", () => import("./FlowEditor.vue"));
@@ -34,7 +36,8 @@ export interface AgentTemplate {
   abilities?: Record<string, AbilityToggle>;
   segments?: string[];
   latest_prompt_segments?: string[];
-	default_model?: AgentModel;
+  default_model?: AgentModel;
+  avatar?: AgentAvatarInput;
 }
 interface AbilityDraft {
   enabled: boolean;
@@ -103,6 +106,12 @@ const description = ref(props.agent?.description ?? props.template?.description 
 const prompt = ref(props.agent?.system_prompt ?? props.template?.system_prompt ?? "");
 const firstMsg = ref(props.agent?.first_message ?? props.template?.first_message ?? "");
 const defaultModel = ref(props.agent?.default_model ? modelKey(props.agent.default_model.provider, props.agent.default_model.model) : props.template?.default_model ? modelKey(props.template.default_model.provider, props.template.default_model.model) : "");
+const initialAvatar = ref<AgentAvatarInput | null>(props.agent?.avatar ? { ...props.agent.avatar } : props.template?.avatar ? { ...props.template.avatar } : null);
+const avatar = ref<AgentAvatarInput | null>(initialAvatar.value ? { ...initialAvatar.value } : null);
+const emojiInput = ref(avatar.value?.kind === "emoji" ? avatar.value.emoji ?? "" : "");
+const avatarError = ref("");
+const avatarBusy = shallowRef(false);
+const avatarInput = ref<HTMLInputElement | null>(null);
 const rows = ref<Record<string, AbilityDraft>>({});
 const prepend = ref(!!(props.agent?.prepend_state ?? props.template?.prepend_state));
 // 系统提示词、最新用户消息与能力的段引用都使用同一个 SegmentList，编辑与排序规则一致。
@@ -202,6 +211,52 @@ function fillRows(a?: Agent | AgentTemplate | null): void {
 }
 fillRows(props.agent ?? props.template);
 
+function avatarSignature(value: AgentAvatarInput | null): string {
+  if (!value) return "";
+  return `${value.kind}|${value.emoji ?? ""}|${value.image_id ?? ""}|${value.image_data ?? ""}`;
+}
+const avatarChanged = computed(() => avatarSignature(avatar.value) !== avatarSignature(initialAvatar.value));
+
+function onEmojiInput(value: string): void {
+  emojiInput.value = value;
+  const glyphs = avatarGlyphs(value);
+  if (!value.trim()) {
+    avatarError.value = "";
+    if (avatar.value?.kind === "emoji") avatar.value = null;
+    return;
+  }
+  if (glyphs.length !== 1) {
+    avatarError.value = "只能填一个 Emoji 或字符";
+    return;
+  }
+  avatarError.value = "";
+  avatar.value = { kind: "emoji", emoji: glyphs[0] };
+}
+
+async function pickAvatarFile(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  if (!file || avatarBusy.value) return;
+  avatarBusy.value = true;
+  avatarError.value = "";
+  try {
+    const imageData = await resizeAvatarFile(file);
+    avatar.value = { kind: "image", image_data: imageData };
+    emojiInput.value = "";
+  } catch (error) {
+    avatarError.value = `头像处理失败：${error instanceof Error ? error.message : String(error)}`;
+  } finally {
+    input.value = "";
+    avatarBusy.value = false;
+  }
+}
+
+function clearAvatar(): void {
+  avatar.value = null;
+  emojiInput.value = "";
+  avatarError.value = "";
+}
+
 watch(() => props.segmentRename?.revision, (revision) => {
   const change = props.segmentRename;
   if (!revision || !change) return;
@@ -253,6 +308,7 @@ async function save(): Promise<void> {
 			segments: segs.value,
 			preset_id: presetId.value,
 			...(parseModelKey(defaultModel.value) ? { default_model: parseModelKey(defaultModel.value)! } : {}),
+			...(avatar.value ? { avatar: avatar.value } : {}),
 			latest_prompt_segments: agentKind.value === "flow" ? [] : latestPromptSegs.value,
 			...(agentKind.value === "flow" ? {} : { abilities: patch }),
 			...(prepend.value ? { prepend_state: true } : {}),
@@ -272,6 +328,9 @@ async function save(): Promise<void> {
 			latest_prompt_segments: agentKind.value === "flow" ? [] : latestPromptSegs.value,
 			...(agentKind.value === "flow" ? {} : { abilities: patch }),
 		};
+      if (avatarChanged.value) {
+        body.avatar = avatar.value ?? { kind: "", emoji: "", image_id: "", image_data: "" };
+      }
       if (!!prepend.value !== !!agent.prepend_state) body.prepend_state = prepend.value;
       if (name.value.trim() !== agent.name) body.name = name.value.trim();
       if (aid.value.trim() && aid.value.trim() !== agent.id) body.new_id = aid.value.trim();
@@ -389,6 +448,19 @@ defineExpose({ requestBack });
       <section class="pane-section">
         <div class="form-group">
           <h3 class="group-title">身份</h3>
+          <div class="avatar-editor">
+            <AgentAvatar size="lg" :id="aid || props.agent?.id || ''" :label="name" :avatar="avatar" />
+            <div class="avatar-editor-body">
+              <label class="field"><span>Emoji 头像</span><VTextField :model-value="emojiInput" :disabled="avatarBusy" density="compact" variant="outlined" hide-details placeholder="例如：🧮" @update:model-value="onEmojiInput($event ?? '')" /></label>
+              <div class="row avatar-editor-actions">
+                <VBtn variant="tonal" size="small" type="button" :loading="avatarBusy" :disabled="avatarBusy" @click="avatarInput?.click()">上传图标</VBtn>
+                <VBtn v-if="avatar" variant="text" size="small" type="button" :disabled="avatarBusy" @click="clearAvatar">恢复默认</VBtn>
+                <input ref="avatarInput" type="file" accept="image/png,image/jpeg,image/webp" hidden @change="pickAvatarFile" />
+              </div>
+              <p class="hint">不设置时使用名称首字；上传图片会裁成方形，建议用简单图标。</p>
+              <p v-if="avatarError" class="status" role="alert">{{ avatarError }}</p>
+            </div>
+          </div>
           <label class="field"><span>标识</span><VTextField density="compact" variant="outlined" hide-details v-model="aid" :disabled="isNew" placeholder="新建时自动生成" /></label>
           <label class="field"><span>名称</span><VTextField density="compact" variant="outlined" hide-details v-model="name" placeholder="例如：跑团主持人" /></label>
           <label class="field-block"><span>描述</span><VTextarea v-model="description" rows="2" density="compact" variant="outlined" hide-details placeholder="例如：负责旁白与 NPC，语气克制" /></label>
@@ -490,6 +562,9 @@ defineExpose({ requestBack });
 .agent-editor .agent-window { flex: 1 1 auto; min-height: 0; }
 .agent-editor .pane-section { display: flex; flex-direction: column; gap: calc(1.5 * var(--chat-space)); max-width: 56rem; margin-inline: auto; padding: var(--chat-space) calc(2 * var(--chat-space)) calc(2 * var(--chat-space)); }
 .agent-editor .form-group { display: flex; flex-direction: column; gap: var(--chat-space); }
+.agent-editor .avatar-editor { display: flex; flex-wrap: wrap; align-items: flex-start; gap: calc(1.25 * var(--chat-space)); }
+.agent-editor .avatar-editor-body { display: flex; flex: 1 1 16rem; flex-direction: column; min-width: 0; gap: calc(0.75 * var(--chat-space)); }
+.agent-editor .avatar-editor-actions { flex-wrap: wrap; align-items: center; gap: calc(0.5 * var(--chat-space)); }
 .agent-editor .group-title { margin: 0; color: var(--md-on-surface); font-size: var(--md-type-title-small); font-weight: 600; }
 .agent-editor .agent-save-row { flex: none; flex-wrap: wrap; align-items: center; gap: calc(var(--chat-space) / 2); padding: var(--chat-space) calc(2 * var(--chat-space)); border-top: 1px solid var(--md-outline-variant); background: var(--md-surface-container-low); }
 .agent-editor .agent-save-row .v-btn { min-height: var(--md-touch-target); }

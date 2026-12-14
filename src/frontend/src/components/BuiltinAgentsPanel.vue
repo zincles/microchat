@@ -2,6 +2,7 @@
 import { computed, shallowRef } from "vue";
 import { VBtn, VSwitch } from "vuetify/components";
 import ModalShell from "./ModalShell.vue";
+import AgentAvatar from "./AgentAvatar.vue";
 import type { Agent } from "../api/types.ts";
 import type { AgentsLibraryResource } from "../composables/agentsLibrary.ts";
 import { sharedApi } from "../utils/prefs.ts";
@@ -55,6 +56,7 @@ function setVisibility(agent: Agent, enabled: boolean): Promise<void> {
     <p v-if="error" class="builtin-error" role="alert">{{ error }}</p>
     <ul v-if="agents.length" class="builtin-agents">
       <li v-for="agent in agents" :key="agent.id" class="builtin-agent-row">
+        <AgentAvatar :id="agent.id" :label="agent.name || agent.id" :avatar="agent.avatar" size="md" />
         <div class="builtin-agent-details">
           <strong>{{ agent.name || agent.id }}</strong>
           <span class="builtin-agent-status">{{ switchEnabled(agent) ? "已启用" : "已隐藏" }}</span>

@@ -325,7 +325,7 @@ delete(AA)           # 删除
   未知 id 在**写入与读取时都报错并点名**（写了不生效最难查）；坏文件 GET 直接报错，
   **不悄悄回落全默认**（那等于"用户的开关自己全开了"，而他一点线索都没有）。
   写出的 `disabled` 按类型清单排序 ⇒ 同一个状态永远写同一份文件。
-- `agents.json` — `{ "default_agent": "跑团", "agents": [ { "id": "跑团", "name": "跑团主持人", "description": "负责旁白与 NPC", "kind": "prompt", "system_prompt": "你是跑团主持人。", "first_message": "你好！我是跑团主持人。", "default_model": { "provider": "openai", "model": "gpt-6" }, "preset_id": "" } ] }`
+- `agents.json` — `{ "default_agent": "跑团", "agents": [ { "id": "跑团", "name": "跑团主持人", "description": "负责旁白与 NPC", "kind": "prompt", "system_prompt": "你是跑团主持人。", "first_message": "你好！我是跑团主持人。", "default_model": { "provider": "openai", "model": "gpt-6" }, "avatar": { "kind": "emoji", "emoji": "🧮" }, "preset_id": "" } ] }`
   **内置助手**由 `src/backend/internal/config/builtin_agents.go` 定义。默认助手 (`default`) 和 `RolePlayer` (`roleplayer`) 的定义随程序发布，保留这两个标识。`agents` 只保存自定义定义，`hidden_builtin_agents` 只保存隐藏的内置标识。旧用户配置若占用内置标识，升级会为原定义分配自定义标识并迁移已有会话引用及默认选择。
   内置 RolePlayer 的系统提示词引用「StateLang 语法」与「在RolePlay里使用StateLang」。片段分别说明状态格式与续写时的记录规则，由普通提示词装配路径拼接。
   **存储**：`agents.json` 的 `flow` 原样保存节点表；每个节点有 `position {x,y}` 与 `data`（LLM 的 `data.height` 是用户调的高度；宽度固定，不落库），
@@ -434,6 +434,7 @@ delete(AA)           # 删除
   每个传统 Prompt Agent 可配置 `latest_prompt_segments`（段库 id 列表）：出站时按序拼接这些段，只追加到**当前请求里最后一条存档 user message** 的正文末尾；与 `prepend_state` 顺序并存，预设绑定也不关闭它。它只活在请求的 `Outgoing` 中，不写回消息、不进后续历史、不参与世界状态；新用户消息到来后，上一轮的补充自然消失。FlowAgent 不接受该字段。它与 system prompt 的 `segments` 共用段库、校验、复制和改名同步。
   Agent 编辑器的 system / 最新用户消息 / ability 三处片段清单都能直接打开同一段编辑器。改名回执会重映射当前 Agent 草稿中的全部引用；提示词片段目录可将任意段复制成独立的自定义段。
   每个 Agent 可选 **`default_model: {provider, model}`**，在「基本 → 对话行为」选择已发现的渠道模型。新建会话草稿使用此模型；在新对话中切换智能体时，若目标智能体设置了模型且该模型仍在当前清单里就立即切换。留空或模型已失效时保留当前模型；模型恢复后设置重新生效。此设置不回写到已创建的会话，也不影响已有会话里的助手切换。编辑器会保留失效值并标出「不在当前模型中」，不静默清掉。
+  每个 Agent 可选 **`avatar`**：`{"kind":"emoji","emoji":"🧮"}` 或 `{"kind":"image","image_id":"…"}`；空 = 使用名称首字（旧数据与未设置时保持现有行为）。图片由编辑器裁成 256px 方形，服务端存到 `data/agent-avatars/<image_id>.bin`，`agents.json` 只记 `image_id`；`GET /api/v1/agent-avatars/{image_id}` 返回不可变图片。换头像、清除或删除 Agent 时，只在没有其他 Agent 引用该 `image_id` 时删文件（副本可共用）。
   每个 agent 可以带 **`first_message`（首段对话，2026-10-11 用户定）**：以它**新建**会话时，这段文本作为
   **第一条 assistant 消息（idx 1）**落库（正文**原样存档** ⇒ 可带 `<state>` 设初始状态）；空 = 不启用。
   草稿预演（`POST /outgoing`）按真会话的顺序模拟这条首段；Copy 不重复插、ST 导入不受影响、改 agent 不追溯。
@@ -827,8 +828,9 @@ Mermaid chunk 在首次渲染时向已通过 Cookie 校验的网页入口请求�
 | GET | `/config/model-rules` | — | `{model_define_rules:[…], builtin_model_rules:[{…,builtin:true,disabled}], disabled_builtin_model_rules:[…]}` | 用户规则 + 系统内置规则（含只读/停用标记） |
 | PUT | `/config/model-rules` | `{model_define_rules:[…], disabled_builtin_model_rules?:[…]}` | 同 GET | 用户规则**整份替换**（空数组 = 清空）；停用列表**省略 = 不改**、`[]` = 全部启用。用户规则复用内置 id / 未知停用 id ⇒ 422；先校验后落盘。写成功后 `GET /models` 立刻按新规则派生 |
 | GET | `/agents` | — | `{default_agent,agents,segments}` | 智能体与提示词片段目录。内置助手带 `builtin:true`，隐藏时带 `hidden:true`。已有会话仍可解析隐藏助手。返回强 `ETag`，未变化回 `304`。|
-| POST | `/agents` | `CreateAgentReq` | `Agent` · 201 | 收 `name` / `description` / **`kind`（`prompt` / `flow`）** / **`flow`（FlowAgent 图）** / `system_prompt` / **`segments`（系统提示词追加段 id 列表）** / `latest_prompt_segments`（仅 PromptAgent：最新用户消息的出站补充段，FlowAgent 拒绝）/ **`default_model`（可选 `{provider,model}`）** / `abilities` / `prepend_state`；id 由后端生成。**没有 `display_mode`** ✗（两边气泡 / roleplay 二选一已取消；老键是不认识的键） |
-| PATCH | `/agents/{agent_id}` | `UpdateAgentReq` | `Agent` | 修改自定义助手。`new_id` 同步迁移默认选择与会话引用；`default_model` 省略 = 不动，传 `{}` = 清除，传渠道与模型 = 更新新会话草稿默认模型。内置标识保留，内置助手定义不可修改。|
+| GET | `/agent-avatars/{image_id}` | — | 图片字节 | 智能体上传头像。`image_id` 由服务端生成且不可变，响应带 `Cache-Control: immutable`；不能提供远程客户端任意路径。|
+| POST | `/agents` | `CreateAgentReq` | `Agent` · 201 | 收 `name` / `description` / **`kind`（`prompt` / `flow`）** / **`flow`（FlowAgent 图）** / `system_prompt` / **`segments`（系统提示词追加段 id 列表）** / `latest_prompt_segments`（仅 PromptAgent：最新用户消息的出站补充段，FlowAgent 拒绝）/ **`default_model`（可选 `{provider,model}`）** / **`avatar`（emoji 或 `image_data`）** / `abilities` / `prepend_state`；id 由后端生成。**没有 `display_mode`** ✗（两边气泡 / roleplay 二选一已取消；老键是不认识的键） |
+| PATCH | `/agents/{agent_id}` | `UpdateAgentReq` | `Agent` | 修改自定义助手。`new_id` 同步迁移默认选择与会话引用；`default_model` 省略 = 不动，传 `{}` = 清除，传渠道与模型 = 更新新会话草稿默认模型；`avatar` 省略 = 不动，传 `{}` = 恢复名称首字。内置标识保留，内置助手定义不可修改。|
 | POST | `/segments` | `{id,text,imported?,preset_id?}` | `Segment` · 201 | 建提示词段（id 非空唯一、≤64 字 ⇒ 重名 409；**与内置撞名 ⇒ 409**）。`preset_id` = 从哪份 ST 预设导入（服务端校验存在，并快照文件名进 `preset_name`；带它就强制 `imported:true`）|
 | POST | `/segments/{segment_id}/copy` | `{"id":"new-id"}` | `Segment` · 201 | 复制自定义或内置段；只铸新 id，正文、`imported`、`preset_id` 与 `preset_name` 原样保留，即使来源预设已删除也可复制。空/过长 id ⇒ 400，冲突 ⇒ 409，来源不存在 ⇒ 404。|
 | PATCH | `/segments/{segment_id}` | `{new_id?,text?}` | `Segment`| 改内容 / 改名（改名同步系统提示词、最新用户消息与能力的所有 Agent 引用）；**内置段 ⇒ 400（只读）**|

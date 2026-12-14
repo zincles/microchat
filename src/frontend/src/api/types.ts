@@ -59,6 +59,8 @@ export type {
 } from "./chat.ts";
 export type {
   AbilityToggle,
+  AgentAvatar,
+  AgentAvatarInput,
   AgentModel,
   Agent,
   AgentsConfig,

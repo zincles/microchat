@@ -301,6 +301,8 @@ type Agent struct {
 	Kind string `json:"kind,omitempty"`
 	// DefaultModel：新建会话草稿切换到此 Agent 时使用；空 = 保留当前模型。
 	DefaultModel *AgentModel `json:"default_model,omitempty"`
+	// Avatar：空 = 用名称首字；emoji / image 二选一。
+	Avatar *AgentAvatar `json:"avatar,omitempty"`
 	// Flow：FlowAgent 的图（editor 存的结构；chat 的 FlowAgent 运行时第一版会解释它）。
 	// 用 RawMessage 是为了让节点 schema 先在前端演进，不在 Go 里复制一份节点表。
 	Flow         *flow.Graph `json:"flow,omitempty"`
@@ -401,6 +403,11 @@ func (c AgentsConfig) Validate() error {
 			}
 			if provider != agent.DefaultModel.Provider || model != agent.DefaultModel.Model {
 				return fmt.Errorf("agent %q 的 default_model provider/model 不能包含首尾空白", agent.ID)
+			}
+		}
+		if agent.Avatar != nil {
+			if err := agent.Avatar.Validate(); err != nil {
+				return fmt.Errorf("agent %q 的 avatar：%w", agent.ID, err)
 			}
 		}
 	}

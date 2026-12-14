@@ -3,6 +3,7 @@
 import { ref, shallowRef, reactive, computed, nextTick, useTemplateRef, watch, onMounted, onUnmounted } from "vue";
 import { VTab, VTabs, VTabsWindow, VTabsWindowItem, VSwitch, VBtn, VTextField, VSelect, VTable, VMenu, VList, VListItem } from "vuetify/components";
 import AgentEditor from "./AgentEditor.vue";
+import AgentAvatar from "./AgentAvatar.vue";
 import BuiltinAgentsPanel from "./BuiltinAgentsPanel.vue";
 import AppearancePane from "./AppearancePane.vue";
 import SegmentEditor from "./SegmentEditor.vue";
@@ -272,6 +273,7 @@ async function copyAgent(agent: Agent): Promise<void> {
       latest_prompt_segments: agent.latest_prompt_segments,
       preset_id: agent.preset_id,
       default_model: agent.default_model,
+      avatar: agent.avatar,
       prompt_entries: agent.prompt_entries,
       abilities: agent.abilities,
       prepend_state: agent.prepend_state,
@@ -1063,6 +1065,7 @@ defineExpose({ handleAppBack });
             <ul v-if="agents.length" id="agent-list" class="settings-list" aria-label="智能体">
               <li v-for="a in agents" :key="a.id" class="settings-list-row">
                 <VBtn type="button" variant="text" class="settings-list-entry manage-entry" :aria-haspopup="a.builtin ? 'dialog' : undefined" @click="openAgent(a)">
+                  <AgentAvatar :id="a.id" :label="a.name || a.id" :avatar="a.avatar" size="md" />
                   <span class="settings-list-copy">
                     <span class="manage-meta manage-name">
                       <strong>{{ a.name || a.id }}</strong>

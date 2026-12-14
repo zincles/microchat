@@ -535,6 +535,7 @@ export function createApi({ base, fetchFn = fetch }: CreateApiOptions) {
     modelRules: () => call<ModelRulesView>("GET", "/config/model-rules"),
     saveModelRules: (body: ModelRulesConfig) => call<ModelRulesView>("PUT", "/config/model-rules", body),
     agents: () => call<AgentsConfig>("GET", "/agents"),
+    agentAvatarUrl: (id: string) => `${base}/agent-avatars/${enc(id)}`,
     // 对话记录导出/导入（JSON，2026-10-11）：只带 role+content+标题（不含 system prompt / agent）。
     // 导出 = 会话域（owner 自己就能导）；导入 = 设置面（admin，与 ST 导入一致）。
     exportSession: (id: string) => call<ExportDocument>("GET", `/sessions/${enc(id)}/export`),

@@ -106,6 +106,7 @@ func New(st *store.Store, paths config.Paths, chatService *chat.Service,
 	// 套餐余量（只读）：**只对 kind=opencode-go 有义**，别的 kind 400 说清楚（见 usage_api.go）
 	s.mux.HandleFunc("GET /api/v1/providers/{provider_id}/usage", s.providerUsage)
 	s.mux.HandleFunc("GET /api/v1/agents", s.listAgents)
+	s.mux.HandleFunc("GET /api/v1/agent-avatars/{avatar_id}", s.getAgentAvatar)
 	s.mux.HandleFunc("POST /api/v1/agents", s.createAgent)
 	s.mux.HandleFunc("PATCH /api/v1/agents/{agent_id}", s.updateAgent)
 	s.mux.HandleFunc("DELETE /api/v1/agents/{agent_id}", s.deleteAgent)

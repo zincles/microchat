@@ -40,7 +40,9 @@ type CreateAgentReq struct {
 	LatestPromptSegments []string `json:"latest_prompt_segments,omitempty"`
 	PresetID             string   `json:"preset_id,omitempty"`
 	// DefaultModel 是新建会话草稿使用的模型；空 = 保留当前模型。
-	DefaultModel  *config.AgentModel              `json:"default_model,omitempty"`
+	DefaultModel *config.AgentModel `json:"default_model,omitempty"`
+	// Avatar 是 emoji 或 data URL 图片；空 = 使用名称首字。
+	Avatar        *AgentAvatarReq                 `json:"avatar,omitempty"`
 	PromptEntries []config.PromptEntry            `json:"prompt_entries,omitempty"`
 	Abilities     map[string]config.AbilityToggle `json:"abilities,omitempty"`
 	PrependState  *bool                           `json:"prepend_state,omitempty"`
@@ -62,7 +64,9 @@ type UpdateAgentReq struct {
 	NewID                *string                         `json:"new_id"`
 	// nil = 不动；空对象 = 清除；两格填写 = 更新新会话默认模型。
 	DefaultModel *config.AgentModel `json:"default_model,omitempty"`
-	PrependState *bool              `json:"prepend_state,omitempty"`
+	// nil = 不动；空对象 = 恢复名称首字。
+	Avatar       *AgentAvatarReq `json:"avatar,omitempty"`
+	PrependState *bool           `json:"prepend_state,omitempty"`
 }
 
 func normalizeAgentDefaultModel(model *config.AgentModel) *config.AgentModel {
@@ -243,6 +247,11 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	avatar, createdAvatarID, err := s.applyAgentAvatar(req.Avatar, nil)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
 	agent := config.Agent{
 		ID:                   uuid.Must(uuid.NewV7()).String(),
 		Name:                 name,
@@ -255,6 +264,7 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		LatestPromptSegments: req.LatestPromptSegments,
 		PresetID:             req.PresetID,
 		DefaultModel:         normalizeAgentDefaultModel(req.DefaultModel),
+		Avatar:               avatar,
 		PromptEntries:        req.PromptEntries,
 		Abilities:            req.Abilities,
 		PrependState:         req.PrependState,
@@ -262,6 +272,9 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 	// 完整目录在 saveAgents 中统一校验。
 	agents.Agents = append(agents.Agents, agent)
 	if err := s.saveAgents(agents); err != nil {
+		if createdAvatarID != "" {
+			s.removeAgentAvatarFile(createdAvatarID)
+		}
 		writeStoreError(w, err)
 		return
 	}
@@ -396,6 +409,8 @@ func (s *Server) updateAgent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "agent 不存在")
 		return
 	}
+	oldAvatar := agents.Agents[index].Avatar
+	var createdAvatarID string
 	if req.Name != nil {
 		name := strings.TrimSpace(*req.Name)
 		if name == "" {
@@ -431,6 +446,15 @@ func (s *Server) updateAgent(w http.ResponseWriter, r *http.Request) {
 	if req.DefaultModel != nil {
 		agents.Agents[index].DefaultModel = normalizeAgentDefaultModel(req.DefaultModel)
 	}
+	if req.Avatar != nil {
+		avatar, createdID, avatarErr := s.applyAgentAvatar(req.Avatar, oldAvatar)
+		if avatarErr != nil {
+			writeStoreError(w, avatarErr)
+			return
+		}
+		agents.Agents[index].Avatar = avatar
+		createdAvatarID = createdID
+	}
 	if req.PromptEntries != nil {
 		agents.Agents[index].PromptEntries = *req.PromptEntries
 	}
@@ -454,8 +478,14 @@ func (s *Server) updateAgent(w http.ResponseWriter, r *http.Request) {
 		err = s.saveAgents(agents)
 	}
 	if err != nil {
+		if createdAvatarID != "" {
+			s.removeAgentAvatarFile(createdAvatarID)
+		}
 		writeStoreError(w, err)
 		return
+	}
+	if req.Avatar != nil {
+		s.removeUnreferencedAgentAvatar(agents, oldAvatar)
 	}
 	writeJSON(w, http.StatusOK, agents.Agents[index])
 }
@@ -473,8 +503,11 @@ func (s *Server) deleteAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	kept := make([]config.Agent, 0, len(agents.Agents))
+	var removed *config.Agent
 	for _, agent := range agents.Agents {
 		if agent.ID == id {
+			copied := agent
+			removed = &copied
 			continue
 		}
 		kept = append(kept, agent)
@@ -509,6 +542,9 @@ func (s *Server) deleteAgent(w http.ResponseWriter, r *http.Request) {
 	if err := s.saveAgents(agents); err != nil {
 		writeStoreError(w, err)
 		return
+	}
+	if removed != nil {
+		s.removeUnreferencedAgentAvatar(agents, removed.Avatar)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

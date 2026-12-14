@@ -22,6 +22,17 @@ export interface AbilityToggle {
   segments?: string[];
 }
 
+export interface AgentAvatar {
+  kind: "emoji" | "image" | "";
+  emoji?: string;
+  image_id?: string;
+}
+
+/** 服务端只保存 image_id；image_data 仅用于创建 / 修改时的上传。 */
+export interface AgentAvatarInput extends AgentAvatar {
+  image_data?: string;
+}
+
 export interface PromptEntry {
   id: string;
   name?: string;
@@ -59,6 +70,8 @@ export interface Agent {
   abilities?: Record<string, AbilityToggle>;
   /** 新建对话草稿使用的模型；空 = 保留当前模型。 */
   default_model?: AgentModel;
+  /** 空 = 使用名称首字；emoji / image 二选一。 */
+  avatar?: AgentAvatar;
   prepend_state?: boolean;
 }
 
@@ -91,6 +104,7 @@ export interface CreateAgentRequest {
   prompt_entries?: PromptEntry[];
   preset_id?: string;
   default_model?: AgentModel;
+  avatar?: AgentAvatarInput;
   abilities?: Record<string, AbilityToggle>;
   prepend_state?: boolean;
 }
@@ -110,6 +124,7 @@ export interface UpdateAgentRequest {
   preset_id?: string;
   abilities?: Record<string, AbilityToggle>;
   default_model?: AgentModel;
+  avatar?: AgentAvatarInput;
   prepend_state?: boolean;
 }
 
