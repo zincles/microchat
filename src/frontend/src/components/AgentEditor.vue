@@ -8,7 +8,7 @@
 import { ref, shallowRef, computed, watch, onMounted, onUnmounted } from "vue";
 import { sharedApi } from "../utils/prefs.ts";
 import { modelsLibrary } from "../composables/modelsLibrary.ts";
-import { ABILITY_IDS, ABILITY_LABELS, ABILITY_TEMPLATE_SEGMENTS, buildAbilitiesPatch, modelKey, parseModelKey, modelLabel } from "../utils/format.ts";
+import { ABILITY_IDS, ABILITY_LABELS, ABILITY_TEMPLATE_SEGMENTS, buildAbilitiesPatch, modelAvailable, modelKey, parseModelKey, modelLabel } from "../utils/format.ts";
 import type { AbilityRow } from "../utils/format.ts";
 import { assemblePrompt, abilityPrompt } from "../utils/prompt.ts";
 import { buildCartridge } from "../utils/cartridge.ts";
@@ -116,7 +116,20 @@ const modelOptions = computed<ModelOption[]>(() => (modelLibrary.snapshot.value 
   value: modelKey(m.provider, m.upstream_id),
   label: `${m.provider}/${modelLabel(m)}`,
 })));
-const defaultModelOptions = computed(() => [{ label: "不指定（不改当前模型）", value: "" }, ...modelOptions.value]);
+const defaultModelOptions = computed(() => {
+  const options: ModelOption[] = [{ label: "不指定（不改当前模型）", value: "" }, ...modelOptions.value];
+  if (!defaultModel.value || options.some((option) => option.value === defaultModel.value)) return options;
+  const parsed = parseModelKey(defaultModel.value);
+  options.push({
+    value: defaultModel.value,
+    label: `${parsed ? `${parsed.provider}/${parsed.model}` : defaultModel.value}（不在当前模型中）`,
+  });
+  return options;
+});
+const defaultModelMissing = computed(() => {
+  const parsed = parseModelKey(defaultModel.value);
+  return !!parsed && modelsReady.value && !modelAvailable(modelLibrary.snapshot.value, { provider: parsed.provider, model: parsed.model });
+});
 const status = ref("");
 const loadingModels = shallowRef(false);
 const modelsReady = computed(() => modelLibrary.snapshot.value !== null);
@@ -383,6 +396,7 @@ defineExpose({ requestBack });
         <div class="form-group">
           <h3 class="group-title">对话行为</h3>
 			<label class="field"><span>新对话默认模型</span><VSelect v-model="defaultModel" :items="defaultModelOptions" :disabled="!modelsReady" item-title="label" item-value="value" density="compact" variant="outlined" hide-details /></label>
+			<p v-if="defaultModelMissing" class="field-warning">这个模型当前不在已发现的渠道模型中。新建对话时会保留当前模型；模型恢复后这条设置会重新生效。</p>
 			<p class="hint">创建新对话草稿或在新对话里切换到这个智能体时应用；未指定时保留当前模型。</p>
           <template v-if="agentKind !== 'flow'">
             <label class="field"><span>在消息开头附上当前状态</span><VSwitch v-model="prepend" color="primary" density="compact" hide-details /></label>

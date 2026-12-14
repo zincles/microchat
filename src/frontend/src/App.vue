@@ -16,7 +16,7 @@ import { createSessionDrafts, type DraftReceipt } from "./utils/sessionDrafts.ts
 import { sharedApi, previewOn, payloadPreviewOn, wantsSend, apiBaseCandidates, saveNetPrefs, lastSessionId, saveLastSession, commandMenuOn, applyTextScale, applyFonts, chromeHideOn, syncPrefs, prefsSnapshot, userName as macroUserName } from "./utils/prefs.ts";
 import { macroMap } from "./utils/macros.ts";
 import { formatDebugPayload } from "./utils/flow.ts";
-import { modelKey, modelLabel, modelOption, parseModelKey, providerDisplayName } from "./utils/format.ts";
+import { modelAvailable, modelKey, modelLabel, modelOption, parseModelKey, providerDisplayName } from "./utils/format.ts";
 import ChatControls from "./components/ChatControls.vue";
 import ContextRing from "./components/ContextRing.vue";
 import AgentMenu from "./components/AgentMenu.vue";
@@ -428,6 +428,7 @@ function applyDraftAgentDefaultModel(agentID: string): boolean {
   const agent = agentsLibrary.snapshot.value?.agents.find((item) => item.id === agentID);
   const target = agent?.default_model;
   if (!target?.provider || !target.model) return false;
+  if (modelsReady.value && !modelAvailable(vueModels.value, target)) return false;
   Object.assign(draftPrefs, target, { modelSelected: true });
   refreshPreview();
   return true;

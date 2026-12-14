@@ -3,6 +3,17 @@ import type { ContextUsage, DeletionPlan, ImageFamily, ModelListItem, ProviderVi
 
 // —— 模型/Agent 的键与标签（唯一出口，别在组件里手拼） ——
 // 模型键 `provider|||upstream_id`：下拉 <option> 的 value 用它（分隔符是 magic 串，解析只在这里）。
+// modelAvailable：智能体默认模型等软引用是否仍能在当前模型清单里落地。
+// 只按 (provider, upstream_id) 精确匹配；没有清单时由调用方决定是否等待。
+export function modelAvailable(
+  models: ReadonlyArray<Pick<ModelListItem, "provider" | "upstream_id">> | null | undefined,
+  target?: { provider?: string | null; model?: string | null } | null,
+): boolean {
+  const provider = String(target?.provider ?? "").trim();
+  const upstream = String(target?.model ?? "").trim();
+  if (!provider || !upstream) return false;
+  return (models ?? []).some((item) => item.provider === provider && item.upstream_id === upstream);
+}
 export function modelKey(provider?: string | null, model?: string | null): string { return `${provider}|||${model}`; }
 export function parseModelKey(v?: string | null): { provider: string; model: string } | null {
   const i = (v ?? "").indexOf("|||");

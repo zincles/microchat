@@ -10,6 +10,7 @@ import {
   filterModelGroups,
   groupModelChoices,
   curModelLabelOf,
+  modelAvailable,
   ORPHAN_MODEL_GROUP,
   deletionPlanSummary,
   modelKey,
@@ -60,6 +61,15 @@ test("模型键往返：provider 里带 / 也不歧义；无分隔符 → null",
   assert.equal(k, "自建/代理|||deepseek/chat");
   assert.deepEqual(parseModelKey(k), { provider: "自建/代理", model: "deepseek/chat" });
   assert.equal(parseModelKey("没有分隔符"), null);
+});
+
+test("模型可用性：按 provider + upstream_id 精确匹配", () => {
+  const models = [{ provider: "openai", upstream_id: "gpt-6" }, { provider: "xai", upstream_id: "grok-4.7" }];
+  assert.equal(modelAvailable(models, { provider: "openai", model: "gpt-6" }), true);
+  assert.equal(modelAvailable(models, { provider: "openai", model: "gpt-5" }), false);
+  assert.equal(modelAvailable(models, { provider: "xai", model: "gpt-6" }), false);
+  assert.equal(modelAvailable(models, { provider: "", model: "gpt-6" }), false);
+  assert.equal(modelAvailable(null, { provider: "openai", model: "gpt-6" }), false);
 });
 
 test("模型选项带 brand/icon：选择器能画家族图标，不把 family 当渠道", () => {
