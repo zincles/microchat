@@ -52,11 +52,11 @@ function onImageError(): void { imageFailed.value = true; }
 .agent-avatar img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .agent-avatar-text { line-height: 1; }
 .agent-avatar-fill { width: 100%; height: 100%; }
-.agent-avatar-fill .agent-avatar-text { font-size: calc(var(--chat-control, 32px) * 0.72); }
+.agent-avatar-fill .agent-avatar-text { font-size: calc(var(--chat-control, 32px) * 0.68); }
 .agent-avatar-sm { width: 24px; height: 24px; }
-.agent-avatar-sm .agent-avatar-text { font-size: 18px; }
+.agent-avatar-sm .agent-avatar-text { font-size: 16px; }
 .agent-avatar-md { width: 40px; height: 40px; }
-.agent-avatar-md .agent-avatar-text { font-size: 30px; }
+.agent-avatar-md .agent-avatar-text { font-size: 27px; }
 .agent-avatar-lg { width: 64px; height: 64px; }
-.agent-avatar-lg .agent-avatar-text { font-size: 48px; }
+.agent-avatar-lg .agent-avatar-text { font-size: 44px; }
 </style>
