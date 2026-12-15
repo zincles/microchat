@@ -30,7 +30,7 @@ function onImageError(): void { imageFailed.value = true; }
 </script>
 
 <template>
-  <span class="agent-avatar" :class="`agent-avatar-${size}`" :style="background" aria-hidden="true">
+  <span class="agent-avatar" :class="[`agent-avatar-${size}`, { 'agent-avatar-emoji': avatar?.kind === 'emoji' }]" :style="background" aria-hidden="true">
     <img v-if="showImage" :src="src" alt="" decoding="async" @error="onImageError" />
     <span v-else class="agent-avatar-text">{{ text }}</span>
   </span>
@@ -50,7 +50,8 @@ function onImageError(): void { imageFailed.value = true; }
   user-select: none;
 }
 .agent-avatar img { display: block; width: 100%; height: 100%; object-fit: cover; }
-.agent-avatar-text { line-height: 1; }
+.agent-avatar-text { display: block; line-height: 1; }
+.agent-avatar-emoji .agent-avatar-text { transform: translate(0.04em, 0.04em); }
 .agent-avatar-fill { width: 100%; height: 100%; }
 .agent-avatar-fill .agent-avatar-text { font-size: calc(var(--chat-control, 32px) * 0.68); }
 .agent-avatar-sm { width: 24px; height: 24px; }

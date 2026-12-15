@@ -368,7 +368,7 @@ onUnmounted(() => {
 .account-button { flex: 1 1 auto; min-width: 0; min-height: var(--chat-control); display: flex; align-items: center; gap: .5em; padding-inline: var(--chat-space); border: 0; border-radius: var(--md-shape-full); color: var(--md-on-primary-container); background: color-mix(in srgb, var(--md-primary-container) 55%, transparent); text-align: start; font: inherit; transition: background-color var(--md-dur-150) var(--md-ease-standard); }
 .account-button:hover { background: color-mix(in srgb, var(--md-primary-container) 68%, transparent); }
 .account-button:active { background: color-mix(in srgb, var(--md-primary-container) 78%, transparent); }
- .account-icon { display: inline-flex; flex: none; width: 1.1em; height: 1.1em; }
+ .account-icon { display: inline-flex; flex: none; width: 1.1em; height: 1.1em; opacity: .8; }
  .account-icon :deep(svg) { width: 100%; height: 100%; }
  .online-count { margin-inline-start: auto; color: var(--md-on-surface-variant); font-size: var(--md-type-label-medium); }
 #settings-open { flex: none; min-width: 0; height: var(--chat-control); padding-inline: var(--chat-space); border-radius: var(--md-shape-full); background: var(--md-primary-container); color: var(--md-on-primary-container); font: inherit; letter-spacing: normal; }
