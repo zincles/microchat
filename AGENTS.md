@@ -1,6 +1,6 @@
 # AGENTS.md — 工程约定
 
-MicroChat 是自托管聊天应用，采用 Go + SQLite 后端和 Vue Web 前端。左栏提供聊天、生图工作区和项目设备列表。登录模式由实例中的账号数决定。部署边界见 [部署与更新](docs/deployment.md)。
+MicroChat 是自托管聊天应用，采用 Go + SQLite 后端和 Vue Web 前端。左栏提供聊天、生图、项目和 Claw 四个功能入口，可在设置的功能列表中开关；Claw 目前只有空面板。登录模式由实例中的账号数决定。部署边界见 [部署与更新](docs/deployment.md)。
 
 ## 文档分工
 
@@ -310,11 +310,12 @@ delete(AA)           # 删除
   是作业上限，最终并发 = min(作业值, 该渠道剩余槽位)。
 - `prefs.json` — **界面偏好**（2026-11-01 用户定「所有设置均存储在服务器上」）。
   它**由程序写**（不是手写配置，虽然也能手改）：改设置就整份重写，0600。
-  形状：`{ "markdown": {"enabled": true, "disabled": ["table", "image"]}, "theme": "dark", "theme_style": "md3",
+  形状：`{ "markdown": {"enabled": true, "disabled": ["table", "image"]}, "features": {"disabled": ["project", "claw"]}, "theme": "dark", "theme_style": "md3",
   "brand_name": "MicroChat", "brand_icon": "spark", "welcome_text": "有什么想聊的？",
   "text_scale": "1.1", "font_body": "", "font_mono": "", "user_name": "你", "background": {"kind":"file","version":"…"},
   "send": "enter", "preview": true, "payload_preview": true, "command_menu": false, "chrome_hide": true, … }`。
   `theme` 保留原有颜色模式（`light` / `dark` / `auto`）；`theme_style` 独立选 `md3` / `miuix`。旧文件缺省 `md3`，未知风格写入返回 422，文件里有未知风格则读时点名报错。
+  `liquid_glass`（布尔，旧文件缺省/`DefaultPrefs` 为 `false`）：设置 → 外观与输入 → 「启用液态玻璃」；由根节点 `html[data-liquid-glass="true"]` 启用 `assets/liquid-glass.css`。纯 CSS 磨砂半透明层只作用于原生按钮、Vuetify `VBtn` 表面变体和按钮组轨道（不做折射/lensing）；正文、输入区、卡片与面板保持实色。MD3/Miuix 共用现有 `--md-*` 令牌，减少透明/高对比/强制配色媒体查询回退实心。
   品牌文字写入时 trim；空值回默认，名称最多 32 个 Unicode 字符、欢迎语最多 120 个；图标仅 `spark` / `chat` / `bot` / `messagePlus`。
   `mc_prefs` 镜像提供首帧，服务器偏好同步后使用服务器字段及缺省值。普通偏好 250ms 防抖，页面隐藏时把待写批次带 `keepalive` 排入同一队列。品牌保存、背景上传或删除也使用这条队列，读取及写入回执合并排队期间的新改动。
   ⚠ **每一格 `*bool` 的默认值都要独立**（`new(true)` / `new(false)`，Go 1.26）：从前 `DefaultPrefs` 用
@@ -325,7 +326,8 @@ delete(AA)           # 删除
   未知 id 在**写入与读取时都报错并点名**（写了不生效最难查）；坏文件 GET 直接报错，
   **不悄悄回落全默认**（那等于"用户的开关自己全开了"，而他一点线索都没有）。
   写出的 `disabled` 按类型清单排序 ⇒ 同一个状态永远写同一份文件。
-- `agents.json` — `{ "default_agent": "跑团", "agents": [ { "id": "跑团", "name": "跑团主持人", "description": "负责旁白与 NPC", "kind": "prompt", "system_prompt": "你是跑团主持人。", "first_message": "你好！我是跑团主持人。", "default_model": { "provider": "openai", "model": "gpt-6" }, "avatar": { "kind": "emoji", "emoji": "🧮" }, "preset_id": "" } ] }`
+  **`features.disabled`** 控制左栏功能列表（id：`chat` / `image` / `project` / `claw`）：空/缺失 = 四个全开；未知/重复 id 或四项全关在读写时都报错（至少保留一个）；写出的列表按固定顺序排列。前端首帧镜像也用同一份偏好，关闭的功能不再出现在左栏，当前模式被关闭时切到第一个仍开启的功能。
+- `agents.json` — `{ "default_agent": "跑团", "agents": [ { "id": "跑团", "name": "跑团主持人", "description": "负责旁白与 NPC", "kind": "prompt", "system_prompt": "你是跑团主持人。", "first_message": "你好！我是跑团主持人。", "alternate_greetings": ["另一条开场白"], "default_model": { "provider": "openai", "model": "gpt-6" }, "avatar": { "kind": "emoji", "emoji": "🧮" }, "preset_id": "" } ] }`
   **内置助手**由 `src/backend/internal/config/builtin_agents.go` 定义。默认助手 (`default`) 和 `RolePlayer` (`roleplayer`) 的定义随程序发布，保留这两个标识。`agents` 只保存自定义定义，`hidden_builtin_agents` 只保存隐藏的内置标识。旧用户配置若占用内置标识，升级会为原定义分配自定义标识并迁移已有会话引用及默认选择。
   内置 RolePlayer 的系统提示词引用「StateLang 语法」与「在RolePlay里使用StateLang」。片段分别说明状态格式与续写时的记录规则，由普通提示词装配路径拼接。
   **存储**：`agents.json` 的 `flow` 原样保存节点表；每个节点有 `position {x,y}` 与 `data`（LLM 的 `data.height` 是用户调的高度；宽度固定，不落库），
@@ -435,9 +437,11 @@ delete(AA)           # 删除
   Agent 编辑器的 system / 最新用户消息 / ability 三处片段清单都能直接打开同一段编辑器。改名回执会重映射当前 Agent 草稿中的全部引用；提示词片段目录可将任意段复制成独立的自定义段。
   每个 Agent 可选 **`default_model: {provider, model}`**，在「基本 → 对话行为」选择已发现的渠道模型。新建会话草稿使用此模型；在新对话中切换智能体时，若目标智能体设置了模型且该模型仍在当前清单里就立即切换。留空或模型已失效时保留当前模型；模型恢复后设置重新生效。此设置不回写到已创建的会话，也不影响已有会话里的助手切换。编辑器会保留失效值并标出「不在当前模型中」，不静默清掉。
   每个 Agent 可选 **`avatar`**：`{"kind":"emoji","emoji":"🧮"}` 或 `{"kind":"image","image_id":"…"}`；空 = 使用名称首字（旧数据与未设置时保持现有行为）。图片由编辑器裁成 256px 方形，服务端存到 `data/agent-avatars/<image_id>.bin`，`agents.json` 只记 `image_id`；`GET /api/v1/agent-avatars/{image_id}` 返回不可变图片。换头像、清除或删除 Agent 时，只在没有其他 Agent 引用该 `image_id` 时删文件（副本可共用）。
-  每个 agent 可以带 **`first_message`（首段对话，2026-10-11 用户定）**：以它**新建**会话时，这段文本作为
-  **第一条 assistant 消息（idx 1）**落库（正文**原样存档** ⇒ 可带 `<state>` 设初始状态）；空 = 不启用。
-  草稿预演（`POST /outgoing`）按真会话的顺序模拟这条首段；Copy 不重复插、ST 导入不受影响、改 agent 不追溯。
+  每个 agent 可以带 **`first_message`（首段对话，2026-10-11 用户定）** 与 **`alternate_greetings`（备用开场白，2026-12-15）**：
+  以它**新建**会话时，按 `greeting_index` 从「first_message + alternate_greetings」的候选列表里选一条（空串跳过，0-based；
+  省略 = 第一条），作为**第一条 assistant 消息（idx 1）**落库（正文**原样存档** ⇒ 可带 `<state>` 设初始状态）；空 = 不启用。
+  草稿里可以切换开场白，预演（`POST /outgoing`）与真发使用同一个 `greeting_index`；Copy 不重复插、ST 导入不受影响、改 agent 不追溯。
+  Agent 编辑器可直接改首条开场白与备用开场白列表；候选口径只有后端 `AgentsConfig.GreetingsOf` 一处。
   每个 agent 上可以带**能力开关** `abilities`（键 = 能力 id：`title` / `compact`；**未知的 id 在写入与启动读取时都报错**，不静默忽略；老文件里残留的 `judge` 只做历史兼容，读入时摘掉）：
   `"abilities": { "compact": { "enabled": false, "provider": "deepseek", "model": "deepseek-chat", "prompt": "…" } }`
   —— **缺字段 = 默认全开** ✓（不带 `abilities` 的 agent 三个能力都是开着的，现有文件一个字都不用改）；
@@ -736,12 +740,13 @@ Mermaid chunk 在首次渲染时向已通过 Cookie 校验的网页入口请求�
 | POST | `/sessions/import-json` | 会话导出 JSON（v1–v5） | `{session,messages,summaries,agent_missing}` · 201 | 导入先校验角色、非空历史和摘要区间，再铸新 ID、重映射摘要父子并恢复覆盖指针。保留渠道、模型和 Agent 的软引用；缺少 Agent 时回报 `agent_missing`。v4 恢复工具轨迹，v5 还恢复 `exchanges`。版本高于 5 返回 400。 |
 | POST | `/sessions/import-st` | JSONL 原文（`?title=` 可选） | `{session, messages, skipped}` · 201 | **不要凭据**（设置面）。**ST 导入**：SillyTavern JSONL（一行一条）→ 建会话 + 按序落库；只认四样（is_user/mes/reasoning/send_date），其余全丢；空文件 ⇒ 400 |
 | POST | `/tavern/presets` | 原始 JSON 字节（`?name=文件名`） | `TavernPreset` · 201 | **酒馆原始存档**：只校验 `json.Valid`，**绝不 Unmarshal→Marshal**；BLOB 原样落库，导出逐字节一致；上限 32MB；坏 JSON ⇒ 422（不保存） |
+| POST | `/tavern/character-cards/preview` | 角色卡原始字节（PNG 或 JSON） | `TavernCharacterCard` · 200 | **只读解析**（2026-12-15）：PNG 读 `tEXt` / `zTXt` / `iTXt` 里的 `chara` / `ccv3` 元数据，JSON 收 V1 根字段或 V2/V3 `data`；回 `name` / `description` / `system_prompt` / `first_message` / `alternate_greetings` / PNG `avatar_data_url` / `warnings`。**不落库、不建 Agent**；真正导入由前端裁好头像后走现有 `POST /agents`。世界书、群聊开场白、附加资源等首版不导入的字段在 `warnings` 里点名 |
 | GET | `/tavern/presets` | — | `[TavernPreset]` | 列表只回元数据（id/filename/size/created_at），**不带正文** |
 | GET | `/tavern/presets/{preset_id}` | — | 原始字节 | **逐字节原样**下载；`Content-Disposition: attachment` + 原文件名；不存在 ⇒ 404 |
 | GET | `/tavern/presets/{preset_id}/preview` | — | `TavernPreview` | **只读解析预览**（2026-11-10）：按 `prompt_order` 展开，回 relative/absolute 条目、跳过原因、未知宏统计；**不建 Agent、不写库、不执行 setvar/getvar** |
 | GET | `/tavern/presets/{preset_id}/effective` | — | `TavernEffective` | **提取有效内容**（2026-11-11）：按 prompt_order 执行 ST 控制宏，丢弃求值为空的条目，回真正留下的 entries + 变量 + 未解析宏；可选 `last_user_message` / `agent_id`。只读 |
 | DELETE | `/tavern/presets/{preset_id}` | — | 204 | 删除原始存档；不存在 ⇒ 404；**仍被某个 Agent 的 `preset_id` 引用 ⇒ 400**（先解绑，别静默回落）。`?segments=delete` 一并删从该预设导入的提示词片段（被引用 ⇒ 400 并点名）、`?segments=keep` 明确保留；**两者都不给且有导入段 ⇒ 409**（界面先问人）|
-| POST | `/sessions` | `CreateSessionReq` | `Session` · 201 | **配了 `first_message` 的 agent ⇒ 顺手把首段插成第一条 assistant（idx 1）**。省略字段时取 `config.json` 的 `defaults`；`thinking_level` 可选（空 = 跟随模型默认；非空必须在该模型 `thinking_levels` 里，否则 **422**）；`native_tools_disabled` 可选（[]/省略 = 全按规则启用）；`title` **真生效**（建一条已命名的会话，不必再多发一次 `PATCH`）—— 不给 / `""` ⇒ 标题空着（等首条用户消息自动起名）。**`id`（可选，2026-10-09）**：客户端铸的 UUIDv7 —— 草稿态（web）靠它把"预演的那一发"与"真发的那一发"钉成同一个会话键；给了就用（先校形状 ⇒ 非 v7 **400**、已有 ⇒ **409**），不给 ⇒ 服务端现铸。⚠ **HACK（刻意，全项目唯一允许客户端铸 id 的口子）** —— 动机只有草稿预演那一条，别扩散（消息/摘要的 id 一律服务端铸） |
+| POST | `/sessions` | `CreateSessionReq` | `Session` · 201 | **配了开场白的 agent ⇒ 按 `greeting_index` 选一条插成第一条 assistant（idx 1）**（省略 = 第一条；越界/负数 ⇒ **422**）。省略字段时取 `config.json` 的 `defaults`；`thinking_level` 可选（空 = 跟随模型默认；非空必须在该模型 `thinking_levels` 里，否则 **422**）；`native_tools_disabled` 可选（[]/省略 = 全按规则启用）；`title` **真生效**（建一条已命名的会话，不必再多发一次 `PATCH`）—— 不给 / `""` ⇒ 标题空着（等首条用户消息自动起名）。**`id`（可选，2026-10-09）**：客户端铸的 UUIDv7 —— 草稿态（web）靠它把"预演的那一发"与"真发的那一发"钉成同一个会话键；给了就用（先校形状 ⇒ 非 v7 **400**、已有 ⇒ **409**），不给 ⇒ 服务端现铸。⚠ **HACK（刻意，全项目唯一允许客户端铸 id 的口子）** —— 动机只有草稿预演那一条，别扩散（消息/摘要的 id 一律服务端铸） |
 | POST | `/sessions/start` | `{session: CreateSessionReq, content}` | `{session, accepted}` · **202** | 草稿首句：创建会话（含开场白）、落用户消息并受理生成，一次请求完成。空正文 ⇒ 422；会话 ID 已存在 ⇒ 409，不重复发送。同步装配失败时清理刚创建的会话。 |
 | PATCH | `/sessions/{session_id}` | `UpdateSessionReq` | `Session` | 标题 / 模型 / agent / **提示词** / **思考档位** / **`native_tools_disabled`** / **收藏 `favorite`**（`system_prompt` 与 `thinking_level` 都是**指针** ⇒ 没给或 `null` = 不动、`""` = 清掉覆盖/跟随模型默认、非空 = 写入；档位必须在目标模型的 `thinking_levels` 里，否则 **422**；`native_tools_disabled: []` 恢复规则默认，非空 = 关闭这些工具；`favorite` 省略不变、true/false 设置，不改 `updated_at`）|
 | DELETE | `/sessions/{session_id}` | — | 204 | 不存在 → 404 |
@@ -756,7 +761,7 @@ Mermaid chunk 在首次渲染时向已通过 Cookie 校验的网页入口请求�
 | DELETE | `/sessions/{session_id}/messages/{message_id}` | `{"last_deleted_message_id"}` | `DeletionPlan` | 删**这条及之后的全部**（级联见 `DEFINE.md`）。核对字段不符 ⇒ **409**（重新预览）；缺字段 ⇒ 422 |
 | GET | `/sessions/{session_id}/state` | — | `StateView` | `session` / `effective` / `tables`，**每次现算**（状态只从**正文**来——提示词的块不算数）。`global` 是 **`tables` 里那张表**（不写表名的块落到它，且它**恒在**：空也回 `{}`）。查询参数 `?at_idx=N` ⇒ **截至第 N 条的现演**：正文只 fold 到第 N 条（含）、`0` ⇒ 空状态、越界 ⇒ 当作到最后一条（与 `/messages` 一个口径）、不给 ⇒ 当前状态；负 / 非整数 ⇒ **400** |
 | POST | `/sessions/{session_id}/outgoing` | `{"content":"…"}` | `LastPayload`（`method/url/headers/体` + `annotations`） | 预演待发消息的 SDK 请求，清理待发文本中的 `<state>` 块，与正式发送共用装配和请求准备。空输入预演续写使用的现有历史。只读，不联网、不落库。 |
-| POST | `/outgoing` | `{"id?","provider?","model?","agent_id?","thinking_level?","native_tools_disabled?","content"}` | `LastPayload` | **草稿预演**使用与首条发送相同的会话配置和校验，包括思考档位、工具开关和默认智能体。传入草稿 UUIDv7 时沿用该会话 ID，省略时服务端现铸。空 `content` 返回 **400**。预演模拟智能体的开场白，只读，不联网、不落库。 |
+| POST | `/outgoing` | `{"id?","provider?","model?","agent_id?","greeting_index?","thinking_level?","native_tools_disabled?","content"}` | `LastPayload` | **草稿预演**使用与首条发送相同的会话配置和校验，包括思考档位、工具开关、默认智能体和选中的开场白。传入草稿 UUIDv7 时沿用该会话 ID，省略时服务端现铸。空 `content` 返回 **400**。预演模拟智能体的开场白，只读，不联网、不落库。 |
 | GET | `/sessions/{session_id}/context` | — | `ContextUsage` | 只有数字：`used_tokens`（估算）/ `budget_tokens` / `trigger_tokens` / `remaining_tokens` / `ctx_len` / `max_output` / `ratio` / `estimated` / `last_prompt_tokens` / `over_budget` |
 | GET | `/sessions/{session_id}/prompt` | — | `{"text","type"}` | **生效的系统提示词**（三级解析的**结果**，与出站拼装读同一处）：`type` = `conversation`（会话自己写了 `sessions.system_prompt`）/ `agent`（`agents.json` 里那个 agent 的）/ `builtin`（两级都没有 ⇒ 代码里的内置默认）。**永不给空**：解析全落空（典型：会话的 `agent_id` 软引用**悬空**）也退内置那句、`type` 报 `builtin`。**回拼装后的结果**（base + 追加段，见 agents.json 的 `segments`）|
 | GET | `/sessions/{session_id}/macros` | — | `{macros:[{name,aliases,description,value}], usage:[{name,count,known}], total}` | **已注册宏面板**（2026-11-10）：`macros` = 可用宏 + 当前值；`usage` = **生效系统提示词 + 全部消息正文**里每个 `{{…}}` 的出现次数（未知宏保留在统计里，`known:false`）。只读，不改任何东西 |
@@ -829,8 +834,8 @@ Mermaid chunk 在首次渲染时向已通过 Cookie 校验的网页入口请求�
 | PUT | `/config/model-rules` | `{model_define_rules:[…], disabled_builtin_model_rules?:[…]}` | 同 GET | 用户规则**整份替换**（空数组 = 清空）；停用列表**省略 = 不改**、`[]` = 全部启用。用户规则复用内置 id / 未知停用 id ⇒ 422；先校验后落盘。写成功后 `GET /models` 立刻按新规则派生 |
 | GET | `/agents` | — | `{default_agent,agents,segments}` | 智能体与提示词片段目录。内置助手带 `builtin:true`，隐藏时带 `hidden:true`。已有会话仍可解析隐藏助手。返回强 `ETag`，未变化回 `304`。|
 | GET | `/agent-avatars/{image_id}` | — | 图片字节 | 智能体上传头像。`image_id` 由服务端生成且不可变，响应带 `Cache-Control: immutable`；不能提供远程客户端任意路径。|
-| POST | `/agents` | `CreateAgentReq` | `Agent` · 201 | 收 `name` / `description` / **`kind`（`prompt` / `flow`）** / **`flow`（FlowAgent 图）** / `system_prompt` / **`segments`（系统提示词追加段 id 列表）** / `latest_prompt_segments`（仅 PromptAgent：最新用户消息的出站补充段，FlowAgent 拒绝）/ **`default_model`（可选 `{provider,model}`）** / **`avatar`（emoji 或 `image_data`）** / `abilities` / `prepend_state`；id 由后端生成。**没有 `display_mode`** ✗（两边气泡 / roleplay 二选一已取消；老键是不认识的键） |
-| PATCH | `/agents/{agent_id}` | `UpdateAgentReq` | `Agent` | 修改自定义助手。`new_id` 同步迁移默认选择与会话引用；`default_model` 省略 = 不动，传 `{}` = 清除，传渠道与模型 = 更新新会话草稿默认模型；`avatar` 省略 = 不动，传 `{}` = 恢复名称首字。内置标识保留，内置助手定义不可修改。|
+| POST | `/agents` | `CreateAgentReq` | `Agent` · 201 | 收 `name` / `description` / **`kind`（`prompt` / `flow`）** / **`flow`（FlowAgent 图）** / `system_prompt` / `first_message` / `alternate_greetings` / **`segments`（系统提示词追加段 id 列表）** / `latest_prompt_segments`（仅 PromptAgent：最新用户消息的出站补充段，FlowAgent 拒绝）/ **`default_model`（可选 `{provider,model}`）** / **`avatar`（emoji 或 `image_data`）** / `abilities` / `prepend_state`；id 由后端生成。**没有 `display_mode`** ✗（两边气泡 / roleplay 二选一已取消；老键是不认识的键） |
+| PATCH | `/agents/{agent_id}` | `UpdateAgentReq` | `Agent` | 修改自定义助手。`first_message` / `alternate_greetings` 省略 = 不动，空串/空数组 = 清除；`new_id` 同步迁移默认选择与会话引用；`default_model` 省略 = 不动，传 `{}` = 清除，传渠道与模型 = 更新新会话草稿默认模型；`avatar` 省略 = 不动，传 `{}` = 恢复名称首字。内置标识保留，内置助手定义不可修改。|
 | POST | `/segments` | `{id,text,imported?,preset_id?}` | `Segment` · 201 | 建提示词段（id 非空唯一、≤64 字 ⇒ 重名 409；**与内置撞名 ⇒ 409**）。`preset_id` = 从哪份 ST 预设导入（服务端校验存在，并快照文件名进 `preset_name`；带它就强制 `imported:true`）|
 | POST | `/segments/{segment_id}/copy` | `{"id":"new-id"}` | `Segment` · 201 | 复制自定义或内置段；只铸新 id，正文、`imported`、`preset_id` 与 `preset_name` 原样保留，即使来源预设已删除也可复制。空/过长 id ⇒ 400，冲突 ⇒ 409，来源不存在 ⇒ 404。|
 | PATCH | `/segments/{segment_id}` | `{new_id?,text?}` | `Segment`| 改内容 / 改名（改名同步系统提示词、最新用户消息与能力的所有 Agent 引用）；**内置段 ⇒ 400（只读）**|
@@ -904,7 +909,7 @@ Mermaid chunk 在首次渲染时向已通过 Cookie 校验的网页入口请求�
   流式 Markdown 继续解析当前全文，正文和思考的 HTML 差量更新已有 DOM，保留未变化的链接、复制按钮和文本节点。工具卡出现时保留前段正文的容器。
   末尾的终端光标 `.stream-cursor` 独立挂在 `.msg`，用 Range 量最后一个正文字符的位置。1.05s 硬切闪烁，`prefers-reduced-motion` 下常亮，流式结束就移除。
   「设置 → 外观与输入 → 流式输出效果」保存在 `prefs.json` 的 `stream_effect`。默认 `typewriter`，选择 `fade` 时沿用逐步显字的节奏，每批新字独立渐亮约 640ms。已有节点与选区照常保留。生成中的思考块与工具提示、工具卡在首次出现时淡入展开。系统要求减少动态效果时，这些内容直接显示。聊天 Markdown 的六级标题使用相对正文字号与独立间距。
-  思考折叠框以箭头和文字显示，完成后显示思考耗时。发送、等待响应、重摇、思考中和正在执行工具时，提示文字逐字明暗变化，每字周期 1 秒，相邻字符相差 100 毫秒。减少动态效果或开启强制配色时使用静态文字。工具调用保留扳手标识。草稿欢迎页显示助手名、渠道显示名和模型显示名；聚焦聊天输入框不改变输入卡描边。
+  思考折叠框以箭头和文字显示，完成后显示思考耗时。发送、等待响应、重摇、思考中和正在执行工具时，提示文字由一条高亮带从左向右扫过（单波峰，不重复波列）。减少动态效果或开启强制配色时使用静态文字。工具调用保留扳手标识。草稿欢迎页显示助手名、渠道显示名和模型显示名；聚焦聊天输入框不改变输入卡描边。
 
 ## 后台任务 / 压缩 / 能力
 
@@ -952,7 +957,7 @@ Mermaid chunk 在首次渲染时向已通过 Cookie 校验的网页入口请求�
 - `prompt_version` = `sha256(生效模板)` 十六进制前 8 位（改一个字就变，别手写版本号；列是 INTEGER ⇒ 取 32 位那一截）。
 - **Agent 的导出导入（卡带，2026-10-11 用户定）**：卡带 = **agent 自己 + 它引用到的用户段**（id + 原文）——
   结构照旧按 id 引用（**不拼平**）：段随卡带走 ⇒ 零依赖，导进去还能继续组合、编辑。
-  形状 `{version: 4, agent:{name, description?, system_prompt(base), segments(id 列表), first_message, default_model?, abilities, prepend_state}, segments:[{id,text}]}`；
+  形状 `{version: 5, agent:{name, description?, system_prompt(base), segments(id 列表), first_message, alternate_greetings?, default_model?, abilities, prepend_state}, segments:[{id,text}]}`；
   **内置段不带**（每台都有；内置 id 保留也造不出来）；**不带 id**（导入方现铸）、**不带渠道**（软引用）。
   **导入合并规则**：系统里已有同 id 的段（用户段或内置）⇒ **丢弃卡带那份**（用本地的——id 即认同，
   同 id 不同文本时也以本地为准）；没有 ⇒ 建它并打上 **`imported: true`**（来源标记，界面显示「导入」徽标；
@@ -1142,9 +1147,11 @@ Flow 的 `judge` 节点吃左侧 `state` 输入，节点配置里填 `provider`/
 ### Web（当前主力，`src/frontend/`，Vue 3 + Vite）
 
 - 布局：左会话栏（**2026-11-06 起 Gemini 式**：顶部 **Brand Title「MicroChat」+ 星芒标**，
-  其下「＋开启新对话」，再下面是**占满栏宽的「对话 / 生图 / 项目」三面板切换**（`VBtnToggle`）。
+  其下「＋开启新对话」，再下面是**占满栏宽的功能切换**（`VBtnToggle`；默认「对话 / 生图 / 项目 / Claw」，按设置 → 功能列表的开关过滤）。
   「对话」显示会话列表。「生图」显示绘图任务列表，受理后按提示词显示任务，点一行打开「工作」中的对应任务或结果。「新绘图任务」先开草稿，提交后才新增列表行。「项目」显示可展开的在线 Runner 设备列表，标题取设备主机名。
-  三个模式切换时，左栏列表与主工作区同步短滑并交叉淡入淡出。触屏切换模式时保持抽屉打开，点进会话或绘图任务时收起。回到列表保留滚动位置。系统要求减少动态效果时直接切换。
+  「Claw」目前是空面板（主区也只有「尚未接入」占位）；Claw 模式下不显示新建按钮，主区保留移动端侧栏开关。
+  功能切换时，左栏列表与主工作区同步短滑并交叉淡入淡出。触屏切换模式时保持抽屉打开，点进会话或绘图任务时收起。回到列表保留滚动位置。系统要求减少动态效果时直接切换。
+  设置 → 功能列表可以逐个开关四个功能；四项全关被拒绝（服务端 422、界面也会阻止），关闭的入口不再显示，当前模式被关闭时切到第一个开启的功能。
   **品牌右侧、收起键左侧**还有一颗三态主题键（太阳=亮色 / 月亮=暗色 / sun-moon=自动），无文字、**无背景**、按下立即切换；
   **左栏外壳 = Vuetify `VApp` + `VNavigationDrawer`**（2026-11-07）：App 根是 `<VApp>`（外层挂载点已经有 `#app`；VApp 再带 id 会产生重复 id），
   `SessionBar` 根是 `VNavigationDrawer`（`:model-value="true" permanent :scrim="false" :touchless="true"`）——
@@ -1295,7 +1302,7 @@ Flow 的 `judge` 节点吃左侧 `state` 输入，节点配置里填 `provider`/
   聊天滚动区用透明度遮罩让正文在上下边缘渐隐，透出 VApp 的主题背景和自定义图片。渐隐范围与阅读留白分开，收窄遮罩不改变首尾读位；控件、编辑器和上下文工作区不参与渐隐。
   窄屏或粗指针下，进入消息重摇后，编辑、删除和候选翻版留在一行，48px 命中区域不缩小。复制、编辑最新 Prompt 和直接再摇收进「更多」；末版的「下一版」也能再摇。摘要仍有自己的翻版、刷新和更多操作。用量脚注可以另起一行。
   仅宽屏非粗指针的空草稿把欢迎语与输入卡靠在一起。有开场白、已有消息、窄屏或粗指针时输入卡贴底。命令菜单与会话选择浮层按实际输入卡位置对齐。
-- **会话列表只留标题**（2026-11-04 用户定：「除了标题，其他啥元数据也不需要」）：`#session-list` 自己留 `0.25em 0.45em` 内边距；条目**只显示标题**（消息条数、相对时间都删了；`relativeTime` 纯函数也删）；关闭/设置两枚按钮改成线性图标（`ICONS.x` / `ICONS.settings`），圆形幽灵按钮、hover 才给底。
+- **会话列表只留标题**（2026-11-04 用户定：「除了标题，其他啥元数据也不需要」）：`#session-list` 自己留 `0.25em 0.45em` 内边距；条目**只显示标题**（消息条数、相对时间都删了；`relativeTime` 纯函数也删）；关闭/设置两枚按钮改成线性图标（`ICONS.x` / `ICONS.settings`），圆形幽灵按钮、hover 才给底。列表使用虚拟滚动（日期分组标题与会话行一起拍平），几百条会话也只为视口附近的行建 DOM；键盘上下键与预取仍按拍平后的会话顺序工作。
   「对话」「生图」「项目」侧栏的超长标题用透明渐隐代替省略号。抽屉打开时，只有当前会话或绘图任务的标题往返滚动，到末尾固定停 1 秒再返回；项目中展开的设备、Agent 和工作区保持静止。开启减少动态效果时所有标题保持静止。
   「查找会话」只过滤已加载的标题（忽略大小写和首尾空白），不搜正文、不发搜索请求。标题和行尾选项是两个独立按钮；上下键移动焦点、回车打开，Esc 清除查找并回到入口。移动端打开会话后收起抽屉。
   **星标与三点菜单共用可见规则**：当前会话、鼠标悬停或键盘聚焦时显示；已收藏的金黄色实星及正在展开的三点入口常亮。闲置时用 `opacity:0` 与 `pointer-events:none` 保留布局和键盘可达性。触屏不全量点亮；先选会话再操作。
@@ -1340,7 +1347,7 @@ Flow 的 `judge` 节点吃左侧 `state` 输入，节点配置里填 `provider`/
   所有 Miuix `VDialog` 统一使用亮一级的表面、32px 圆角和亮暗遮罩，网页上加细边，避免和下方页面混在一起。网页全屏编辑不画外框；锚定菜单与 MD3 不套这组样式。
   **落点先左栏 + 顶栏 + 输入区**（2026-11-05 第二刀；2026-11-06 起上下文三 tab 用 VTabs（压缩内再三个子 tab）、顶栏工作区用 VTabs + VTabsWindow、消息/摘要操作键用 VBtn）：左栏规则以 `#sessions-bar` 前缀收口
   （`.bar-head` / `.empty` 是共享类，直接改会波及上下文工作区）。左栏结构 = MD3 navigation drawer：
-  顶部**占满栏宽**的 segmented button（对话 / 生图 / 项目，VBtnToggle）+ 标准 icon button；新建 = **extended FAB**（primary-container、elevation 1→2、按下 scale）；
+  顶部**占满栏宽**的 segmented button（对话 / 生图 / 项目 / Claw，按功能开关过滤，VBtnToggle）+ 标准 icon button；新建 = **extended FAB**（primary-container、elevation 1→2、按下 scale）；
   列表 = 48dp 行、full 圆角、选中 secondary-container、`::after` 状态层（内容 z-index 压在它上面）；
   底部 = navigation drawer item；会话选项和输入栏菜单共用锚定的 `VMenu` 开合动效，滚动后关闭会话选项。
   **忙碌环**改成 MD3 circular progress indicator：SVG 双圆（track 18% + arc），旋转 + dash 伸缩（`session-busy-dash`），
@@ -1461,9 +1468,17 @@ Flow 的 `judge` 节点吃左侧 `state` 输入，节点配置里填 `provider`/
   `GET /update` 的 `git ls-remote` 有 6s 超时；读不到只填 `remote_error`，不影响本地区块。
   面板里有 **「自动更新（每 5 分钟）」开关**（`prefs.json` 的 `update_auto_check`，默认开）与独立的 **「自动变基」开关**（`update_auto_rebase`，默认关）：远端确认落后时，工作区干净、容器可重启且任务看板空闲才自动拉取；已确认分叉只有开启自动变基后才自动变基。浅克隆先补齐目标分支历史；仍无法证明关系时按未知处理，不自动变基。运行中的 Task 或队列未全部结束时暂缓更新，任务结束后立即重查并继续。工作区有未提交改动或不支持自动重启时只提示手动处理。
   品牌与工作流的直达路径通过 `only` 进入，对应页面不跑目录滑入；从目录选子页仍保留过渡。
-  **酒馆**（2026-11-06 用户定）：专门放 SillyTavern 预设 / 角色卡 / 聊天记录的导入与转换；
-  目前只有 ST 聊天记录导入（`POST /sessions/import-st`），预设/角色卡转换是空位。原本在「会话管理」里的
-  ST 导入卡已整块搬到这里（会话管理只留 MicroChat JSON 导入）。
+  **酒馆**（2026-11-06 用户定）：专门放 SillyTavern 预设 / 角色卡 / 聊天记录的导入与转换。
+  预设、角色卡与聊天记录三条路都已接通；原本在「会话管理」里的 ST 导入卡已整块搬到这里
+  （会话管理只留 MicroChat JSON 导入）。
+  **角色卡导入**（2026-12-15）：`POST /tavern/character-cards/preview` 只读解析 PNG / JSON，
+  面板先展示名称、头像、系统提示词、开场白与忽略项警告；确认后用现有 `POST /agents` 建智能体，
+  PNG 卡片自带的图由前端裁成 256px 方形 WebP 作为头像。JSON 卡片没有二进制头像，按名称首字显示。
+  映射：`name` → 名称；`first_mes` / `first_message` → 首条开场白；`alternate_greetings` →
+  备用开场白列表；`description` / `personality` / `scenario` / `mes_example` / `system_prompt` /
+  `post_history_instructions` → 带中文小标题的系统提示词；`creator_notes`（旧卡 `creatorcomment`）或 `tags` → 描述。
+  草稿态可以切换候选开场白，选择通过 `greeting_index` 同时传给草稿预演和真发。
+  `group_only_greetings` / `character_book` / `assets` 首版不导入，在预览里逐条列出，不静默丢。
   原始 JSON 存档每行有 **解析与导入**（2026-11-11 用户定：把「解析预览」「提取」「查看」合并成一个弹窗）：
   - **有效内容**：`GET /tavern/presets/{id}/effective` 按 prompt_order 执行 setvar/getvar/trim/注释，
     丢掉空结果，展示真正留下的 entries / 变量 / 未解析宏；条目默认折叠，正文只在展开时挂进 DOM

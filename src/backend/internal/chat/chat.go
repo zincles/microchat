@@ -495,6 +495,19 @@ func (s *Service) PreviewWire(session model.Session, content string) (providers.
 	if err != nil {
 		return providers.LastPayload{}, err
 	}
+	return s.previewWire(session, content, files.agents.FirstMessageOf(session.AgentID), files)
+}
+
+// PreviewWireWithGreeting：草稿预演用调用方选定的开场白，而不是永远用 first_message。
+func (s *Service) PreviewWireWithGreeting(session model.Session, content, greeting string) (providers.LastPayload, error) {
+	files, err := s.files()
+	if err != nil {
+		return providers.LastPayload{}, err
+	}
+	return s.previewWire(session, content, greeting, files)
+}
+
+func (s *Service) previewWire(session model.Session, content, greeting string, files *configSnapshot) (providers.LastPayload, error) {
 	existing, err := s.Store.GetSession(session.ID)
 	if err != nil {
 		return providers.LastPayload{}, err
@@ -502,7 +515,7 @@ func (s *Service) PreviewWire(session model.Session, content string) (providers.
 	// 模拟建会话时存档的开场白与 Accept 剔除用户状态块后的输入。
 	pending := make([]model.Message, 0, 2)
 	if existing == nil {
-		if first := files.agents.FirstMessageOf(session.AgentID); first != "" {
+		if first := strings.TrimSpace(greeting); first != "" {
 			pending = append(pending, model.Message{ID: "preview-1", SessionID: session.ID, Role: model.RoleAssistant, Content: first})
 		}
 	}

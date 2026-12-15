@@ -1,36 +1,41 @@
 <script setup lang="ts">
-import { computed } from "vue";
-
-const props = withDefaults(defineProps<{ text: string; active?: boolean }>(), { active: true });
-const characters = computed(() => Array.from(props.text));
+withDefaults(defineProps<{ text: string; active?: boolean }>(), { active: true });
 </script>
 
 <template>
   <span>
     <template v-if="active">
       <span class="d-sr-only">{{ text }}</span>
-      <span aria-hidden="true"><span v-for="(character, index) in characters" :key="index"
-        class="status-wave-character" :style="{ animationDelay: `${(index % 10 - 10) * 100}ms` }">{{ character }}</span></span>
+      <span class="status-wave-text" aria-hidden="true">{{ text }}</span>
     </template>
     <template v-else>{{ text }}</template>
   </span>
 </template>
 
 <style scoped>
-@property --microchat-status-wave-phase {
-  syntax: "<angle>";
-  inherits: false;
-  initial-value: 0turn;
-}
-
 @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
-  .status-wave-character {
-    opacity: calc(0.75 + 0.25 * cos(var(--microchat-status-wave-phase, 0turn)));
-    animation: status-wave 1s linear infinite;
+  /* 单条高亮带从左扫到右；背景是 2 倍宽的一条渐变，
+     可见窗口里始终只有中央一个亮区，不会像逐字余弦那样重复出多个波峰。 */
+  .status-wave-text {
+    background-image: linear-gradient(
+      90deg,
+      color-mix(in srgb, currentColor 50%, transparent) 0%,
+      color-mix(in srgb, currentColor 50%, transparent) 37%,
+      currentColor 50%,
+      color-mix(in srgb, currentColor 50%, transparent) 63%,
+      color-mix(in srgb, currentColor 50%, transparent) 100%
+    );
+    background-size: 200% 100%;
+    background-repeat: no-repeat;
+    background-clip: text;
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    animation: status-wave 1.6s linear infinite;
   }
 }
 
 @keyframes status-wave {
-  to { --microchat-status-wave-phase: 1turn; }
+  from { background-position: 100% 0; }
+  to { background-position: 0% 0; }
 }
 </style>

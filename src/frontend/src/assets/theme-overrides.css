@@ -75,9 +75,6 @@ body.theme-changing *::after {
   isolation: isolate;
   gap: 0;
 }
-.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) #sessions-bar .session-mode-tabs {
-  --tab-count: 3;
-}
 .v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) :is(.session-mode-tabs, .model-browse) {
   background: color-mix(in srgb, var(--md-surface-dim), var(--md-surface-container-highest));
   box-shadow: inset 0 6px 3px -2px rgb(0 0 0 / 32%);
@@ -142,7 +139,7 @@ body.theme-changing *::after {
   .v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) :is(:is(.workspace-tabs, .context-tabs, .compact-subtabs) .v-slide-group__content, .session-mode-tabs, .model-browse) {
     &:has(> :nth-child(2):is(.v-tab[aria-selected="true"], .v-btn[aria-pressed="true"])) { --tab-index: 1; }
     &:has(> :nth-child(3):is(.v-tab[aria-selected="true"], .v-btn[aria-pressed="true"])) { --tab-index: 2; }
-    &:has(> .v-tab:nth-child(4)[aria-selected="true"]) { --tab-index: 3; }
+    &:has(> :nth-child(4):is(.v-tab[aria-selected="true"], .v-btn[aria-pressed="true"])) { --tab-index: 3; }
     &::before {
       content: "";
       position: absolute;

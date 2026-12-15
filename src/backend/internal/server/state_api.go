@@ -131,6 +131,11 @@ func (s *Server) postDraftOutgoing(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	greeting, err := greetingAt(agents, seed.AgentID, req.GreetingIndex)
+	if err != nil {
+		writeError(w, http.StatusUnprocessableEntity, "invalid", err.Error())
+		return
+	}
 	if seed.ID == "" {
 		minted, err := uuid.NewV7()
 		if err != nil {
@@ -139,7 +144,7 @@ func (s *Server) postDraftOutgoing(w http.ResponseWriter, r *http.Request) {
 		}
 		seed.ID = minted.String()
 	}
-	payload, err := s.chat.PreviewWire(seed, *req.Content)
+	payload, err := s.chat.PreviewWireWithGreeting(seed, *req.Content, greeting)
 	if err != nil {
 		writeStoreError(w, err)
 		return

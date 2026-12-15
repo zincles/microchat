@@ -77,3 +77,16 @@ export interface TavernEffective {
   macros: MacroUsage[];
   warnings?: string[];
 }
+
+/** 角色卡只读解析结果：字段已经整理成 Agent 可导入的形状，PNG 卡片还带头像。 */
+export interface TavernCharacterCard {
+  name: string;
+  description?: string;
+  system_prompt: string;
+  first_message?: string;
+  alternate_greetings?: string[];
+  avatar_data_url?: string;
+  source_format: "png" | "json";
+  spec?: string;
+  warnings?: string[];
+}

@@ -1,7 +1,7 @@
 import type { MarkdownType } from "../api/types.ts";
 import type { ICONS } from "../assets/icons.ts";
 
-type SettingsPage = "chat" | "provider" | "agent" | "prompt" | "appearance" | "session" | "security" | "server" | "update" | "tavern" | "runner";
+type SettingsPage = "chat" | "features" | "provider" | "agent" | "prompt" | "appearance" | "session" | "security" | "server" | "update" | "tavern" | "runner";
 
 type SettingsPageDefinition = {
   id: SettingsPage;
@@ -18,6 +18,7 @@ type SettingsCategoryDefinition = {
 export const SETTINGS_GROUPS: SettingsCategoryDefinition[] = [
   { label: "用户配置", pages: [
     { id: "chat", label: "对话", desc: "新会话默认、上下文、压缩与自动标题", icon: "chat" },
+    { id: "features", label: "功能列表", desc: "选择左侧显示哪些功能", icon: "sliders" },
     { id: "provider", label: "渠道与模型规则", desc: "上游接口、密钥与全局模型规则", icon: "server" },
     { id: "agent", label: "智能体", desc: "人设、工作流与能力配置", icon: "bot" },
     { id: "prompt", label: "提示词片段", desc: "可复用的提示词片段库", icon: "notebookPen" },
@@ -54,6 +55,7 @@ const FIELDS = [
   ["chat", "default-agent", "默认智能体", "新建对话 默认助手 人设 agent"],
   ["appearance", "theme-style", "界面风格", "主题 MD3 Material 3 Miuix MIUI HyperOS"],
   ["appearance", "theme", "颜色模式", "主题 颜色 配色 暗色 深色 亮色 浅色 自动 跟随系统 theme"],
+  ["appearance", "liquid-glass", "启用液态玻璃", "液态玻璃 玻璃 按钮 主题 CSS glass liquid"],
   ["appearance", "scale", "界面缩放", "字号 字体大小 放大 缩小 scale"],
   ["appearance", "font-body", "标准字体", "正文字体 font"],
   ["appearance", "font-mono", "等宽字体", "代码块 等宽 font mono"],
@@ -71,6 +73,7 @@ const FIELDS = [
   ["chat", "compact-trigger", "压缩触发阈值", "触发线 token 自动摘要"],
   ["chat", "title-chars", "自动标题字数", "标题最多字数 名称 长度"],
   ["chat", "title-model", "标题模型", "起标题 全局标题模型"],
+  ["features", "features", "功能列表", "左栏 侧栏 功能 对话 生图 项目 Claw 开关 显示"],
   ["appearance", "markdown-enabled", "解析 Markdown 格式", "文本格式 开关 禁用 渲染 原文"],
   ["provider", "global-model-rules", "全局模型规则", "内建 模型定义 推理等级 服务端工具 历史思考 回传思考过程 reasoning"],
   ["session", "import-json", "导入 MicroChat 对话", "会话 聊天记录 json"],

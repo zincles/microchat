@@ -420,6 +420,14 @@ export interface ModelPickerGroup<Item extends ModelChoice = ModelChoice> {
   items: Item[];
 }
 
+function compareChoiceByModelThenProvider(a: ModelChoice, b: ModelChoice): number {
+  const byModel = a.upstream_id.localeCompare(b.upstream_id);
+  if (byModel !== 0) return byModel;
+  const providerA = parseModelKey(a.value)?.provider ?? a.provider_name ?? "";
+  const providerB = parseModelKey(b.value)?.provider ?? b.provider_name ?? "";
+  return providerA.localeCompare(providerB);
+}
+
 export function groupModelChoices(groups: ModelGroup[], mode: ModelBrowseMode): ModelPickerGroup[] {
   if (mode === "channel") {
     const channels = new Map<string, ModelPickerGroup>();
@@ -455,6 +463,8 @@ export function groupModelChoices(groups: ModelGroup[], mode: ModelBrowseMode): 
       }
     }
   }
+  // 组内先按模型自身 id 排，同 id 再按渠道排；不受传入 provider 分组顺序影响。
+  for (const group of owners.values()) group.items.sort(compareChoiceByModelThenProvider);
   const unmarked = owners.get("");
   owners.delete("");
   const result = [...owners.values()].sort((a, b) => a.label.localeCompare(b.label));

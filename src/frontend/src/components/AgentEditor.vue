@@ -32,6 +32,7 @@ export interface AgentTemplate {
   kind?: "prompt" | "flow";
   system_prompt?: string;
   first_message?: string;
+  alternate_greetings?: string[];
   prepend_state?: boolean;
   abilities?: Record<string, AbilityToggle>;
   segments?: string[];
@@ -105,6 +106,7 @@ const name = ref(props.agent?.name ?? props.template?.name ?? "");
 const description = ref(props.agent?.description ?? props.template?.description ?? "");
 const prompt = ref(props.agent?.system_prompt ?? props.template?.system_prompt ?? "");
 const firstMsg = ref(props.agent?.first_message ?? props.template?.first_message ?? "");
+const alternateGreetings = ref<string[]>([...(props.agent?.alternate_greetings ?? props.template?.alternate_greetings ?? [])]);
 const defaultModel = ref(props.agent?.default_model ? modelKey(props.agent.default_model.provider, props.agent.default_model.model) : props.template?.default_model ? modelKey(props.template.default_model.provider, props.template.default_model.model) : "");
 const initialAvatar = ref<AgentAvatarInput | null>(props.agent?.avatar ? { ...props.agent.avatar } : props.template?.avatar ? { ...props.template.avatar } : null);
 const avatar = ref<AgentAvatarInput | null>(initialAvatar.value ? { ...initialAvatar.value } : null);
@@ -257,6 +259,19 @@ function clearAvatar(): void {
   avatarError.value = "";
 }
 
+function cleanAlternateGreetings(): string[] {
+  return alternateGreetings.value.map((text) => text.trim()).filter(Boolean);
+}
+function addAlternateGreeting(): void {
+  alternateGreetings.value.push("");
+}
+function removeAlternateGreeting(index: number): void {
+  alternateGreetings.value.splice(index, 1);
+}
+function setAlternateGreeting(index: number, value: string): void {
+  alternateGreetings.value[index] = value;
+}
+
 watch(() => props.segmentRename?.revision, (revision) => {
   const change = props.segmentRename;
   if (!revision || !change) return;
@@ -305,6 +320,7 @@ async function save(): Promise<void> {
 			...(flow ? { flow } : {}),
 			system_prompt: prompt.value,
 			first_message: firstMsg.value,
+			alternate_greetings: cleanAlternateGreetings(),
 			segments: segs.value,
 			preset_id: presetId.value,
 			...(parseModelKey(defaultModel.value) ? { default_model: parseModelKey(defaultModel.value)! } : {}),
@@ -322,6 +338,7 @@ async function save(): Promise<void> {
 			...(flow ? { flow } : {}),
 			system_prompt: prompt.value,
 			first_message: firstMsg.value,
+			alternate_greetings: cleanAlternateGreetings(),
 			segments: segs.value,
 			preset_id: presetId.value,
 			default_model: parseModelKey(defaultModel.value) ?? { provider: "", model: "" },
@@ -350,6 +367,7 @@ function exportCartridge(): void {
 		system_prompt: prompt.value,
 		segments: segs.value,
 		first_message: firstMsg.value,
+		alternate_greetings: cleanAlternateGreetings(),
 		latest_prompt_segments: latestPromptSegs.value,
 		default_model: parseModelKey(defaultModel.value) ?? undefined,
 		abilities: toPatch(),
@@ -480,6 +498,22 @@ defineExpose({ requestBack });
           </template>
           <p v-else class="hint">FlowAgent 的对话逻辑由「流程」页决定；系统提示词、片段、提示词方案和高级能力暂不参与。</p>
         </div>
+        <div class="form-group">
+          <h3 class="group-title">开场白</h3>
+          <label class="field-block"><span>首条开场白</span><VTextarea v-model="firstMsg" rows="3" density="compact" variant="outlined" hide-details placeholder="用这个智能体新建对话时的第一条助手消息…" /></label>
+          <p class="hint">新建对话时作为第一条助手消息落库；留空则没有开场白。</p>
+          <div v-for="(greeting, index) in alternateGreetings" :key="index" class="greeting-row">
+            <label class="field-block">
+              <span>备用开场白 {{ index + 1 }}</span>
+              <VTextarea :model-value="greeting" rows="3" density="compact" variant="outlined" hide-details placeholder="备用开场白正文…" @update:model-value="(value) => setAlternateGreeting(index, value ?? '')" />
+            </label>
+            <VBtn variant="text" size="small" color="error" type="button" @click="removeAlternateGreeting(index)">移除</VBtn>
+          </div>
+          <div class="row">
+            <VBtn variant="tonal" size="small" type="button" @click="addAlternateGreeting">添加备用开场白</VBtn>
+          </div>
+          <p class="hint">新建对话时可在草稿里切换开场白；空白条目保存时自动忽略。</p>
+        </div>
       </section>
     </VTabsWindowItem>
 
@@ -565,6 +599,8 @@ defineExpose({ requestBack });
 .agent-editor .avatar-editor { display: flex; flex-wrap: wrap; align-items: flex-start; gap: calc(1.25 * var(--chat-space)); }
 .agent-editor .avatar-editor-body { display: flex; flex: 1 1 16rem; flex-direction: column; min-width: 0; gap: calc(0.75 * var(--chat-space)); }
 .agent-editor .avatar-editor-actions { flex-wrap: wrap; align-items: center; gap: calc(0.5 * var(--chat-space)); }
+.agent-editor .greeting-row { display: flex; align-items: flex-start; gap: calc(0.5 * var(--chat-space)); }
+.agent-editor .greeting-row .field-block { flex: 1 1 auto; min-width: 0; }
 .agent-editor .group-title { margin: 0; color: var(--md-on-surface); font-size: var(--md-type-title-small); font-weight: 600; }
 .agent-editor .agent-save-row { flex: none; flex-wrap: wrap; align-items: center; gap: calc(var(--chat-space) / 2); padding: var(--chat-space) calc(2 * var(--chat-space)); border-top: 1px solid var(--md-outline-variant); background: var(--md-surface-container-low); }
 .agent-editor .agent-save-row .v-btn { min-height: var(--md-touch-target); }

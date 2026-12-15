@@ -13,7 +13,8 @@ import { installViewportFit } from "./utils/viewport.ts";
 import { thinkingOptions, thinkingLevelsForModel } from "./utils/thinking.ts";
 import { forgetWindow } from "./utils/windowcache.ts";
 import { createSessionDrafts, type DraftReceipt } from "./utils/sessionDrafts.ts";
-import { sharedApi, previewOn, payloadPreviewOn, wantsSend, apiBaseCandidates, saveNetPrefs, lastSessionId, saveLastSession, commandMenuOn, applyTextScale, applyFonts, chromeHideOn, syncPrefs, prefsSnapshot, userName as macroUserName } from "./utils/prefs.ts";
+import { sharedApi, previewOn, payloadPreviewOn, wantsSend, apiBaseCandidates, saveNetPrefs, lastSessionId, saveLastSession, commandMenuOn, applyTextScale, applyFonts, applyLiquidGlass, chromeHideOn, syncPrefs, prefsSnapshot, userName as macroUserName } from "./utils/prefs.ts";
+import { FEATURE_IDS, type FeatureId } from "./utils/features.ts";
 import { macroMap } from "./utils/macros.ts";
 import { formatDebugPayload } from "./utils/flow.ts";
 import { modelAvailable, modelKey, modelLabel, modelOption, parseModelKey, providerDisplayName } from "./utils/format.ts";
@@ -84,6 +85,7 @@ applyBackground();
 // 它写在根节点的 `style` 上（`--app-text-scale`），theme.css 的 body 字号吃这一格。
 applyTextScale();
 applyFonts();
+applyLiquidGlass();
 // —— 组件 refs（直调实例方法，替代桥） ——
 const toastRef = ref<InstanceType<typeof Toast> | null>(null);
 const composerRef = ref<InstanceType<typeof Composer> | null>(null);
@@ -169,11 +171,15 @@ syncPrefs()
 // 缓存只当"先用着的快照"：进会话后按需在后台补一次（见 enterSession），不拿它当真相。
 const brandPrefs = ref(prefsSnapshot());
 const accountOpen = ref(false);
-const sidebarMode = shallowRef<"chat" | "image" | "project">("chat");
-const sidebarModes = ["chat", "image", "project"];
+const sidebarMode = shallowRef<FeatureId>("chat");
+const visibleSidebarModes = computed<FeatureId[]>(() => {
+  const disabled = new Set(brandPrefs.value.features?.disabled ?? []);
+  const enabled = FEATURE_IDS.filter((id) => !disabled.has(id));
+  return enabled.length ? enabled : [...FEATURE_IDS];
+});
 const sidebarDirection = shallowRef(1);
 watch(sidebarMode, (mode, previous) => {
-  sidebarDirection.value = Math.sign(sidebarModes.indexOf(mode) - sidebarModes.indexOf(previous));
+  sidebarDirection.value = Math.sign(FEATURE_IDS.indexOf(mode) - FEATURE_IDS.indexOf(previous));
 });
 const runnerTarget = shallowRef<RunnerConversationTarget | null>(null);
 const runnerInitial = shallowRef<RunnerConversationView>();
@@ -189,6 +195,14 @@ const mainWorkspaceVisible = computed(() => !settingsOpen.value && !accountOpen.
 const chatVisible = computed(() => mainWorkspaceVisible.value && sidebarMode.value === "chat");
 const projectVisible = computed(() => mainWorkspaceVisible.value && sidebarMode.value === "project");
 const imageVisible = computed(() => mainWorkspaceVisible.value && sidebarMode.value === "image");
+const clawVisible = computed(() => mainWorkspaceVisible.value && sidebarMode.value === "claw");
+watch(visibleSidebarModes, (modes) => {
+  if (modes.includes(sidebarMode.value)) return;
+  const next = modes[0] ?? "chat";
+  sidebarMode.value = next;
+  if (next === "image") imageOpened.value = true;
+  if (next === "project") projectOpened.value = true;
+}, { immediate: true });
 const {
   jobs: imageJobs, tab: imageTab, draftRevision: imageDraft, entries: imageEntries,
   groupId: imageGroupId, workJob: imageWorkJob, workSubmitting: imageWorkSubmitting, submissionError: imageSubmissionError,
@@ -198,7 +212,8 @@ const { reading: imagesReading, nextBefore: imagesNextBefore, historyError: imag
 watch([sidebarMode, accountOpen], () => { activeChatMenu.value = null; });
 watch(projectVisible, (visible) => { if (!visible) runnerProjectTask.value = undefined; });
 
-function selectSidebarMode(mode: typeof sidebarMode.value): void {
+function selectSidebarMode(mode: FeatureId): void {
+  if (!visibleSidebarModes.value.includes(mode)) return;
   sidebarMode.value = mode;
   if (mode === "image") imageOpened.value = true;
   if (mode === "project") projectOpened.value = true;
@@ -279,13 +294,17 @@ const draftAgent = computed(() => {
 watch(() => agentsLibrary.snapshot.value, () => {
   if (draftPrefs.agent && !draftAgent.value) draftPrefs.agent = "";
 });
+// 草稿当前生效的 Agent：与 sessionInfo 的草稿分支同源，不随非草稿会话切换而闪动。
+const draftAgentId = computed(() =>
+  draftAgent.value || fallbackDraftAgent.value || agentsLibrary.snapshot.value?.default_agent || "",
+);
 const startupComposerKey = lastSessionId() || draftId;
 const composerKey = computed(() => selection.value?.id ?? startupComposerKey);
 const sessionInfo = computed<SessionInfo>(() => {
   if (!draft.value) return sessionsCache.value.find((item) => item.id === sessionID.value) ?? {};
   return {
     id: "", provider: draftPrefs.provider, model: draftPrefs.model,
-    agent_id: draftAgent.value || fallbackDraftAgent.value || agentsLibrary.snapshot.value?.default_agent,
+    agent_id: draftAgentId.value,
     thinking_level: draftPrefs.thinking_level, native_tools_disabled: draftPrefs.native_tools_disabled,
   };
 });
@@ -294,11 +313,13 @@ const sessionDrafts = createSessionDrafts();
 const inputPreviewEnabled = computed(() => brandPrefs.value.preview ?? previewOn());
 
 function draftSessionRequest(id: string): CreateSessionRequest {
+  const greetingIndex = activeDraftGreetingIndex.value;
   return {
     id,
     provider: draftPrefs.provider || undefined,
     model: draftPrefs.model || undefined,
     agent_id: draftAgent.value || undefined,
+    greeting_index: greetingIndex > 0 ? greetingIndex : undefined,
     thinking_level: draftPrefs.thinking_level || undefined,
     native_tools_disabled: draftPrefs.native_tools_disabled.length ? draftPrefs.native_tools_disabled : undefined,
   };
@@ -438,7 +459,8 @@ function selectSessionAgent(id: string): void {
   if (!id) return;
   if (draft.value) {
     draftPrefs.agent = id;
-    applyDraftAgentDefaultModel(id);
+    draftGreetingIndex.value = 0;
+    if (!applyDraftAgentDefaultModel(id)) refreshPreview();
     return;
   }
   const sid = sessionID.value;
@@ -812,13 +834,38 @@ const {
 });
 const rerollingId = computed(() => rerollStarting.value || (rerollState.value.running ? rerollState.value.target_message_id : null));
 // 渲染行：气泡（带编号）+ 被顶层摘要折起来的卡（口径见 utils/chatrows.ts）。
-// 当前 agent 的"首段对话"（`first_message`，2026-10-11 用户定）—— **computed 只看响应式的两格**
-// （vueAgents + sessionInfo.agent_id）。⚠ 别把它写成"先看普通变量 draft 再早退"：早退分支不碰任何
-// 响应式依赖 ⇒ computed 没依赖、缓存住空串**永不重算**（踩过）。
-const agentGreeting = computed(() => {
-  const a = vueAgents.value.find((x) => x.id === sessionInfo.value.agent_id);
-  return (a?.first_message ?? "").trim();
+// 草稿开场白：候选与后端 config.GreetingsOf 同口径（first_message 在前，备用按顺序，trim 后跳过空串）。
+// 下标是过滤后的 0-based。⚠ 别写成"先看普通变量 draft 再早退"：早退分支不碰响应式依赖 ⇒
+// computed 缓存住旧值永不重算（踩过）。这里先读 vueAgents / draftAgentId 再取下下标。
+const draftGreetingIndex = ref(0);
+const draftGreetingCandidates = computed(() => {
+  const agent = vueAgents.value.find((item) => item.id === draftAgentId.value);
+  const raw: string[] = agent ? [agent.first_message ?? "", ...(agent.alternate_greetings ?? [])] : [];
+  return raw.map((text) => text.trim()).filter((text) => text !== "");
 });
+const activeDraftGreetingIndex = computed(() => {
+  const count = draftGreetingCandidates.value.length;
+  return count ? Math.min(Math.max(draftGreetingIndex.value, 0), count - 1) : 0;
+});
+const agentGreeting = computed(() => draftGreetingCandidates.value[activeDraftGreetingIndex.value] ?? "");
+watch(draftAgentId, () => {
+  draftGreetingIndex.value = 0;
+}, { flush: "sync" });
+watch(() => draftGreetingCandidates.value.length, (count) => {
+  const next = Math.max(0, Math.min(draftGreetingIndex.value, count - 1));
+  if (next !== draftGreetingIndex.value) draftGreetingIndex.value = next;
+});
+function setDraftGreeting(index: number): void {
+  const count = draftGreetingCandidates.value.length;
+  if (count <= 1) return;
+  const next = Math.min(Math.max(index, 0), count - 1);
+  if (next === activeDraftGreetingIndex.value) return;
+  draftGreetingIndex.value = next;
+  refreshPreview();
+}
+function stepDraftGreeting(delta: number): void {
+  setDraftGreeting(activeDraftGreetingIndex.value + delta);
+}
 // FlowAgent 暂不共用普通 Agent 的上下文面板；新的节点面板另行设计。
 const currentAgent = computed(() => vueAgents.value.find((x) => x.id === sessionInfo.value.agent_id) ?? null);
 const currentAgentIsFlow = computed(() => currentAgent.value?.kind === "flow");
@@ -981,6 +1028,7 @@ async function startDraft() {
   if (!draftId) {
     draftId = uuidv7();
     Object.assign(draftPrefs, { provider: "", model: "", modelSelected: false, agent: "", thinking_level: "", native_tools_disabled: [] });
+    draftGreetingIndex.value = 0;
   }
   selection.value = { kind: "draft", id: draftId };
   vueMessages.value = [];
@@ -1036,7 +1084,8 @@ function openAccount(): void {
 }
 function leaveAccount(): void {
   accountOpen.value = false;
-  sidebarMode.value = "chat";
+  const next = visibleSidebarModes.value.includes("chat") ? "chat" : visibleSidebarModes.value[0] ?? "chat";
+  selectSidebarMode(next);
   backToChat();
 }
  
@@ -1482,7 +1531,7 @@ function returnWithinApp(): void {
   if (accountOpen.value) { leaveAccount(); return; }
   if (activeChatMenu.value) { activeChatMenu.value = null; return; }
   if (window.matchMedia("(max-width: 700px)").matches && !leftHidden.value) { closeLeftDrawer(); return; }
-  if (imageVisible.value || projectVisible.value) { selectSidebarMode("chat"); return; }
+  if (imageVisible.value || projectVisible.value || clawVisible.value) { selectSidebarMode("chat"); return; }
   if (chatVisible.value && workspace.value !== "chat") selectWorkspace("chat");
 }
 
@@ -1541,6 +1590,7 @@ onUnmounted(() => {
         :brand-name="brandPrefs.brand_name"
         :brand-icon="brandPrefs.brand_icon"
         :mode="sidebarMode"
+        :features="visibleSidebarModes"
         :runners-revision="runnersRevision"
         :active-runner-session="projectVisible ? runnerTarget : null"
         :image-jobs="imageEntries"
@@ -1603,6 +1653,12 @@ onUnmounted(() => {
       </Transition>
       <RunnerProjectDialog v-if="projectVisible && runnerProjectTask" :task="runnerProjectTask"
         @close="runnerProjectTask = undefined" @done="finishRunnerProject" />
+      <Transition name="mode-pane">
+      <div v-show="sidebarMode === 'claw'" class="workspace-mode claw-empty" :inert="!clawVisible">
+        <SidebarToggle v-if="clawVisible && (leftHidden || leftDrawerMode)" id="sidebar-open" @click="toggleLeftFromButton" />
+        <p>Claw 面板尚未接入。</p>
+      </div>
+      </Transition>
       <Transition name="mode-pane" @after-enter="liftOverlays">
       <section id="chat-col" v-show="sidebarMode === 'chat'" :inert="!chatVisible">
     <ChatControls
@@ -1643,6 +1699,34 @@ onUnmounted(() => {
           <div v-if="emptyDraft" class="draft-welcome">
             <h2>{{ brandPrefs.welcome_text }}</h2>
             <p class="dw-sub dw-identity"><span>{{ draftAgentName }}</span> <span>{{ draftModelName }}</span></p>
+          </div>
+          <div
+            v-if="draft && draftGreetingCandidates.length > 1"
+            class="draft-greeting-switch"
+            role="group"
+            aria-label="切换开场白"
+          >
+            <VBtn
+              type="button"
+              variant="text"
+              size="small"
+              :disabled="activeDraftGreetingIndex <= 0"
+              aria-label="上一条开场白"
+              @click="stepDraftGreeting(-1)"
+            >上一条</VBtn>
+            <span
+              class="draft-greeting-position"
+              role="status"
+              :aria-label="`第 ${activeDraftGreetingIndex + 1} 条，共 ${draftGreetingCandidates.length} 条开场白`"
+            >开场白 {{ activeDraftGreetingIndex + 1 }}/{{ draftGreetingCandidates.length }}</span>
+            <VBtn
+              type="button"
+              variant="text"
+              size="small"
+              :disabled="activeDraftGreetingIndex >= draftGreetingCandidates.length - 1"
+              aria-label="下一条开场白"
+              @click="stepDraftGreeting(1)"
+            >下一条</VBtn>
           </div>
           <Transition name="session-reveal" @leave="(_, done) => done()">
           <div v-if="!loadingSession" :key="composerKey" class="session-transcript">
@@ -1848,7 +1932,7 @@ onUnmounted(() => {
         @chat-saved="onChatSaved"
         @prefs-saved="onPrefsSaved"
         @restart-ready="scheduleReload"
-        @goto-session="(id) => { sidebarMode = 'chat'; closeSettings(); enterSession(id).catch((err) => toast(`进会话失败：${errText(err)}`, 'error')); }"
+        @goto-session="(id) => { if (!visibleSidebarModes.includes('chat')) return; selectSidebarMode('chat'); enterSession(id).catch((err) => toast(`进会话失败：${errText(err)}`, 'error')); }"
       >
         <template #sidebar-toggle>
           <SidebarToggle v-if="leftHidden" id="sidebar-open" @click="toggleLeftFromButton" />
@@ -1892,3 +1976,28 @@ onUnmounted(() => {
     />
   </VApp>
 </template>
+
+<style scoped>
+.draft-greeting-switch {
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--chat-space) / 2);
+  color: var(--md-on-surface-variant);
+  font-size: var(--md-type-label-medium);
+}
+.draft-greeting-switch :deep(.v-btn) {
+  min-height: var(--chat-action);
+  padding-inline: calc(var(--chat-space) * 0.75);
+  letter-spacing: normal;
+}
+.claw-empty { display: flex; align-items: center; justify-content: center; position: relative; color: var(--md-on-surface-variant); }
+.claw-empty > p { margin: 0; font-size: var(--md-type-body-medium); }
+.claw-empty > :deep(#sidebar-open) { position: absolute; top: calc(var(--chat-space) * 1.5); left: calc(var(--chat-space) * 2); }
+.draft-greeting-position {
+  min-width: 4.5em;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+</style>

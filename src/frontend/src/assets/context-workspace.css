@@ -46,6 +46,8 @@
 /* 载荷栏"分块视图"（用户点名 2026-10-11）：body.messages 一块块矩形画出来（角色徽标 + 内容）。 */
 .pv-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 0.65em; margin: 0 0 1em; color: var(--md-on-surface-variant); }
 .pv-toolbar .v-input { flex: 0 0 auto; }
+.pv-switch { display: flex; align-items: center; gap: 0.2em; flex: 1 1 auto; min-height: 2.2em; cursor: pointer; }
+.pv-switch > span { font-size: var(--md-type-label-large); }
 .pv-toolbar .v-label { font-size: var(--md-type-label-large); }
 .pv-tools, .compact-actions-buttons { display: flex; align-items: center; flex-wrap: wrap; gap: 0.65em; margin-inline-start: auto; }
 .workspace-view-toggle { flex: none; }

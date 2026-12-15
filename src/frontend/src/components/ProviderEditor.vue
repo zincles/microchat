@@ -85,6 +85,12 @@ const ready = shallowRef(false);
 const loadError = shallowRef("");
 const action = shallowRef<"save" | "apply-rules" | "test" | "clear-key" | null>(null);
 const blocked = computed(() => !ready.value || !!action.value || !!editingModel.value);
+function onSwitchRowClick(event: MouseEvent): void {
+  if (blocked.value) return;
+  const target = event.target;
+  if (target instanceof Element && target.closest("button, input, label, .v-input")) return;
+  enabled.value = !enabled.value;
+}
 let active = true;
 
 const selectablePresets = computed(() => presets.value.filter((p) => p.vendor !== "dummy" || props.provider?.vendor === "dummy"));
@@ -446,7 +452,7 @@ function onCustomRulesSaved(rules: ModelRule[]): void {
       <span class="provider-field-label"><label :for="`${fieldId}-key`">API Key</label><HelpTip label="API Key 说明" :text="savedKey ? '可以直接复制。清空后保存会移除已配置的密钥。' : curPreset?.key_env ? `也可以在服务器上配置环境变量 ${curPreset.key_env}。` : '服务商无需密钥时可以留空。'" /></span>
       <VTextField :id="`${fieldId}-key`" v-model="key" density="compact" variant="outlined" hide-details :readonly="blocked" type="text" autocomplete="off" autocapitalize="none" :spellcheck="false" />
     </div>
-    <div class="field provider-field">
+    <div class="field provider-field provider-switch-field" :class="{ disabled: blocked }" @click="onSwitchRowClick">
       <span class="provider-field-label"><label :for="`${fieldId}-enabled`">启用渠道</label><HelpTip label="启用渠道说明" text="保存停用后会删除已导入的模型及其覆盖，并跳过后续刷新。渠道配置和密钥保留，重新启用后会重新导入模型。" /></span>
       <VSwitch :id="`${fieldId}-enabled`" v-model="enabled" color="primary" density="compact" hide-details :disabled="blocked" />
     </div>
@@ -515,4 +521,7 @@ function onCustomRulesSaved(rules: ModelRule[]): void {
 .provider-field > :deep(.v-input) {
   min-width: 0;
 }
+.provider-switch-field { cursor: pointer; }
+.provider-switch-field.disabled { cursor: default; }
+.provider-switch-field > :deep(.v-input) { justify-self: start; width: auto; }
 </style>

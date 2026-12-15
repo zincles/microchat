@@ -110,6 +110,10 @@ func (s *Server) putPrefs(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, "invalid", err.Error())
 		return
 	}
+	if err := incoming.Features.Validate(); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, "invalid", err.Error())
+		return
+	}
 	// 背景图分两种来源，规则不同：
 	//   - `url`（外部地址）与空（不用背景）是**纯元信息** ⇒ 客户端可以直接设；
 	//   - `file`（上传的那张）**只能由上传端点产生** ⇒ 这里收到 `kind=file` 一律以盘上为准，

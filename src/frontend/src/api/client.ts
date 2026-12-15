@@ -72,7 +72,7 @@ import type {
 import type { RunnerConversationJob, RunnerConversationRequest, RunnerDevice } from "./runner.ts";
 import type { ApiError, HealthResponse, ServerStatus, UpdatePullResult, UpdateStatus } from "./system.ts";
 import type { CancelTaskResult, EnqueueQueueRequest, Queue, TaskBoard } from "./tasks.ts";
-import type { MacroReport, TavernEffective, TavernPreview, TavernPreset } from "./tavern.ts";
+import type { MacroReport, TavernCharacterCard, TavernEffective, TavernPreview, TavernPreset } from "./tavern.ts";
 
 export const DEFAULT_API_URL = "http://127.0.0.1:8787/api/v1";
 
@@ -425,6 +425,9 @@ export function createApi({ base, fetchFn = fetch }: CreateApiOptions) {
       const name = file.name || "preset.json";
       return callBytes<TavernPreset>("POST", `/tavern/presets?name=${enc(name)}`, file);
     },
+    // 角色卡只读解析：PNG 会带回原始图片 data URL，前端裁成 256px WebP 后再建 Agent。
+    parseTavernCharacter: (file: File) =>
+      callBytes<TavernCharacterCard>("POST", "/tavern/character-cards/preview", file),
     // deleteTavernPreset：segments = "delete" 一并删从该预设导入的提示词片段；
     // "keep" 明确保留；省略且有导入段 ⇒ 后端 409（让界面先问人）。
     deleteTavernPreset: (id: string, segments?: "delete" | "keep") =>

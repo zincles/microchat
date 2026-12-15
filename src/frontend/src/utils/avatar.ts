@@ -46,11 +46,11 @@ export function avatarImageSrc(
 
 // 上传图标先裁成方形并压到 256px；服务端只接受小图，
 // 这样 agents.json 只存 image_id，图片本体落在 data/agent-avatars/。
-export async function resizeAvatarFile(file: File): Promise<string> {
-  if (!file.type.startsWith("image/")) throw new Error("请选择图片文件");
-  if (file.size > 10 * 1024 * 1024) throw new Error("图片太大（上限 10MB）");
+async function resizeAvatarBlob(blob: Blob): Promise<string> {
+  if (!blob.type.startsWith("image/")) throw new Error("请选择图片文件");
+  if (blob.size > 10 * 1024 * 1024) throw new Error("图片太大（上限 10MB）");
   if (typeof createImageBitmap !== "function") throw new Error("当前浏览器不支持图片处理");
-  const bitmap = await createImageBitmap(file);
+  const bitmap = await createImageBitmap(blob);
   try {
     const side = Math.min(bitmap.width, bitmap.height);
     if (!side) throw new Error("图片没有可用的像素");
@@ -77,4 +77,15 @@ export async function resizeAvatarFile(file: File): Promise<string> {
   } finally {
     bitmap.close();
   }
+}
+
+export function resizeAvatarFile(file: File): Promise<string> {
+  return resizeAvatarBlob(file);
+}
+
+// 角色卡 PNG 的头像由后端以 data URL 带回；走同一条裁剪管线，别把原图塞进 agents.json。
+export async function resizeAvatarDataUrl(dataUrl: string): Promise<string> {
+  const response = await fetch(dataUrl);
+  if (!response.ok) throw new Error("头像读取失败");
+  return resizeAvatarBlob(await response.blob());
 }

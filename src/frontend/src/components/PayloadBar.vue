@@ -228,7 +228,7 @@ function previewCompact(): void {
     <div id="payload-pane">
       <p v-if="preview" class="workspace-intro">预览按当前对话和输入组装的请求，不调用模型。</p>
       <div class="pv-toolbar">
-        <VSwitch label="启用请求预览" :model-value="preview" @update:model-value="(v) => setPreview(v === true)" color="primary" density="compact" hide-details />
+        <label class="pv-switch"><VSwitch :model-value="preview" @update:model-value="(v) => setPreview(v === true)" color="primary" density="compact" hide-details /><span>启用请求预览</span></label>
         <div v-if="preview" class="pv-tools">
           <VBtnToggle class="workspace-view-toggle" :model-value="viz" @update:model-value="(v) => setViz(v === true)" mandatory density="compact" color="primary" variant="tonal" aria-label="请求显示方式">
             <VBtn :value="true" :aria-pressed="viz">分块</VBtn>

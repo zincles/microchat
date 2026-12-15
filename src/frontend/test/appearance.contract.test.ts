@@ -135,6 +135,20 @@ test("浮层 MD3：dialog / menu / snackbar / banner，全局按钮与字段", (
   assert.match(css, /@keyframes md-dialog-in/, "对话框没有进场动画");
 });
 
+test("液态玻璃：只作用于按钮且有无障碍回退", () => {
+  const css = readGlobalCss().replace(/\/\*[\s\S]*?\*\//g, "");
+  assert.match(css, /:root\[data-liquid-glass="true"\]\s*\{/, "缺少根节点开关");
+  assert.match(css, /\.v-btn:is\(\s*\.v-btn--variant-flat,\s*\.v-btn--variant-tonal,\s*\.v-btn--variant-outlined,\s*\.v-btn--variant-elevated/, "按钮变体未进入玻璃层");
+  assert.match(css, /button:where\(:not\(/, "原生按钮未进入玻璃层");
+  assert.match(css, /backdrop-filter:\s*var\(--lg-filter\)/, "没有 CSS backdrop-filter 模糊");
+  assert.match(css, /prefers-reduced-transparency:\s*reduce/, "缺少减少透明回退");
+  assert.match(css, /forced-colors:\s*active/, "缺少强制配色回退");
+  assert.ok(!/\.composer-shell[^{]*\{[^}]*backdrop-filter/.test(css), "输入卡不应套液态玻璃");
+  const pane = readSource("components/AppearancePane.vue");
+  assert.match(pane, /function setLiquidGlass\(v[^)]*\)/, "外观页开关处理函数不存在");
+  assert.match(pane, /saveLiquidGlass\(v\)/, "外观页未保存液态玻璃开关");
+});
+
 // MD3 快修（2026-11-06）：草稿欢迎页 / 空态 / 滚动条 / 展开淡入。
 test("MD3 快修：草稿欢迎 / 空态 / 滚动条 / 展开动画", () => {
   const css = readGlobalCss().replace(/\/\*[\s\S]*?\*\//g, "");

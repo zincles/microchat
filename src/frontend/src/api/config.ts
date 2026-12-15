@@ -62,6 +62,7 @@ export interface Agent {
   flow?: FlowGraph | null;
   system_prompt: string;
   first_message?: string;
+  alternate_greetings?: string[];
   segments?: string[];
   /** 只追加到本轮最新用户消息的出站内容，不回写历史。 */
   latest_prompt_segments?: string[];
@@ -99,6 +100,7 @@ export interface CreateAgentRequest {
   flow?: FlowGraph | null;
   system_prompt?: string;
   first_message?: string;
+  alternate_greetings?: string[];
   segments?: string[];
   latest_prompt_segments?: string[];
   prompt_entries?: PromptEntry[];
@@ -118,6 +120,7 @@ export interface UpdateAgentRequest {
   flow?: FlowGraph | null;
   system_prompt?: string;
   first_message?: string;
+  alternate_greetings?: string[];
   segments?: string[];
   latest_prompt_segments?: string[];
   prompt_entries?: PromptEntry[];
@@ -176,6 +179,10 @@ export interface MessageEditorPrefs {
   fullscreen: boolean;
 }
 
+export interface FeaturePrefs {
+  disabled?: string[];
+}
+
 export type ColorMode = "light" | "dark" | "auto";
 export type ThemeStyle = "md3" | "miuix";
 export type StreamEffect = "typewriter" | "fade";
@@ -184,6 +191,7 @@ export interface Prefs {
   markdown: MarkdownPrefs;
   theme?: string;
   theme_style?: ThemeStyle;
+  liquid_glass?: boolean;
   text_scale?: string;
   font_body?: string;
   font_mono?: string;
@@ -197,6 +205,7 @@ export interface Prefs {
   payload_viz?: boolean;
   bar_left_hidden?: boolean;
   message_editor?: MessageEditorPrefs;
+  features?: FeaturePrefs;
   stream_effect?: StreamEffect;
   update_auto_check?: boolean;
   update_auto_rebase?: boolean;

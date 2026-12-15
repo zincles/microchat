@@ -1,0 +1,157 @@
+/* 按钮磨砂玻璃主题层 —— 2026-12-15 用户定。
+ *
+ * 只做磨砂 + 半透明，不模仿 Apple 的折射/动态 lensing（纯 CSS 做不到，硬仿反而廉价）。
+ * 开关是 html[data-liquid-glass="true"]（prefs.json 的 liquid_glass）。
+ *
+ * 作用范围只有按钮和按钮组：
+ *   - 原生 button（排除列表行、幽灵文字键和图标键）；
+ *   - Vuetify VBtn 的 flat / tonal / outlined / elevated 变体（text 幽灵键保持原样）；
+ *   - 可见的按钮组轨道（工作区签、上下文档签、左栏模式组）。
+ * 消息正文、输入区、卡片、弹窗和设置表单保持实色。
+ * MD3 与 Miuix 共用这一层；颜色全部来自现有 --md-* 令牌，形状跟随各自圆角。
+ */
+:root[data-liquid-glass="true"] {
+  --lg-filter: blur(16px) saturate(150%);
+
+  --lg-tint: color-mix(in srgb, var(--md-surface-container-high) 68%, transparent);
+  --lg-tonal: color-mix(in srgb, var(--md-secondary-container) 64%, transparent);
+  --lg-primary: color-mix(in srgb, var(--md-primary) 88%, transparent);
+  --lg-primary-container: color-mix(in srgb, var(--md-primary-container) 70%, transparent);
+  --lg-secondary-container: color-mix(in srgb, var(--md-secondary-container) 68%, transparent);
+  --lg-error: color-mix(in srgb, var(--md-error) 66%, transparent);
+
+  --lg-border: rgb(255 255 255 / 0.18);
+  --lg-highlight: rgb(255 255 255 / 0.28);
+  --lg-shadow: 0 1px 2px rgb(0 0 0 / 0.16), 0 4px 12px -4px rgb(0 0 0 / 0.26);
+}
+
+:root[data-color-mode="light"][data-liquid-glass="true"] {
+  --lg-filter: blur(16px) saturate(140%);
+  --lg-tint: color-mix(in srgb, var(--md-surface-container-high) 64%, transparent);
+  --lg-tonal: color-mix(in srgb, var(--md-secondary-container) 64%, transparent);
+  --lg-primary: color-mix(in srgb, var(--md-primary) 94%, transparent);
+  --lg-primary-container: color-mix(in srgb, var(--md-primary-container) 72%, transparent);
+  --lg-secondary-container: color-mix(in srgb, var(--md-secondary-container) 70%, transparent);
+  --lg-error: color-mix(in srgb, var(--md-error) 68%, transparent);
+
+  --lg-border: rgb(255 255 255 / 0.55);
+  --lg-highlight: rgb(255 255 255 / 0.78);
+  --lg-shadow: 0 1px 2px rgb(0 0 0 / 0.08), 0 4px 12px -4px rgb(0 0 0 / 0.14);
+}
+
+/* 原生按钮的排除名单只含零特异性的 :where()，让具体语义覆盖以同样的顺序胜出。 */
+:root[data-liquid-glass="true"] button:where(:not(
+  .v-btn, .icon-btn, .link-btn, .brand, .session-main, .item-btn, .help-tip,
+  .model-item, .palette-item, .picker-item, .ctree-label, .ctree-undo,
+  .collapse-all, .pv-head, .flow-conn-x, .flow-node-delete, .runner-row-title,
+  .runner-directory, .image-variant, .image-entry, .danger, #ctx-ring, :disabled
+)),
+/* Vuetify 的 VBtn 通过 #app/.v-overlay-container 提高特异性，压过 `all: revert-layer`。 */
+:root[data-liquid-glass="true"] :is(#app, .v-overlay-container) .v-btn:is(
+  .v-btn--variant-flat, .v-btn--variant-tonal, .v-btn--variant-outlined, .v-btn--variant-elevated
+):where(:not(:disabled, .v-btn--disabled)),
+:root[data-liquid-glass="true"] #sessions-bar #session-new:not(:disabled),
+:root[data-liquid-glass="true"] #sessions-bar .account-button,
+:root[data-liquid-glass="true"] .v-application :is(.workspace-tabs, .context-tabs, .compact-subtabs),
+:root[data-liquid-glass="true"] .v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) :is(.session-mode-tabs, .model-browse),
+:root[data-liquid-glass="true"] #app .v-application:is(.v-theme--light, .v-theme--dark) .ui-mode-switch .v-btn:where(:not(:disabled, .v-btn--disabled)) {
+  background-image: linear-gradient(var(--lg-state, transparent), var(--lg-state, transparent));
+  -webkit-backdrop-filter: var(--lg-filter);
+  backdrop-filter: var(--lg-filter);
+  box-shadow:
+    inset 0 1px 0 var(--lg-highlight),
+    inset 0 0 0 1px var(--lg-border),
+    var(--lg-shadow);
+  background-clip: padding-box;
+}
+
+/* 各自保留原来的语义底色，只换成半透明磨砂底。 */
+:root[data-liquid-glass="true"] button:where(:not(
+  .v-btn, .icon-btn, .link-btn, .brand, .session-main, .item-btn, .help-tip,
+  .model-item, .palette-item, .picker-item, .ctree-label, .ctree-undo,
+  .collapse-all, .pv-head, .flow-conn-x, .flow-node-delete, .runner-row-title,
+  .runner-directory, .image-variant, .image-entry, .danger, #ctx-ring, :disabled
+)) {
+  background-color: var(--lg-tonal);
+}
+:root[data-liquid-glass="true"] button:where(:not(
+  .v-btn, .icon-btn, .link-btn, .brand, .session-main, .item-btn, .help-tip,
+  .model-item, .palette-item, .picker-item, .ctree-label, .ctree-undo,
+  .collapse-all, .pv-head, .flow-conn-x, .flow-node-delete, .runner-row-title,
+  .runner-directory, .image-variant, .image-entry, .danger, #ctx-ring, :disabled
+)):hover {
+  --lg-state: color-mix(in srgb, currentColor 8%, transparent);
+}
+:root[data-liquid-glass="true"] button:where(:not(
+  .v-btn, .icon-btn, .link-btn, .brand, .session-main, .item-btn, .help-tip,
+  .model-item, .palette-item, .picker-item, .ctree-label, .ctree-undo,
+  .collapse-all, .pv-head, .flow-conn-x, .flow-node-delete, .runner-row-title,
+  .runner-directory, .image-variant, .image-entry, .danger, #ctx-ring, :disabled
+)):active {
+  --lg-state: color-mix(in srgb, currentColor 14%, transparent);
+}
+
+/* Vuetify VBtn：基础表面走中性玻璃，语义色类单独保留色相。 */
+:root[data-liquid-glass="true"] :is(#app, .v-overlay-container) .v-btn:is(
+  .v-btn--variant-flat, .v-btn--variant-tonal, .v-btn--variant-outlined, .v-btn--variant-elevated
+):where(:not(:disabled, .v-btn--disabled)) {
+  background-color: var(--lg-tint);
+}
+:root[data-liquid-glass="true"] :is(#app, .v-overlay-container) .v-btn.bg-primary:where(:not(:disabled, .v-btn--disabled)) {
+  background-color: var(--lg-primary);
+}
+:root[data-liquid-glass="true"] :is(#app, .v-overlay-container) .v-btn.bg-secondary:where(:not(:disabled, .v-btn--disabled)) {
+  background-color: var(--lg-tonal);
+}
+:root[data-liquid-glass="true"] :is(#app, .v-overlay-container) .v-btn.bg-secondary-container:where(:not(:disabled, .v-btn--disabled)) {
+  background-color: var(--lg-secondary-container);
+}
+:root[data-liquid-glass="true"] :is(#app, .v-overlay-container) .v-btn.bg-error:where(:not(:disabled, .v-btn--disabled)) {
+  background-color: var(--lg-error);
+}
+
+/* 几个自定义表面按钮 + 按钮组轨道。 */
+:root[data-liquid-glass="true"] button.primary { background-color: var(--lg-primary); }
+:root[data-liquid-glass="true"] #sessions-bar #session-new:not(:disabled) { background-color: var(--lg-primary-container); }
+:root[data-liquid-glass="true"] #sessions-bar .account-button { background-color: var(--lg-primary-container); }
+:root[data-liquid-glass="true"] .model-btn { background-color: var(--lg-tint); }
+:root[data-liquid-glass="true"] .agent-btn { background-color: var(--lg-tonal); }
+:root[data-liquid-glass="true"] .v-application :is(.workspace-tabs, .context-tabs, .compact-subtabs) {
+  background-color: var(--lg-tint);
+}
+:root[data-liquid-glass="true"] .v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) :is(.session-mode-tabs, .model-browse) {
+  background-color: var(--lg-tint);
+}
+
+/* MD3 的左栏模式组由按钮自身带底，改成半透明按钮；Miuix 仍由容器轨道统一磨砂。 */
+:root[data-liquid-glass="true"] #app .v-application:is(.v-theme--light, .v-theme--dark) .ui-mode-switch .v-btn:where(:not(:disabled, .v-btn--disabled)) {
+  background-color: var(--lg-tint);
+}
+:root[data-liquid-glass="true"] #app .v-application:is(.v-theme--light, .v-theme--dark) .ui-mode-switch .v-btn.v-btn--active:where(:not(:disabled, .v-btn--disabled)) {
+  background-color: var(--lg-tonal);
+}
+
+/* 减少透明 / 高对比 / 强制配色：退回实心主题色，关闭模糊和阴影。
+ * Safari 目前没有 prefers-reduced-transparency，用户仍可用设置里的开关主动关闭。 */
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  :root[data-liquid-glass="true"] {
+    --lg-filter: none;
+    --lg-tint: var(--md-surface-container-high);
+    --lg-tonal: var(--md-secondary-container);
+    --lg-primary: var(--md-primary);
+    --lg-primary-container: var(--md-primary-container);
+    --lg-secondary-container: var(--md-secondary-container);
+    --lg-error: var(--md-error);
+    --lg-border: var(--md-outline-variant);
+    --lg-highlight: transparent;
+    --lg-shadow: none;
+  }
+}
+
+@media (forced-colors: active) {
+  :root[data-liquid-glass="true"] {
+    --lg-filter: none;
+    --lg-highlight: transparent;
+    --lg-shadow: none;
+  }
+}

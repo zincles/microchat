@@ -13,10 +13,11 @@ import (
 	"strings"
 
 	"microchat/internal/config"
+	"microchat/internal/tavern"
 )
 
-// 酒馆原始导入：**只存原始字节**，导出时逐字节原样写出。
-// 解析 / 转换成 Agent / 角色卡是后续独立的只读步骤；这里绝不 json.Unmarshal 回写。
+// 酒馆原始预设：**只存原始字节**，导出时逐字节原样写出；这里绝不 json.Unmarshal 回写。
+// 角色卡不落这张表：解析见 previewTavernCharacter，真正的 Agent 由前端调 POST /agents 创建。
 const maxTavernPresetBytes = 32 << 20 // 32MB（常见 ST 预设 1.5MB）
 
 func (s *Server) listTavernPresets(w http.ResponseWriter, _ *http.Request) {
@@ -26,6 +27,30 @@ func (s *Server) listTavernPresets(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, list)
+}
+
+// previewTavernCharacter：角色卡只读解析（PNG / JSON），**不落库、不建 Agent**。
+// 真正的导入走现有 `POST /agents`，头像由前端裁成 256px WebP 后随 `avatar.image_data` 提交。
+func (s *Server) previewTavernCharacter(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxTavernPresetBytes+1))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid", "读上传内容失败："+err.Error())
+		return
+	}
+	if len(body) == 0 {
+		writeError(w, http.StatusBadRequest, "invalid", "角色卡内容为空")
+		return
+	}
+	if len(body) > maxTavernPresetBytes {
+		writeError(w, http.StatusRequestEntityTooLarge, "invalid", "角色卡文件太大（上限 32MB）")
+		return
+	}
+	card, err := tavern.ParseCharacterCard(body)
+	if err != nil {
+		writeError(w, http.StatusUnprocessableEntity, "invalid", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, card)
 }
 
 func (s *Server) createTavernPreset(w http.ResponseWriter, r *http.Request) {

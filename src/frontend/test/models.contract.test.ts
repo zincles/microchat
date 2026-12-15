@@ -219,11 +219,33 @@ test("模型面板：跨渠道按归属汇总；缺少品牌时用发现归属�
   assert.deepEqual(owners.map((g) => g.label), ["Anthropic", "OpenAI", "Orion Labs", "未标注归属"]);
   const openAI = filterModelGroups([owners[1]]);
   assert.deepEqual(openAI[0].items.map((m) => [m.value, m.flat]), [
-    [modelKey("relay", "openai/gpt-4o"), 0],
-    [modelKey("openrouter", "openai/gpt-4o"), 1],
+    [modelKey("openrouter", "openai/gpt-4o"), 0],
+    [modelKey("relay", "openai/gpt-4o"), 1],
   ]);
   assert.deepEqual(filterModelGroups(owners, "Orion Labs")[0].items.map((m) => m.label), ["Orion Small"]);
   assert.deepEqual(owners[3].items.map((m) => m.label), ["Qwen 2.5 14B"]);
+});
+
+test("模型面板：按归属组内先按模型 id、再按渠道排序", () => {
+  const choice = (provider: string, upstreamId: string) => ({
+    value: modelKey(provider, upstreamId),
+    label: `${provider}/${upstreamId}`,
+    provider_name: provider,
+    upstream_id: upstreamId,
+    owner: "OpenAI",
+  });
+  // 输入故意乱序：z-id@a、a-id@z、a-id@m，同 owner。
+  const groups = [
+    { provider: "a", items: [choice("a", "z-id")] },
+    { provider: "z", items: [choice("z", "a-id")] },
+    { provider: "m", items: [choice("m", "a-id")] },
+  ];
+  const [owner] = groupModelChoices(groups, "owner");
+  assert.deepEqual(owner.items.map((i) => i.value), [
+    modelKey("m", "a-id"),
+    modelKey("z", "a-id"),
+    modelKey("a", "z-id"),
+  ]);
 });
 
 test("模型面板：当前模型不在列表里 ⇒ 单独一组排最前（别让它看着像没选）", () => {

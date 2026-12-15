@@ -120,3 +120,77 @@ func draftOrSessionWire(t *testing.T, box *dummySandbox, path, body string) []ma
 	}
 	return wireBody(t, payload)
 }
+
+func TestAlternateGreetingsOnCreateAndPreview(t *testing.T) {
+	box := newDummySandbox(t)
+	agentsJSON := `{"agents":[{"id":"多开场","name":"多开场","system_prompt":"你是助手。","first_message":"主开场","alternate_greetings":["备用一","备用二"]}]}`
+	if err := config.SaveJSON(box.server.paths.ConfigDir+"/agents.json", mustAgents(t, agentsJSON)); err != nil {
+		t.Fatal(err)
+	}
+	greetingOf := func(body string) (int, string) {
+		t.Helper()
+		made := call(box.server, "POST", "/api/v1/sessions", body)
+		if made.Code != http.StatusCreated {
+			return made.Code, made.Body.String()
+		}
+		sessionID := decodeBody[struct {
+			ID string `json:"id"`
+		}](t, made).ID
+		messages := decodeBody[[]struct {
+			Content string `json:"content"`
+		}](t, call(box.server, "GET", "/api/v1/sessions/"+sessionID+"/messages", ""))
+		if len(messages) == 0 {
+			return made.Code, ""
+		}
+		return made.Code, messages[0].Content
+	}
+	if code, got := greetingOf(`{"agent_id":"多开场"}`); code != http.StatusCreated || got != "主开场" {
+		t.Fatalf("省略 greeting_index 应取第一条：%d %q", code, got)
+	}
+	if code, got := greetingOf(`{"agent_id":"多开场","greeting_index":1}`); code != http.StatusCreated || got != "备用一" {
+		t.Fatalf("greeting_index=1 应取备用一：%d %q", code, got)
+	}
+	if code, got := greetingOf(`{"agent_id":"多开场","greeting_index":2}`); code != http.StatusCreated || got != "备用二" {
+		t.Fatalf("greeting_index=2 应取备用二：%d %q", code, got)
+	}
+	if code, _ := greetingOf(`{"agent_id":"多开场","greeting_index":3}`); code != http.StatusUnprocessableEntity {
+		t.Fatalf("越界该 422，得到 %d", code)
+	}
+	if code, _ := greetingOf(`{"agent_id":"多开场","greeting_index":-1}`); code != http.StatusUnprocessableEntity {
+		t.Fatalf("负数该 422，得到 %d", code)
+	}
+
+	wire := draftOrSessionWire(t, box, "/api/v1/outgoing", `{"agent_id":"多开场","greeting_index":1,"content":"草稿第一句"}`)
+	if len(wire) != 3 || wire[1]["role"] != "assistant" || wire[1]["content"] != "备用一" || wire[2]["content"] != "草稿第一句" {
+		t.Fatalf("草稿预演应使用选中的备用开场白：%+v", wire)
+	}
+}
+
+func TestUpdateAgentAlternateGreetings(t *testing.T) {
+	box := newDummySandbox(t)
+	made := call(box.server, "POST", "/api/v1/agents", `{"name":"备用测试","system_prompt":"x","first_message":"主","alternate_greetings":["甲","乙"]}`)
+	if made.Code != http.StatusCreated {
+		t.Fatalf("建 agent = %d（%s）", made.Code, made.Body.String())
+	}
+	created := decodeBody[struct {
+		ID                 string   `json:"id"`
+		AlternateGreetings []string `json:"alternate_greetings"`
+	}](t, made)
+	if len(created.AlternateGreetings) != 2 || created.AlternateGreetings[1] != "乙" {
+		t.Fatalf("建时该收 alternate_greetings：%+v", created)
+	}
+	// 省略 = 不动
+	renamed := decodeBody[struct {
+		AlternateGreetings []string `json:"alternate_greetings"`
+	}](t, call(box.server, "PATCH", "/api/v1/agents/"+created.ID, `{"name":"备用测试2"}`))
+	if len(renamed.AlternateGreetings) != 2 {
+		t.Fatalf("没给 alternate_greetings 该不动：%+v", renamed)
+	}
+	// [] = 清空
+	cleared := decodeBody[struct {
+		AlternateGreetings []string `json:"alternate_greetings"`
+	}](t, call(box.server, "PATCH", "/api/v1/agents/"+created.ID, `{"alternate_greetings":[]}`))
+	if len(cleared.AlternateGreetings) != 0 {
+		t.Fatalf("空数组该清掉：%+v", cleared)
+	}
+}

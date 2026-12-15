@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -98,6 +99,9 @@ func TestPrefsDefaultsWhenMissing(t *testing.T) {
 	if view.Prefs.PayloadViz == nil || *view.Prefs.PayloadViz {
 		t.Fatal("payload_viz 缺省该是关")
 	}
+	if view.Prefs.LiquidGlass == nil || *view.Prefs.LiquidGlass {
+		t.Fatal("liquid_glass 缺省该是关")
+	}
 	if view.Prefs.BrandName != "MicroChat" || view.Prefs.BrandIcon != "spark" || view.Prefs.WelcomeText != "有什么想聊的？" {
 		t.Fatalf("缺文件时品牌偏好应为出厂值：%+v", view.Prefs)
 	}
@@ -111,7 +115,7 @@ func TestPrefsRoundTrip(t *testing.T) {
 
 	// ⚠ 故意按**清单的反序**发（image 在后、table 在前）：这样"有没有归一化"才看得出区别。
 	// 第一次我按正序发，于是去掉 Normalize 的注入**照样通过** —— 那个测试当时是假的。
-	body := `{"markdown":{"disabled":["image","table"]},"theme":"dark","text_scale":"1.1","send":"mod-enter","message_editor":{"reasoning":true,"fullscreen":true},"stream_effect":"fade","brand_name":"  Studio  ","brand_icon":"bot","welcome_text":"  你好，世界  "}`
+	body := `{"markdown":{"disabled":["image","table"]},"theme":"dark","text_scale":"1.1","send":"mod-enter","message_editor":{"reasoning":true,"fullscreen":true},"stream_effect":"fade","liquid_glass":true,"brand_name":"  Studio  ","brand_icon":"bot","welcome_text":"  你好，世界  "}`
 	recorder := call(server, "PUT", "/api/v1/config/prefs", body)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("PUT 该 200，得到 %d：%s", recorder.Code, recorder.Body.String())
@@ -147,6 +151,9 @@ func TestPrefsRoundTrip(t *testing.T) {
 	}
 	if got.Prefs.StreamEffect != "fade" {
 		t.Fatalf("淡入偏好未从文件恢复：%q", got.Prefs.StreamEffect)
+	}
+	if got.Prefs.LiquidGlass == nil || !*got.Prefs.LiquidGlass {
+		t.Fatalf("液态玻璃偏好未从文件恢复：%+v", got.Prefs.LiquidGlass)
 	}
 	if got.Prefs.BrandName != "Studio" || got.Prefs.BrandIcon != "bot" || got.Prefs.WelcomeText != "你好，世界" {
 		t.Fatalf("品牌字段需 trim 并回读：%+v", got.Prefs)
@@ -477,6 +484,91 @@ func TestBackgroundRejectsNonImage(t *testing.T) {
 	server.Handler().ServeHTTP(recorder, put)
 	if recorder.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("非图片该 422，得到 %d：%s", recorder.Code, recorder.Body.String())
+	}
+}
+
+func TestPrefsFeaturesRoundTripAndNormalize(t *testing.T) {
+	server, paths := prefsSandbox(t)
+
+	recorder := call(server, "PUT", "/api/v1/config/prefs", `{"features":{"disabled":["claw","project"]}}`)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("PUT 该 200，得到 %d：%s", recorder.Code, recorder.Body.String())
+	}
+	view := decodeBody[PrefsView](t, recorder)
+	if !slices.Equal(view.Prefs.Features.Disabled, []string{"project", "claw"}) {
+		t.Fatalf("PUT 回读应按固定顺序规范化，得到 %v", view.Prefs.Features.Disabled)
+	}
+
+	got := getPrefsView(t, server)
+	if !slices.Equal(got.Prefs.Features.Disabled, []string{"project", "claw"}) {
+		t.Fatalf("GET 未读回关闭的功能：%v", got.Prefs.Features.Disabled)
+	}
+	if len(got.Defaults.Features.Disabled) != 0 {
+		t.Fatalf("Defaults 的功能应全开：%v", got.Defaults.Features.Disabled)
+	}
+
+	raw, err := os.ReadFile(paths.Config("prefs.json"))
+	if err != nil {
+		t.Fatalf("读 prefs.json：%v", err)
+	}
+	var onDisk config.Prefs
+	if err := json.Unmarshal(raw, &onDisk); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(onDisk.Features.Disabled, []string{"project", "claw"}) {
+		t.Fatalf("落盘应按固定顺序排，得到 %v", onDisk.Features.Disabled)
+	}
+}
+
+func TestPrefsRejectsAllFeaturesDisabledWithoutChangingValue(t *testing.T) {
+	server, paths := prefsSandbox(t)
+
+	if r := call(server, "PUT", "/api/v1/config/prefs", `{"features":{"disabled":["project"]}}`); r.Code != http.StatusOK {
+		t.Fatalf("初始 PUT 该 200，得到 %d：%s", r.Code, r.Body.String())
+	}
+	before, err := os.ReadFile(paths.Config("prefs.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorder := call(server, "PUT", "/api/v1/config/prefs",
+		`{"features":{"disabled":["chat","image","project","claw"]}}`)
+	if recorder.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("四项全关应 422，得到 %d：%s", recorder.Code, recorder.Body.String())
+	}
+	after, err := os.ReadFile(paths.Config("prefs.json"))
+	if err != nil || !bytes.Equal(after, before) {
+		t.Fatalf("422 后不该改写 prefs.json：%s（%v）", after, err)
+	}
+	if got := getPrefsView(t, server).Prefs.Features.Disabled; !slices.Equal(got, []string{"project"}) {
+		t.Fatalf("原值不该被改变，得到 %v", got)
+	}
+}
+
+func TestPrefsRejectsUnknownFeature(t *testing.T) {
+	server, paths := prefsSandbox(t)
+	recorder := call(server, "PUT", "/api/v1/config/prefs", `{"features":{"disabled":["music"]}}`)
+	if recorder.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("未知功能应 422，得到 %d：%s", recorder.Code, recorder.Body.String())
+	}
+	if !strings.Contains(recorder.Body.String(), "music") {
+		t.Fatalf("错误信息应点名 music：%s", recorder.Body.String())
+	}
+	if _, err := os.Stat(paths.Config("prefs.json")); !os.IsNotExist(err) {
+		t.Fatal("422 之后不该留下 prefs.json")
+	}
+}
+
+func TestPrefsLegacyWithoutFeaturesMeansAllEnabled(t *testing.T) {
+	server, paths := prefsSandbox(t)
+	if err := os.WriteFile(paths.Config("prefs.json"), []byte(`{"theme":"dark"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	view := getPrefsView(t, server)
+	if len(view.Prefs.Features.Disabled) != 0 {
+		t.Fatalf("旧 prefs.json 缺 features 时应全开，得到 %v", view.Prefs.Features.Disabled)
+	}
+	if len(view.Defaults.Features.Disabled) != 0 {
+		t.Fatalf("Defaults 的功能应全开，得到 %v", view.Defaults.Features.Disabled)
 	}
 }
 

@@ -147,6 +147,65 @@ func (m MarkdownPrefs) Normalize() MarkdownPrefs {
 	return out
 }
 
+// FeatureIDs：左侧功能开关的合法 id，顺序 = 界面排列顺序。
+//
+// 校验只认这份清单，避免前端与后端各抄一份后漂移。
+var FeatureIDs = []string{"chat", "image", "project", "claw"}
+
+func featureIDSet() map[string]bool {
+	ids := make(map[string]bool, len(FeatureIDs))
+	for _, id := range FeatureIDs {
+		ids[id] = true
+	}
+	return ids
+}
+
+// FeaturePrefs：左侧功能开关。
+//
+// 同样用"关掉哪些"的列表：缺字段 = 空 = 四个功能全开；
+// 但至少保留一个功能，不能把四个全关。
+type FeaturePrefs struct {
+	Disabled []string `json:"disabled,omitempty"`
+}
+
+// Validate：坏 id、重复 id 点名拒绝；四个合法 id 全关也拒绝。
+func (f FeaturePrefs) Validate() error {
+	known := featureIDSet()
+	seen := make(map[string]bool, len(f.Disabled))
+	for _, id := range f.Disabled {
+		if !known[id] {
+			return fmt.Errorf("features.disabled 里有不认识的选项 %q（认识的：%s）",
+				id, strings.Join(FeatureIDs, " / "))
+		}
+		if seen[id] {
+			return fmt.Errorf("features.disabled 里 %q 写了两遍", id)
+		}
+		seen[id] = true
+	}
+	if len(seen) == len(FeatureIDs) {
+		return fmt.Errorf("功能列表至少要保留一个功能")
+	}
+	return nil
+}
+
+// Normalize：按固定清单顺序排列并去重，保持文件 diff 稳定。
+func (f FeaturePrefs) Normalize() FeaturePrefs {
+	out := FeaturePrefs{}
+	if len(f.Disabled) == 0 {
+		return out
+	}
+	off := make(map[string]bool, len(f.Disabled))
+	for _, id := range f.Disabled {
+		off[id] = true
+	}
+	for _, id := range FeatureIDs {
+		if off[id] {
+			out.Disabled = append(out.Disabled, id)
+		}
+	}
+	return out
+}
+
 // Background：自定义背景图。
 //
 // 本地上传的那张**不住 prefs.json**（一张压过的 JPEG 也能到 700KB，塞进 JSON 里
@@ -198,11 +257,14 @@ type MessageEditorPrefs struct {
 // 字段名用 snake_case，与 `config.json` 其余部分一致。
 type Prefs struct {
 	Markdown MarkdownPrefs `json:"markdown"`
+	Features FeaturePrefs  `json:"features"`
 
 	// —— 外观 ——
 	Theme      string `json:"theme,omitempty"` // 颜色模式，旧值的归一化仍由 Web 处理。
 	ThemeStyle string `json:"theme_style"`     // 和亮暗模式独立；缺字段时使用 Miuix。
-	TextScale  string `json:"text_scale,omitempty"`
+	// LiquidGlass：按钮类控件的可选 CSS 液态玻璃主题层；默认关闭。
+	LiquidGlass *bool  `json:"liquid_glass,omitempty"`
+	TextScale   string `json:"text_scale,omitempty"`
 	// FontBody / FontMono：自定义字族（2026-11-04 用户定）。
 	// 标准字体用于全站，等宽字体用于代码块；空 = 用前端内置的系统字族。
 	FontBody   string     `json:"font_body,omitempty"`
@@ -252,6 +314,7 @@ func DefaultPrefs() Prefs {
 		Markdown:    MarkdownPrefs{}, // Enabled 为 nil ⇒ 开；Disabled 空 ⇒ 全开
 		Theme:       "",
 		ThemeStyle:  defaultThemeStyle,
+		LiquidGlass: new(false),
 		TextScale:   "",
 		FontBody:    "",
 		FontMono:    "",
@@ -296,6 +359,9 @@ func LoadPrefs(paths Paths) (Prefs, error) {
 	if err := prefs.Markdown.Validate(); err != nil {
 		return prefs, err
 	}
+	if err := prefs.Features.Validate(); err != nil {
+		return prefs, err
+	}
 	if err := prefs.Background.Validate(); err != nil {
 		return prefs, err
 	}
@@ -304,6 +370,7 @@ func LoadPrefs(paths Paths) (Prefs, error) {
 		return prefs, fmt.Errorf("brand_icon: unsupported icon %q", prefs.BrandIcon)
 	}
 	prefs.Markdown = prefs.Markdown.Normalize()
+	prefs.Features = prefs.Features.Normalize()
 	return prefs, nil
 }
 
@@ -315,8 +382,12 @@ func SavePrefs(paths Paths, prefs Prefs) error {
 	if err := prefs.NormalizeStreamEffect(); err != nil {
 		return err
 	}
+	if err := prefs.Features.Validate(); err != nil {
+		return err
+	}
 	prefs.normalizeBrand()
 	prefs.Markdown = prefs.Markdown.Normalize()
+	prefs.Features = prefs.Features.Normalize()
 	return SaveJSON(paths.Config("prefs.json"), prefs)
 }
 

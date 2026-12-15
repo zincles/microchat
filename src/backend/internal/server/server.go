@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -121,9 +122,11 @@ func New(st *store.Store, paths config.Paths, chatService *chat.Service,
 	s.mux.HandleFunc("PATCH /api/v1/segments/{segment_id}", s.updateSegment)
 	s.mux.HandleFunc("DELETE /api/v1/segments/{segment_id}", s.deleteSegment)
 	// **界面偏好**（2026-11-01：住服务器，不再住浏览器 localStorage）
-	// 酒馆（2026-11-06）：原始 JSON 存 BLOB，导出逐字节原样；解析是后续独立步骤。
+	// 酒馆（2026-11-06）：原始 JSON 存 BLOB，导出逐字节原样；角色卡只读解析不落库。
 	s.mux.HandleFunc("GET /api/v1/tavern/presets", s.listTavernPresets)
 	s.mux.HandleFunc("POST /api/v1/tavern/presets", s.createTavernPreset)
+	// 角色卡：原始 PNG / JSON 进，解析成 Agent 字段的只读预览；不落库。
+	s.mux.HandleFunc("POST /api/v1/tavern/character-cards/preview", s.previewTavernCharacter)
 	s.mux.HandleFunc("GET /api/v1/tavern/presets/{preset_id}/preview", s.previewTavernPreset)
 	s.mux.HandleFunc("GET /api/v1/tavern/presets/{preset_id}/effective", s.effectiveTavernPreset)
 	s.mux.HandleFunc("GET /api/v1/tavern/presets/{preset_id}", s.getTavernPreset)
@@ -424,6 +427,8 @@ type sessionSeedReq struct {
 	Provider *string `json:"provider"`
 	Model    *string `json:"model"`
 	AgentID  *string `json:"agent_id"`
+	// GreetingIndex：候选开场白的 0-based 下标；省略 = 第一条（通常就是 first_message）。
+	GreetingIndex *int `json:"greeting_index"`
 	// ThinkingLevel：统一七档（off/minimal/low/medium/high/xhigh/max）；空 = 跟随模型默认。
 	ThinkingLevel *string `json:"thinking_level"`
 	// NativeToolsDisabled：规则派生的 native tool 里手动关掉的 id；nil = 默认全开。
@@ -574,12 +579,33 @@ func (s *Server) createSessionRecord(w http.ResponseWriter, req CreateSessionReq
 		seed.Title = *req.Title
 	}
 	seed.SystemPrompt = req.SystemPrompt
-	session, err := s.store.CreateSessionWithGreeting(seed, agents.FirstMessageOf(seed.AgentID))
+	greeting, err := greetingAt(agents, seed.AgentID, req.GreetingIndex)
+	if err != nil {
+		writeError(w, http.StatusUnprocessableEntity, "invalid", err.Error())
+		return nil, false
+	}
+	session, err := s.store.CreateSessionWithGreeting(seed, greeting)
 	if err != nil {
 		writeStoreError(w, err)
 		return nil, false
 	}
 	return &session, true
+}
+
+// greetingAt：按 greeting_index 从 Agent 的候选开场白里选一条。
+// nil = 第一条（保持旧行为）；有候选时空列表/越界都算调用方写错（422）。
+func greetingAt(agents config.AgentsConfig, agentID string, index *int) (string, error) {
+	greetings := agents.GreetingsOf(agentID)
+	if index == nil {
+		if len(greetings) == 0 {
+			return "", nil
+		}
+		return greetings[0], nil
+	}
+	if *index < 0 || *index >= len(greetings) {
+		return "", fmt.Errorf("开场白序号无效（这个智能体共有 %d 条开场白）", len(greetings))
+	}
+	return greetings[*index], nil
 }
 
 // requireAgents 区分文件缺失（合法默认）与读取、校验失败。

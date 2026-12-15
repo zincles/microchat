@@ -31,10 +31,11 @@ type CreateAgentReq struct {
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
 	// 空 kind = 传统提示词 Agent。
-	Kind         string      `json:"kind,omitempty"`
-	Flow         *flow.Graph `json:"flow,omitempty"`
-	SystemPrompt string      `json:"system_prompt"`
-	FirstMessage string      `json:"first_message,omitempty"`
+	Kind               string      `json:"kind,omitempty"`
+	Flow               *flow.Graph `json:"flow,omitempty"`
+	SystemPrompt       string      `json:"system_prompt"`
+	FirstMessage       string      `json:"first_message,omitempty"`
+	AlternateGreetings []string    `json:"alternate_greetings,omitempty"`
 	// Segments 引用的段必须在库里。
 	Segments             []string `json:"segments,omitempty"`
 	LatestPromptSegments []string `json:"latest_prompt_segments,omitempty"`
@@ -55,6 +56,7 @@ type UpdateAgentReq struct {
 	Flow                 *flow.Graph                     `json:"flow,omitempty"`
 	SystemPrompt         *string                         `json:"system_prompt"`
 	FirstMessage         *string                         `json:"first_message"`
+	AlternateGreetings   *[]string                       `json:"alternate_greetings"`
 	Segments             []string                        `json:"segments,omitempty"`
 	LatestPromptSegments []string                        `json:"latest_prompt_segments,omitempty"`
 	PresetID             *string                         `json:"preset_id,omitempty"`
@@ -260,6 +262,7 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		Flow:                 req.Flow,
 		SystemPrompt:         req.SystemPrompt,
 		FirstMessage:         req.FirstMessage,
+		AlternateGreetings:   req.AlternateGreetings,
 		Segments:             req.Segments,
 		LatestPromptSegments: req.LatestPromptSegments,
 		PresetID:             req.PresetID,
@@ -433,6 +436,9 @@ func (s *Server) updateAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.FirstMessage != nil {
 		agents.Agents[index].FirstMessage = *req.FirstMessage
+	}
+	if req.AlternateGreetings != nil {
+		agents.Agents[index].AlternateGreetings = *req.AlternateGreetings
 	}
 	if req.Segments != nil {
 		agents.Agents[index].Segments = req.Segments

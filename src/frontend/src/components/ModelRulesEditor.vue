@@ -203,6 +203,7 @@ function deleteGroup(id: string): void {
 function toggleGroup(id: string): void { const next = new Set(expanded.value); if (next.has(id)) next.delete(id); else next.add(id); expanded.value = next; }
 function builtinDisabled(id: string | undefined): boolean { return !!id && disabledBuiltin.value.includes(id); }
 function setBuiltinEnabled(id: string | undefined, on: boolean): void { if (!id) return; const next = new Set(disabledBuiltin.value); if (on) next.delete(id); else next.add(id); disabledBuiltin.value = [...next]; status.value = "已修改；点下面的保存按钮写回"; }
+function toggleBuiltinRule(id: string | undefined): void { if (busy.value) return; setBuiltinEnabled(id, builtinDisabled(id)); }
 async function saveAll(): Promise<void> {
   if (busy.value || !ready.value) return; if (editing.value !== null) { status.value = "先完成正在编辑的规则"; return; } status.value = "";
   if (isProvider.value) { emit("save", cloneRules(rules.value)); return; }
@@ -242,10 +243,10 @@ onMounted(() => { if (!isProvider.value) void load("initial"); });
         <div v-if="builtinEntries.length" class="rule-list builtin-list">
           <template v-for="(entry, index) in builtinEntries" :key="entry.kind === 'group' ? entry.id : `builtin-${entry.rule.id ?? index}`">
             <div v-if="entry.kind === 'group'" class="group-heading builtin-group"><strong>{{ entry.name }}</strong></div>
-            <div v-else class="rule-row builtin" :class="{ disabled: builtinDisabled(entry.rule.id) }">
+            <div v-else class="rule-row builtin" :class="{ disabled: builtinDisabled(entry.rule.id) }" @click="toggleBuiltinRule(entry.rule.id)">
               <div class="rule-index">{{ entry.index }}</div>
               <div class="rule-body"><div class="rule-cond">{{ entry.rule.match_description || conditionText(entry.rule) || "（没有匹配条件）" }}</div><div class="rule-def">{{ defineText(entry.rule) || "（没有覆写字段）" }}</div><div v-if="entry.rule.id" class="rule-id">id: {{ entry.rule.id }}</div></div>
-              <div class="rule-ops"><VSwitch :model-value="!builtinDisabled(entry.rule.id)" density="compact" hide-details :disabled="busy" :label="builtinDisabled(entry.rule.id) ? '已停用' : '启用'" @update:model-value="(v) => setBuiltinEnabled(entry.rule.id, v === true)" /></div>
+              <div class="rule-ops" @click.stop><VSwitch :model-value="!builtinDisabled(entry.rule.id)" density="compact" hide-details :disabled="busy" :label="builtinDisabled(entry.rule.id) ? '已停用' : '启用'" @update:model-value="(v) => setBuiltinEnabled(entry.rule.id, v === true)" /></div>
             </div>
           </template>
         </div>
@@ -272,19 +273,19 @@ onMounted(() => { if (!isProvider.value) void load("initial"); });
         <label class="field"><span>所属分组</span><VSelect v-model="selectedGroup" :items="[{ title: '未分组', value: '' }, ...groupOptions]" item-title="title" item-value="value" density="compact" variant="outlined" hide-details /></label>
         <section class="rule-section">
           <h5>匹配</h5>
-          <div class="switch-row"><VSwitch v-model="draft.match_all" density="compact" hide-details label="匹配所有模型" /></div>
+          <label class="switch-row"><VSwitch v-model="draft.match_all" density="compact" hide-details /><span>匹配所有模型</span></label>
           <label class="field"><span>包含</span><VTextField v-model="draft.match_contains" density="compact" variant="outlined" hide-details placeholder="例如 grok" /></label>
           <label class="field"><span>精确</span><VTextField v-model="draft.match_exact" density="compact" variant="outlined" hide-details placeholder="例如 grok-4.7" /></label>
           <label class="field"><span>渠道（可选）</span><VTextField v-model="draft.match_provider" density="compact" variant="outlined" hide-details placeholder="留空 = 所有渠道" /></label>
           <label class="field"><span>协议（可选）</span><VSelect v-model="draft.match_protocol" :items="protocolOptions" item-title="title" item-value="value" density="compact" variant="outlined" hide-details /></label>
-          <div class="switch-row"><VSwitch v-model="draft.is_final" density="compact" hide-details label="命中后停止继续匹配" /></div>
+          <label class="switch-row"><VSwitch v-model="draft.is_final" density="compact" hide-details /><span>命中后停止继续匹配</span></label>
         </section>
         <section class="rule-section">
           <h5>修改</h5>
           <label class="field"><span>品牌</span><VTextField v-model="draft.brand" density="compact" variant="outlined" hide-details placeholder="例如 xAI" /></label>
           <label class="field"><span>图标</span><VSelect v-model="draft.icon" :items="iconOptions" item-title="title" item-value="value" clearable density="compact" variant="outlined" hide-details placeholder="不设置" /></label>
           <label class="field"><span>生图系列</span><VSelect v-model="draft.image_family" :items="imageFamilyOptions" aria-label="生图系列" density="compact" variant="outlined" hide-details /></label>
-          <div class="switch-row"><VSwitch v-model="thinkingOn" density="compact" hide-details label="覆写思考档位" /></div>
+          <label class="switch-row"><VSwitch v-model="thinkingOn" density="compact" hide-details /><span>覆写思考档位</span></label>
           <label v-if="thinkingOn" class="field"><span>思考档位</span><VSelect v-model="levels" :items="levelOptions" item-title="title" item-value="value" multiple density="compact" variant="outlined" hide-details /></label>
           <label class="field"><span>服务端工具</span><VSelect v-model="draft.server_tools" :items="serverToolOptions" item-title="title" item-value="value" multiple density="compact" variant="outlined" hide-details placeholder="不追加" /></label>
           <label class="field"><span>本地工具</span><VTextField v-model="draft.local_tools_text" density="compact" variant="outlined" hide-details placeholder="例如 roll_dice, lookup" /></label>
@@ -313,7 +314,8 @@ onMounted(() => { if (!isProvider.value) void load("initial"); });
 .rules-subhead h4 { margin: 0; font-size: var(--md-type-title-small); font-weight: 500; }
 .rule-badge { color: var(--md-on-surface-variant); font-size: 0.8em; border: 1px solid var(--md-outline-variant); border-radius: var(--md-shape-full); padding: 0 0.5em; line-height: 1.6; }
 .rule-row.disabled { opacity: 0.55; }
-.rule-row.builtin .rule-ops { min-width: 7em; }
+.rule-row.builtin { cursor: pointer; }
+.rule-row.builtin .rule-ops { min-width: 7em; cursor: default; }
 .rule-list { margin-top: 0.6em; border-top: 1px solid var(--line); }
 .rule-row { display: grid; grid-template-columns: 1.5em minmax(0, 1fr) auto; gap: 0.35em; align-items: center; padding: 0.3em 0; border-bottom: 1px solid var(--line); }
 .rule-index { color: var(--tg-hint); font-variant-numeric: tabular-nums; text-align: right; }
@@ -329,7 +331,9 @@ onMounted(() => { if (!isProvider.value) void load("initial"); });
 .rule-id-field { margin-top: 0 !important; }
 .rule-section { margin-top: 0.7em; padding-top: 0.55em; border-top: 1px solid var(--line); }
 .rule-section h5 { margin: 0 0 0.25em; color: var(--tg-hint); font-size: 0.8em; font-weight: 600; letter-spacing: 0.04em; }
-.switch-row { display: flex; align-items: center; min-height: 2.2em; }
+.switch-row { display: flex; align-items: center; gap: 0.3em; min-height: 2.2em; cursor: pointer; }
+.switch-row :deep(.v-input) { flex: 0 0 auto; }
+.switch-row > span { color: var(--md-on-surface); }
 .rule-actions { display: flex; justify-content: flex-end; gap: 0.4em; margin-top: 0.7em; }
 .rules-save { margin-top: 0.7em; }
 @media (max-width: 700px) {

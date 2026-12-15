@@ -311,6 +311,9 @@ type Agent struct {
 	// 它作为**第一条 assistant 消息**（idx 1）落库；空 = 不启用。正文原样存档
 	// （可带 `<state>` 块 —— 于是"首段设初始状态"天然成立）。
 	FirstMessage string `json:"first_message,omitempty"`
+	// AlternateGreetings：备用开场白（2026-12-15，角色卡导入）——与 FirstMessage 一起
+	// 组成候选开场白；新建会话时可按 greeting_index 选择。空条目在读取时忽略。
+	AlternateGreetings []string `json:"alternate_greetings,omitempty"`
 	// Segments：追加段（段库里的 id 列表，**顺序 = 追加顺序**）。
 	// 拼装 = base（`system_prompt`）+ 逐段 `"\n\n"` 拼接 —— **纯字符串拼接**，
 	// 无替换无递归（`state.AssembleSystemPrompt`，唯一实现处）。
@@ -365,6 +368,25 @@ func (c AgentsConfig) FirstMessageOf(agentID string) string {
 		return ""
 	}
 	return strings.TrimSpace(agent.FirstMessage)
+}
+
+// GreetingsOf：这个 agent 的全部可用开场白（首段在前、备用按原顺序）。
+// 空串与纯空白条目被跳过 —— greeting_index 只对「真正能显示的开场白」计数。
+func (c AgentsConfig) GreetingsOf(agentID string) []string {
+	agent, ok := c.Resolve(agentID)
+	if !ok {
+		return nil
+	}
+	raw := make([]string, 0, 1+len(agent.AlternateGreetings))
+	raw = append(raw, agent.FirstMessage)
+	raw = append(raw, agent.AlternateGreetings...)
+	out := make([]string, 0, len(raw))
+	for _, text := range raw {
+		if trimmed := strings.TrimSpace(text); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
 }
 
 // Validate 校验完整的智能体和片段目录，启动读取与保存使用同一份规则。

@@ -55,15 +55,18 @@ function setVisibility(agent: Agent, enabled: boolean): Promise<void> {
   <ModalShell title="内置助手" aria-label="内置助手" @close="emit('close')">
     <p v-if="error" class="builtin-error" role="alert">{{ error }}</p>
     <ul v-if="agents.length" class="builtin-agents">
-      <li v-for="agent in agents" :key="agent.id" class="builtin-agent-row">
-        <AgentAvatar :id="agent.id" :label="agent.name || agent.id" :avatar="agent.avatar" size="md" />
-        <div class="builtin-agent-details">
-          <strong>{{ agent.name || agent.id }}</strong>
-          <span class="builtin-agent-status">{{ switchEnabled(agent) ? "已启用" : "已隐藏" }}</span>
-          <p v-if="agent.description" class="builtin-agent-description">{{ agent.description }}</p>
-        </div>
+      <li v-for="(agent, index) in agents" :key="agent.id" class="builtin-agent-row">
+        <label :for="`builtin-agent-switch-${index}`" class="builtin-agent-main">
+          <AgentAvatar :id="agent.id" :label="agent.name || agent.id" :avatar="agent.avatar" size="md" />
+          <div class="builtin-agent-details">
+            <strong>{{ agent.name || agent.id }}</strong>
+            <span class="builtin-agent-status">{{ switchEnabled(agent) ? "已启用" : "已隐藏" }}</span>
+            <p v-if="agent.description" class="builtin-agent-description">{{ agent.description }}</p>
+          </div>
+        </label>
         <div class="builtin-agent-actions">
           <VSwitch
+            :id="`builtin-agent-switch-${index}`"
             :model-value="switchEnabled(agent)"
             :disabled="pending !== null"
             :aria-label="`启用 ${agent.name || agent.id}`"
@@ -99,6 +102,7 @@ function setVisibility(agent: Agent, enabled: boolean): Promise<void> {
   padding-block: 0.65em;
 }
 .builtin-agent-row + .builtin-agent-row { border-top: 1px solid var(--md-outline-variant); }
+.builtin-agent-main { display: flex; flex: 1 1 14em; flex-wrap: wrap; align-items: center; gap: 0.25em 1em; min-width: 0; cursor: pointer; }
 .builtin-agent-details { flex: 1 1 12em; min-width: 0; overflow-wrap: anywhere; }
 .builtin-agent-status, .builtin-agent-description { color: var(--md-on-surface-variant); }
 .builtin-agent-status { margin-inline-start: 0.65em; font-size: var(--md-type-label-medium); }

@@ -265,3 +265,29 @@ test("自动变基偏好默认关闭并持久化", async (t) => {
   await saved.promise;
   assert.equal(written?.update_auto_rebase, true);
 });
+
+test("功能开关按固定顺序写入 features.disabled", { timeout: 5000 }, async (t) => {
+  installBrowser(t);
+  const saved = Promise.withResolvers<void>();
+  const puts: Prefs[] = [];
+  let persisted: Partial<Prefs> = {};
+  t.mock.method(globalThis, "fetch", async (input: string, init?: RequestInit) => {
+    assert.equal(new URL(input).pathname, "/api/v1/config/prefs");
+    if (init?.method === "GET") return view(persisted);
+    const body = putBody(init);
+    puts.push(body);
+    persisted = body;
+    saved.resolve();
+    return view(persisted);
+  });
+
+  const prefs = await loadPrefs("features-disabled");
+  await prefs.syncPrefs();
+  assert.equal(prefs.featureOn("chat"), true);
+  prefs.saveDisabledFeatures(["project", "chat"]);
+  assert.equal(prefs.featureOn("chat"), false);
+  assert.equal(prefs.featureOn("image"), true);
+  prefs.flushPrefs();
+  await saved.promise;
+  assert.deepEqual(puts[0].features, { disabled: ["chat", "project"] });
+});

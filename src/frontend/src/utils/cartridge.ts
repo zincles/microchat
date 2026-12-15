@@ -8,7 +8,7 @@
 import type { AbilityToggle, Agent, AgentModel, Segment } from "../api/types.ts";
 import { ABILITY_IDS } from "./format.ts";
 
-export const CARTRIDGE_VERSION = 4;
+export const CARTRIDGE_VERSION = 5;
 
 export interface CartridgeAgent {
   name: string;
@@ -17,6 +17,7 @@ export interface CartridgeAgent {
   segments: string[];
   latest_prompt_segments: string[];
   first_message: string;
+  alternate_greetings?: string[];
   default_model?: AgentModel;
   abilities: Record<string, AbilityToggle>;
   prepend_state: boolean;
@@ -33,7 +34,7 @@ export interface CartridgeSegment extends Segment {
 }
 
 // buildCartridge：agent（`GET /agents` 的形状）+ 段库 ⇒ 卡带对象。
-type CartridgeSource = Pick<Agent, "name" | "description" | "system_prompt" | "segments" | "latest_prompt_segments" | "first_message" | "default_model" | "abilities" | "prepend_state">;
+type CartridgeSource = Pick<Agent, "name" | "description" | "system_prompt" | "segments" | "latest_prompt_segments" | "first_message" | "alternate_greetings" | "default_model" | "abilities" | "prepend_state">;
 
 export function buildCartridge(agent: CartridgeSource, segments?: CartridgeSegment[] | null): Cartridge {
   const refs = (agent.segments ?? []).map((x) => String(x));
@@ -54,6 +55,7 @@ export function buildCartridge(agent: CartridgeSource, segments?: CartridgeSegme
       segments: refs, // 引用照旧
       latest_prompt_segments: latestRefs,
       first_message: agent.first_message ?? "",
+      alternate_greetings: (agent.alternate_greetings ?? []).map((text) => String(text)),
       default_model: agent.default_model,
       abilities: agent.abilities ?? {},
       prepend_state: !!agent.prepend_state,
@@ -97,6 +99,9 @@ export function cartridgeAgent(doc: unknown): { agent: CartridgeAgent; segments:
       segments: Array.isArray(agent.segments) ? agent.segments.map((x) => String(x)) : [],
       latest_prompt_segments: Array.isArray(agent.latest_prompt_segments) ? agent.latest_prompt_segments.map((x) => String(x)) : [],
       first_message: String(agent.first_message ?? ""),
+      alternate_greetings: Array.isArray(agent.alternate_greetings)
+        ? agent.alternate_greetings.map((x) => String(x)).filter((x) => x.trim() !== "")
+        : [],
       default_model: defaultModel,
       abilities,
       prepend_state: !!agent.prepend_state,

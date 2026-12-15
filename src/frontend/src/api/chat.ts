@@ -374,6 +374,7 @@ export interface CreateSessionRequest {
   model?: string;
   agent_id?: string;
   system_prompt?: string;
+  greeting_index?: number;
   thinking_level?: string;
   native_tools_disabled?: string[];
   request_overrides?: Record<string, unknown> | null;
@@ -397,7 +398,7 @@ export interface EditMessageRequest {
 }
 
 export interface DraftOutgoingRequest extends Pick<CreateSessionRequest,
-  "id" | "provider" | "model" | "agent_id" | "thinking_level" | "native_tools_disabled"
+  "id" | "provider" | "model" | "agent_id" | "greeting_index" | "thinking_level" | "native_tools_disabled"
 > {
   content: string;
 }

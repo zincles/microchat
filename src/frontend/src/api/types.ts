@@ -164,6 +164,7 @@ export type {
   MacroReport,
   MacroUsage,
   MacroView,
+  TavernCharacterCard,
   TavernEffective,
   TavernEffectiveEntry,
   TavernPreset,

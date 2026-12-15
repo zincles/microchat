@@ -6,6 +6,7 @@ import AgentEditor from "./AgentEditor.vue";
 import AgentAvatar from "./AgentAvatar.vue";
 import BuiltinAgentsPanel from "./BuiltinAgentsPanel.vue";
 import AppearancePane from "./AppearancePane.vue";
+import FeaturesPane from "./FeaturesPane.vue";
 import SegmentEditor from "./SegmentEditor.vue";
 import assistantPreset from "../../presets/assistant.json";
 import ProviderEditor from "./ProviderEditor.vue";
@@ -17,6 +18,7 @@ import SecurityPane from "./SecurityPane.vue";
 import ServerStatusPane from "./ServerStatusPane.vue";
 import SessionManagementPane from "./SessionManagementPane.vue";
 import TavernInspector from "./TavernInspector.vue";
+import TavernCharacterImport from "./TavernCharacterImport.vue";
 import SettingsHome from "./SettingsHome.vue";
 import SettingsBack from "./SettingsBack.vue";
 import CloseButton from "./CloseButton.vue";
@@ -269,6 +271,7 @@ async function copyAgent(agent: Agent): Promise<void> {
       flow: agent.flow,
       system_prompt: agent.system_prompt,
       first_message: agent.first_message,
+      alternate_greetings: agent.alternate_greetings,
       segments: agent.segments,
       latest_prompt_segments: agent.latest_prompt_segments,
       preset_id: agent.preset_id,
@@ -672,6 +675,12 @@ function inspectTavernPreset(p: TavernPreset): void {
 function onPresetSegmentImported(): void {
 	props.agentsLibrary.invalidate();
 	void loadAgents();
+}
+async function onCharacterImported(agent: Agent): Promise<void> {
+	tab.value = "agent";
+	await onLibrarySaved("agent").catch(() => {});
+	const synced = agents.value.find((item) => item.id === agent.id) ?? agent;
+	openAgent(synced);
 }
 function presetLabel(id?: string): string {
   if (!id) return "";
@@ -1163,6 +1172,7 @@ defineExpose({ handleAppBack });
 			@reload="reloadSegmentEditor"
           />
         </section>
+        <FeaturesPane v-if="visited.has('features')" v-show="tab === 'features'" @prefs-saved="emit('prefs-saved')" />
         <AppearancePane v-if="visited.has('appearance')" v-show="tab === 'appearance'" @prefs-saved="emit('prefs-saved')" />
         <SessionManagementPane v-if="visited.has('session')" v-show="tab === 'session'" :session-list="sessionList" :ask="ask"
           @goto-session="emit('goto-session', $event)" @sessions-changed="(...args) => emit('sessions-changed', ...args)" />
@@ -1172,7 +1182,8 @@ defineExpose({ handleAppBack });
           @prefs-saved="emit('prefs-saved')" @restart-ready="emit('restart-ready')" />
         <section v-if="visited.has('tavern')" v-show="tab === 'tavern'" id="panel-tavern" class="panel">
           <h3>酒馆</h3>
-          <p class="hint">专门处理 SillyTavern 的预设、角色卡与聊天记录：预设可以解析并导入提示词片段，聊天记录可以导入成会话；角色卡转换还没接。</p>
+          <p class="hint">专门处理 SillyTavern 的预设、角色卡与聊天记录：预设可以解析并导入提示词片段，角色卡可以导入为智能体，聊天记录可以导入成会话。</p>
+          <TavernCharacterImport @imported="onCharacterImported" />
           <section class="settings-group">
             <h3 id="setting-import-preset" tabindex="-1">原始 JSON 存档</h3>
             <div class="settings-group-body">

@@ -67,3 +67,20 @@ test("服务器答复前使用上一次的界面缩放", async (t) => {
   prefs.applyTextScale();
   assert.equal(window.document.documentElement.style.getPropertyValue("--app-text-scale"), "1.2");
 });
+
+test("液态玻璃开关即时切换根节点属性并写回服务器", async (t) => {
+  const { window, prefs, writes, sent } = await loadPrefs(t);
+  const root = window.document.documentElement;
+  assert.equal(prefs.liquidGlassOn(), false);
+  assert.equal(root.getAttribute("data-liquid-glass"), null);
+  prefs.saveLiquidGlass(true);
+  assert.equal(prefs.liquidGlassOn(), true);
+  assert.equal(root.getAttribute("data-liquid-glass"), "true");
+  prefs.saveLiquidGlass(false);
+  assert.equal(prefs.liquidGlassOn(), false);
+  assert.equal(root.getAttribute("data-liquid-glass"), null);
+  prefs.flushPrefs();
+  await sent;
+  await setImmediate();
+  assert.equal(writes[0].prefs.liquid_glass, false);
+});

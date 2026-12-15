@@ -225,3 +225,47 @@ func TestTavernPresetDeleteRestoresSegmentsOnDatabaseError(t *testing.T) {
 		t.Fatalf("数据库拒绝删除后应恢复导入段及其来源：%+v", persisted.Segments)
 	}
 }
+
+// 角色卡预览只读：原始 PNG / JSON 进，回 Agent 可导入字段；不得落库。
+func TestTavernCharacterPreview(t *testing.T) {
+	box := newSandbox(t, 0)
+	raw := []byte(`{"name":"纸船","description":"河边的孩子。","first_mes":"要一起放船吗？","alternate_greetings":["下雨了。","放晴了。"]}`)
+	req := httptest.NewRequest("POST", "/api/v1/tavern/character-cards/preview", bytes.NewReader(raw))
+	rec := httptest.NewRecorder()
+	box.server.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("角色卡预览该 200，得到 %d：%s", rec.Code, rec.Body.String())
+	}
+	var card struct {
+		Name               string   `json:"name"`
+		FirstMessage       string   `json:"first_message"`
+		AlternateGreetings []string `json:"alternate_greetings"`
+		SystemPrompt       string   `json:"system_prompt"`
+		SourceFormat       string   `json:"source_format"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &card); err != nil {
+		t.Fatal(err)
+	}
+	if card.Name != "纸船" || card.FirstMessage != "要一起放船吗？" || card.SourceFormat != "json" ||
+		len(card.AlternateGreetings) != 2 || card.AlternateGreetings[1] != "放晴了。" {
+		t.Fatalf("角色卡字段不对：%+v", card)
+	}
+	if !strings.Contains(card.SystemPrompt, "河边的孩子") {
+		t.Fatalf("角色定义没有进入系统提示词：%q", card.SystemPrompt)
+	}
+	if list := call(box.server, "GET", "/api/v1/tavern/presets", ""); list.Code != http.StatusOK || strings.Contains(list.Body.String(), "纸船") {
+		t.Fatalf("角色卡预览不该落库：%d %s", list.Code, list.Body.String())
+	}
+}
+
+func TestTavernCharacterPreviewRejectsBadInput(t *testing.T) {
+	box := newSandbox(t, 0)
+	for _, raw := range []string{``, `{"name":`, `not a card`} {
+		req := httptest.NewRequest("POST", "/api/v1/tavern/character-cards/preview", strings.NewReader(raw))
+		rec := httptest.NewRecorder()
+		box.server.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest && rec.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("坏角色卡该 400/422，得到 %d：%s", rec.Code, rec.Body.String())
+		}
+	}
+}

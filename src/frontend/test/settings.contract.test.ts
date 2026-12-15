@@ -149,6 +149,7 @@ test("设置搜索：俗称定位到具体字段，Markdown 分项沿用服务�
   for (const [query, page, anchor] of [
     ["回车", "appearance", "send-mode"], ["字号", "appearance", "scale"],
     ["Miuix", "appearance", "theme-style"], ["跟随系统", "appearance", "theme"],
+    ["液态玻璃", "appearance", "liquid-glass"],
     ["默认智能体", "chat", "default-agent"], ["自动压缩", "chat", "auto-compact"],
     ["标题模型", "chat", "title-model"], ["ＭＥＲＭＡＩＤ", "appearance", "markdown-mermaid"], ["Alt", "appearance", "send-mode"],
     ["历史思考", "provider", "global-model-rules"], ["品牌图标", "update", "brand-icon"], ["自动变基", "update", "auto-rebase"],

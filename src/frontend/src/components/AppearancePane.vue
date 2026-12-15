@@ -3,7 +3,9 @@
 import { VSwitch, VBtn, VTextField, VSelect, VSlider } from "vuetify/components";
 import { ref, shallowRef, computed, onMounted, onUnmounted } from "vue";
 import {
-  themePref, saveTheme, THEME_IDS, themeStylePref, saveThemeStyle, sendMode, saveSendMode,
+  themePref, saveTheme, THEME_IDS, themeStylePref, saveThemeStyle,
+  liquidGlassOn, saveLiquidGlass,
+  sendMode, saveSendMode,
   previewOn, savePreview,
   commandMenuOn, saveCommandMenu,
   chromeHideOn, saveChromeHide,
@@ -23,6 +25,7 @@ const emit = defineEmits<{ "prefs-saved": [] }>();
 
 const theme = shallowRef(themePref());
 const themeStyle = shallowRef(themeStylePref());
+const liquidGlass = ref(false);
 const send = ref("enter");
 const preview = ref(true);
 // 命令菜单（默认关）：输入框左侧那颗 ☰ 与输入 "/" 弹出的面板。移动端碍事 ⇒ 想用的人才开。
@@ -125,6 +128,7 @@ function syncThemeSelection(): void {
 }
 
 function loadFromPrefs(): void {
+  liquidGlass.value = liquidGlassOn();
   textScale.value = textScalePref();
   fontBody.value = fontBodyPref();
   fontMono.value = fontMonoPref();
@@ -176,6 +180,12 @@ function resetFonts(): void {
 function setChromeHide(v: boolean): void {
   chromeHide.value = v;
   saveChromeHide(v);
+  emit("prefs-saved");
+}
+
+function setLiquidGlass(v: boolean): void {
+  liquidGlass.value = v;
+  saveLiquidGlass(v);
   emit("prefs-saved");
 }
 
@@ -277,6 +287,10 @@ async function clearBg(): Promise<void> {
       <div class="settings-group-body">
         <label id="setting-theme-style" tabindex="-1" class="field"><span>界面风格</span><VSelect :model-value="themeStyle" :items="themeStyleOptions" item-title="label" item-value="value" density="compact" variant="outlined" hide-details aria-label="界面风格" @update:model-value="onThemeStyle" /></label>
         <label id="setting-theme" tabindex="-1" class="field"><span>颜色模式</span><VSelect :model-value="theme" :items="themeOptions" item-title="label" item-value="value" density="compact" variant="outlined" hide-details aria-label="颜色模式" @update:model-value="onTheme" /></label>
+        <div class="settings-item">
+          <label id="setting-liquid-glass" tabindex="-1" class="field"><span>启用液态玻璃</span><VSwitch :model-value="liquidGlass" @update:model-value="(v) => setLiquidGlass(v === true)" color="primary" density="compact" hide-details /></label>
+          <p class="hint">只为按钮和按钮组添加磨砂半透明表面；正文、输入区和面板保持实色。MD3 与 Miuix 都支持。</p>
+        </div>
         <div class="settings-item">
           <label id="setting-scale" tabindex="-1" class="field"><span>界面缩放</span>
             <span class="scale-wrap">

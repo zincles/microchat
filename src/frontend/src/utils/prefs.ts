@@ -14,6 +14,7 @@
 // 所以：内存缓存（`cache`）是读取的唯一来源，`syncPrefs()` 负责把它与服务器对齐。
 import type { Background, ColorMode, MarkdownPrefs, MarkdownType, MessageEditorPrefs, Prefs, PrefsView, StreamEffect, ThemeStyle } from "../api/types.ts";
 import { createApi, DEFAULT_API_URL, normalizeApiBase } from "../api/client.ts";
+import { FEATURE_IDS, type FeatureId } from "./features.ts";
 
 // 存量字段 theme 只管亮暗；theme_style 独立选择界面风格。
 export const THEME_IDS = ["light", "dark", "auto"] as const;
@@ -77,6 +78,7 @@ const FALLBACK_PREFS: Prefs = {
   markdown: { enabled: true, disabled: [] },
   theme: "",
   theme_style: DEFAULT_THEME_STYLE,
+  liquid_glass: false,
   text_scale: "",
   font_body: "",
   font_mono: "",
@@ -90,6 +92,7 @@ const FALLBACK_PREFS: Prefs = {
   payload_viz: false,
   bar_left_hidden: false,
   message_editor: { reasoning: false, fullscreen: false },
+  features: { disabled: [] },
   stream_effect: "typewriter",
   update_auto_check: true,
   update_auto_rebase: false,
@@ -148,6 +151,9 @@ function merge(base: Prefs, incoming: unknown): Prefs {
   // `markdown.disabled` 必须是数组（后端也会校验；这里防一手坏镜像）。
   if (!Array.isArray(out.markdown?.disabled)) {
     out.markdown = { ...out.markdown, disabled: [] };
+  }
+  if (!Array.isArray(out.features?.disabled)) {
+    out.features = { ...out.features, disabled: [] };
   }
   if (out.theme_style !== "md3" && out.theme_style !== "miuix") out.theme_style = DEFAULT_THEME_STYLE;
   if (out.stream_effect !== "fade") out.stream_effect = "typewriter";
@@ -360,6 +366,18 @@ export function markdownTypeOn(id: string): boolean {
   return !(md.disabled ?? []).includes(id);
 }
 
+// 左栏功能开关：权威在服务器 `features.disabled`（关闭的功能 id 列表）。
+export function disabledFeatures(): string[] {
+  return [...(cache.features?.disabled ?? [])];
+}
+export function featureOn(id: FeatureId): boolean {
+  return !disabledFeatures().includes(id);
+}
+export function saveDisabledFeatures(disabled: string[]): void {
+  const off = new Set(disabled);
+  setPref("features", { disabled: FEATURE_IDS.filter((id) => off.has(id)) });
+}
+
 // Markdown 总开关与语法类别各自保存，避免覆盖同步回来的另一格。
 export function saveMarkdown({ enabled, disabled }: { enabled?: boolean; disabled?: string[] } = {}): void {
   const patch: MarkdownPrefs = {};
@@ -434,6 +452,25 @@ export function saveTheme(theme: string): void {
 export function saveThemeStyle(style: ThemeStyle): void {
   setPref("theme_style", style);
   notifyThemeChanged();
+}
+
+// 液态玻璃（2026-12-15）：CSS 主题层由 html[data-liquid-glass="true"] 开关，
+// 只作用于按钮和按钮组；默认关闭，改变后立即生效，刷新/换设备由服务器偏好恢复。
+export function liquidGlassOn(): boolean {
+  return flagPref("liquid_glass", false);
+}
+
+export function applyLiquidGlass(on = liquidGlassOn()): void {
+  if (typeof document === "undefined") return;
+  const root = document.documentElement;
+  if (on) root.dataset.liquidGlass = "true";
+  else delete root.dataset.liquidGlass;
+}
+
+export function saveLiquidGlass(on: boolean): void {
+  const next = !!on;
+  setPref("liquid_glass", next);
+  applyLiquidGlass(next);
 }
 
 // —— 界面缩放 ——
@@ -606,6 +643,7 @@ function applyAll(): void {
   notifyThemeChanged();
   applyTextScale();
   applyFonts();
+  applyLiquidGlass();
 }
 
 // 共享 api 客户端：按 base 缓存 —— 组件与 App 拿的是同一个实例。
