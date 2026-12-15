@@ -143,6 +143,55 @@ test("切换会话时冷载入和缓存回访都有过渡，回访恢复原草�
   await expect(transcript).toHaveCSS("translate", "none");
 });
 
+test("模型面板切换分组时波纹留在触点，模型名与行内操作各自裁剪", async ({ page, request }, info) => {
+  const title = `模型波纹 ${info.project.name}`;
+  await importSession(request, title);
+  await page.route("**/api/v1/models", route => route.fulfill({ json: [
+    { provider: "dummy", provider_name: "本地示例", upstream_id: "dummy", name: "测试模型", thinking_levels: [] },
+  ] }));
+  await page.goto("/");
+  await selectSession(page, title);
+  await page.locator("#model-btn").click();
+  const panel = page.locator(".model-menu:not(.model-picker-enter-active)");
+  await expect(panel).toBeVisible();
+  // 暂停在同一帧测量，避免慢设备上读取时动画已结束。
+  await page.addStyleTag({ content: ".model-menu .md-ripple { animation-play-state: paused }" });
+  const tab = panel.getByRole("tab").nth(1);
+  const position = { x: 12, y: 15 };
+  if (info.project.use.hasTouch) await tab.tap({ position });
+  else await tab.click({ position });
+  await expect(tab).toHaveAttribute("aria-selected", "true");
+  const dot = tab.locator(":scope > .md-ripple-layer > .md-ripple");
+  const frame = await dot.evaluate(el => {
+    const layer = el.parentElement!;
+    const host = layer.parentElement!.getBoundingClientRect();
+    const clip = layer.getBoundingClientRect();
+    const wave = el.getAnimations()[0];
+    wave.currentTime = 100;
+    const circle = el.getBoundingClientRect();
+    wave.finish();
+    return {
+      x: circle.x + circle.width / 2 - host.x, y: circle.y + circle.height / 2 - host.y,
+      width: clip.width, expected: host.width, overflow: getComputedStyle(layer).overflow,
+      duration: wave.effect!.getTiming().duration,
+    };
+  });
+  expect(Math.abs(frame.x - position.x)).toBeLessThan(1);
+  expect(Math.abs(frame.y - position.y)).toBeLessThan(1);
+  expect(frame.width).toBe(frame.expected);
+  expect(frame.overflow).toBe("hidden");
+  expect(frame.duration).toBe(300);
+  await expect(tab.locator(".md-ripple-layer")).toHaveCount(0);
+  const row = panel.locator(".model-item").first();
+  await row.locator(".model-select").dispatchEvent("pointerdown");
+  await expect(row.locator(":scope > .md-ripple-layer")).toHaveCount(1);
+  await row.locator(".model-channel-inline").dispatchEvent("pointerdown");
+  await expect(row.locator(".model-channel-inline > .md-ripple-layer")).toHaveCount(1);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await panel.getByRole("tab").first().click();
+  await expect(panel.locator(".md-ripple-layer, .v-ripple__container")).toHaveCount(0);
+});
+
 test("手动换模型和切换会话时，模型胶囊伸缩且名称淡出淡入", async ({ page, request }, info) => {
   const first = `模型切换 ${info.project.name}`;
   const second = `模型回访 ${info.project.name}`;

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onScopeDispose, ref, useId, useTemplateRef, watch } from "vue";
 import { ClickOutside as vClickOutside } from "vuetify/directives";
-import { VBtn, VBtnToggle, VCard } from "vuetify/components";
+import { VBtn, VBtnToggle, VCard, VDefaultsProvider } from "vuetify/components";
 import { ICONS } from "../assets/icons.ts";
 import { useChatMenu } from "../composables/useChatMenu.ts";
 import { curModelLabelOf, filterModelGroups, groupModelChoices, parseModelKey } from "../utils/format.ts";
@@ -35,6 +35,8 @@ defineSlots<{
 }>();
 
 const pickerId = useId();
+// 面板里的原生按钮和 VBtn 共用按下反馈，避免叠加两种波纹。
+const pickerDefaults = { VBtn: { ripple: false } };
 const panelId = `${pickerId}-model-picker`;
 const groupPanelId = `${pickerId}-model-group-panel`;
 const listId = `${pickerId}-model-options`;
@@ -295,7 +297,7 @@ function onMenuEscape(event: KeyboardEvent): void {
 
 <template>
   <!-- 浮板随模型按钮向下展开。 -->
-  <span class="model-anchor" @keydown.esc="onMenuEscape">
+  <span class="model-anchor" data-ripple="delegated" @keydown.esc="onMenuEscape">
     <button
       :id="triggerId"
       ref="modelButtonEl"
@@ -324,6 +326,7 @@ function onMenuEscape(event: KeyboardEvent): void {
       </span>
       <svg class="model-caret" viewBox="0 0 10 6" aria-hidden="true"><path d="M0 0h10L5 6z" /></svg>
     </button>
+    <VDefaultsProvider :defaults="pickerDefaults">
     <Transition name="model-picker">
       <VCard v-if="modelOpen" :id="panelId" v-click-outside="outside" class="agent-menu model-menu" role="dialog" :aria-label="placeholder" @focusout="onFocusOut">
         <div class="model-menu-head">
@@ -400,7 +403,7 @@ function onMenuEscape(event: KeyboardEvent): void {
                 <div class="model-item-main" role="gridcell">
                   <ModelIcon :icon="m.icon" :brand="m.brand" />
                   <div class="model-item-copy">
-                    <button class="model-select" type="button" tabindex="-1" :title="`${m.channelLabel} / ${m.upstream_id || m.label}`">{{ m.label }}</button>
+                    <button class="model-select" data-ripple="parent" type="button" tabindex="-1" :title="`${m.channelLabel} / ${m.upstream_id || m.label}`">{{ m.label }}</button>
                     <span v-if="modelBrowse === 'owner' || m.group || (m.upstream_id && m.upstream_id !== m.label)" class="model-item-id">
                       <template v-if="(modelBrowse === 'owner' || m.group) && m.channelLabel">
                         <button class="model-channel-inline" type="button" :aria-label="`编辑渠道：${m.channelLabel}`"
@@ -433,5 +436,6 @@ function onMenuEscape(event: KeyboardEvent): void {
         </div>
       </VCard>
     </Transition>
+    </VDefaultsProvider>
   </span>
 </template>

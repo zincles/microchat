@@ -166,6 +166,14 @@ test("波纹：触点 → 圆（纯函数），委托安装一次，reduce 下�
   assert.equal(Math.round(spec.size), 220);  // 长边 100 * 2.2
   assert.equal(Math.round(spec.left), -100); // 10 - 110
   assert.equal(Math.round(spec.top), -90);   // 20 - 110
+  const row = new window.DOMRect(320, 140, 480, 48);
+  for (const [x, y] of [[240, 24], [5, 40], [472, 3]]) {
+    const fitted = rippleSpec(row, row.left + x, row.top + y, true);
+    const radius = fitted.size / 2;
+    assert.equal(fitted.left + radius, x);
+    assert.equal(fitted.top + radius, y);
+    assert.equal(radius, Math.max(...[0, 480].flatMap(cx => [0, 48].map(cy => Math.hypot(cx - x, cy - y)))));
+  }
   assert.ok(RIPPLE_SELECTOR.includes(".session-item"), "会话行没接波纹");
   assert.ok(RIPPLE_SELECTOR.includes("button"), "按钮没接波纹");
 
@@ -176,8 +184,8 @@ test("波纹：触点 → 圆（纯函数），委托安装一次，reduce 下�
   assert.match(ripple, /pointerdown/, "没有指针按下入口");
   assert.match(ripple, /prefers-reduced-motion/, "reduce 下没禁用");
   assert.match(css, /@keyframes md-ripple/, "没有波纹动画");
-  assert.match(css, /\.md-ripple-host \{[^}]*overflow:\s*hidden/, "波纹宿主没裁剪");
+  assert.match(css, /\[data-md-ripple-host\] \{[^}]*overflow:\s*hidden/, "波纹宿主没裁剪");
   assert.match(ripple, /md-ripple-layer/, "没有独立裁剪层");
-  assert.match(css, /\.md-ripple-host > \.md-ripple-layer \{[^}]*border-radius:\s*inherit/, "裁剪层没继承宿主圆角");
+  assert.match(css, /\.md-ripple-layer \{[^}]*border-radius:\s*inherit[^}]*overflow:\s*hidden/, "裁剪层没继承宿主圆角或未独立裁剪");
   assert.match(css, /prefers-reduced-motion[\s\S]{0,160}\.md-ripple/, "reduce 下没兜底");
 });

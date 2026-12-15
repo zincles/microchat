@@ -35,12 +35,22 @@
 .model-menu { left: 0; width: min(34em, calc(100vw - 2em)); min-width: 0; max-width: calc(100% + 5em); height: min(40em, calc(var(--vvh, 100dvh) - var(--chat-controls-h, var(--chat-nav-size)) - 2em)); max-height: none; display: flex; flex-direction: column; gap: 0.6em; font: inherit; }
 .agent-menu.model-menu { padding: 0; overflow: hidden; border-radius: var(--md-shape-md); box-shadow: var(--md-elev-3); scrollbar-gutter: auto; animation: none; }
 .model-menu-head { display: flex; align-items: center; gap: calc(var(--chat-space) / 2); flex: none; padding: var(--chat-space) 1em 0; }
-.model-picker-enter-active { transition: transform var(--md-dur-150) var(--md-ease-standard), opacity var(--md-dur-150) var(--md-ease-standard); }
-.model-picker-leave-active { pointer-events: none; transition: transform var(--md-dur-100) var(--md-ease-standard), opacity var(--md-dur-100) var(--md-ease-standard); }
+/* 进退共用同一条轨迹，关闭时让点击直接落到下层。 */
+.model-picker-enter-active, .model-picker-leave-active {
+  transition: opacity var(--md-dur-200) var(--md-ease-standard), transform var(--md-dur-200) var(--md-ease-standard);
+}
+#app :is(#chat-controls, .model-anchor) .model-menu.model-picker-leave-active { pointer-events: none; }
 .model-picker-enter-from, .model-picker-leave-to { opacity: 0; transform: translateY(calc(var(--chat-space) / -2)); }
+/* 扩散和淡出分开计时，宽行与小按钮都从触点起步，前段保持可见。 */
+.model-anchor .md-ripple { animation: model-press var(--md-dur-300) ease-out forwards; }
+@keyframes model-press {
+  35% { opacity: var(--md-state-pressed); }
+  to { transform: scale(1); opacity: 0; }
+}
 @media (prefers-reduced-motion: reduce) {
   .model-picker-enter-active, .model-picker-leave-active { transition: none; }
-  .model-picker-enter-from, .model-picker-leave-to { transform: none; }
+  .model-picker-enter-from, .model-picker-leave-to { opacity: 1; transform: none; }
+  .model-anchor :is(.model-group-tab, .model-item, .v-btn, .model-btn) { transition: none; }
 }
 .model-menu .model-item { min-height: var(--chat-control); padding: 0 0.25em 0 0.65em; border-radius: var(--md-shape-sm); }
 .model-menu .model-search { min-height: max(var(--chat-control), 2.4em); flex: none; }

@@ -1,4 +1,4 @@
-// 原生控件的按下反馈。Vuetify 按钮已经有 VRipple，不再叠加自绘波纹。
+// 默认只处理原生控件。显式关闭 VRipple 的混合控件区可以统一交给这里。
 // 一次事件委托；按下时从触点（键盘则从中心）扩散，结束后清理。
 //
 // 三条边界：
@@ -15,13 +15,14 @@ export interface RippleSpec {
   top: number;
 }
 
-// rippleSpec：触点（**视口坐标**）→ 圆的尺寸与相对宿主的左上角。
-// 尺寸取宿主长边的 2.2 倍：从触点扩散开能盖满整个控件。
-// ⚠ left/top 是**相对宿主**的：x 是 clientX，必须减掉 rect.left，否则圆会画到控件外面
-// （被 overflow: hidden 裁掉 ⇒ 看起来像"波纹没生效"）。
-export function rippleSpec(rect: DOMRect, x: number, y: number): RippleSpec {
-  const size = Math.max(rect.width, rect.height) * 2.2 || 40;
-  return { size, left: x - rect.left - size / 2, top: y - rect.top - size / 2 };
+// 用裁剪层的局部坐标。统一委托的控件扩散到最远角，避免宽行中心按下时过早铺满。
+export function rippleSpec(rect: DOMRect, x: number, y: number, fit = false): RippleSpec {
+  const localX = x - rect.left;
+  const localY = y - rect.top;
+  const size = fit
+    ? 2 * Math.hypot(Math.max(localX, rect.width - localX), Math.max(localY, rect.height - localY))
+    : Math.max(rect.width, rect.height) * 2.2 || 40;
+  return { size, left: localX - size / 2, top: localY - size / 2 };
 }
 
 // ensureLayer：给宿主一层**自己的裁剪层**（absolute inset 0 + border-radius: inherit + overflow hidden）。
@@ -39,15 +40,21 @@ function ensureLayer(host: Element): Element {
 }
 
 function spawn(host: Element, clientX: number, clientY: number): void {
-  host.classList.add("md-ripple-host");
+  // Vue 更新 active / sel 时会整串替换 class，独立属性才能一直保住定位和裁剪。
+  host.setAttribute("data-md-ripple-host", "");
   const layer = ensureLayer(host);
   // 坐标以**裁剪层**为准（inset: 0，等于宿主的 padding box）：宿主有边框时也不会偏。
   const rect = layer.getBoundingClientRect();
-  if (!rect.width || !rect.height) return;
+  function cleanup(): void {
+    if (layer.childElementCount) return;
+    layer.remove();
+    host.removeAttribute("data-md-ripple-host");
+  }
+  if (!rect.width || !rect.height) return cleanup();
   // 同一个宿主上只留最新的一枚（快速连点不叠成一坨）。
   const old = layer.querySelector(".md-ripple");
   if (old) old.remove();
-  const spec = rippleSpec(rect, clientX, clientY);
+  const spec = rippleSpec(rect, clientX, clientY, !!host.closest('[data-ripple="delegated"]'));
   const dot = document.createElement("span");
   dot.className = "md-ripple";
   dot.setAttribute("aria-hidden", "true");
@@ -55,7 +62,13 @@ function spawn(host: Element, clientX: number, clientY: number): void {
   dot.style.height = `${spec.size}px`;
   dot.style.left = `${spec.left}px`;
   dot.style.top = `${spec.top}px`;
-  dot.addEventListener("animationend", () => dot.remove(), { once: true });
+  const finish = () => {
+    if (dot.parentElement !== layer) return;
+    dot.remove();
+    cleanup();
+  };
+  dot.addEventListener("animationend", finish, { once: true });
+  dot.addEventListener("animationcancel", finish, { once: true });
   layer.appendChild(dot);
 }
 
@@ -63,9 +76,12 @@ type RippleRoot = Document | HTMLElement;
 
 function rippleHost(target: EventTarget | null): HTMLElement | null {
   const el = target as Element | null;
-  if (el?.closest?.(".v-btn, input, textarea, select")) return null;
-  const host = el?.closest?.<HTMLElement>(RIPPLE_SELECTOR);
-  return host && !host.matches(':disabled, [aria-disabled="true"]') ? host : null;
+  if (el?.closest?.("input, textarea, select")) return null;
+  const button = el?.closest?.(".v-btn");
+  if (button && !button.closest('[data-ripple="delegated"]')) return null;
+  let host = el?.closest?.<HTMLElement>(RIPPLE_SELECTOR);
+  if (host?.dataset.ripple === "parent") host = host.parentElement?.closest<HTMLElement>(RIPPLE_SELECTOR);
+  return host && !host.matches(':disabled, [aria-disabled="true"], .v-btn--loading') ? host : null;
 }
 
 // installRipple：挂载后安装一次。

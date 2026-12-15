@@ -36,7 +36,7 @@ test("渠道组聚合同款模型并保留实际渠道，解散后渠道回到�
     const openSettings = async () => {
       await openSidebar();
       await page.getByRole("button", { name: "设置", exact: true }).click();
-      await page.getByRole("button", { name: /^渠道与模型规则/ }).click();
+      await page.getByRole("button", { name: "查看渠道列表", exact: true }).click();
     };
     await openSidebar();
     await page.getByRole("button", { name: title, exact: true }).click();

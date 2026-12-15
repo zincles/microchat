@@ -90,7 +90,7 @@ body.theme-changing *::after {
   color: var(--md-on-surface-variant);
 }
 #app .v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) :is(.session-mode-tabs, .model-browse) .v-btn--active { color: var(--md-on-surface); }
-.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) :is(.session-mode-tabs, .model-browse) :is(.v-btn--active > .v-btn__overlay, .v-ripple__container) { display: none; }
+.v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) :is(.session-mode-tabs, .model-browse) :is(.v-btn--active > .v-btn__overlay, .v-ripple__container, .md-ripple-layer) { display: none; }
 .v-application:is(.v-theme--miuix-light, .v-theme--miuix-dark) #context-workspace :is(.context-tabs, .compact-subtabs) {
   width: calc(100% - 2 * var(--chat-inset));
   max-width: calc(var(--tab-count) * 9em);
