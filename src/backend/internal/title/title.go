@@ -276,7 +276,8 @@ func (s *Service) generate(ctx context.Context, session model.Session, stop cont
 	// 模板 + 追加段：**与压缩同一个拼装**（`abilities.AssemblePrompt`）——
 	// 从前这里是裸 `abilities.Template`，于是编辑器让你给 title 挑段、这一发却一个字都不拼（静默无效）。
 	template := abilities.AssemblePrompt(setting, abilities.Title, agents)
-	renderedTemplate := macro.Render(template, values)
+	renderedTemplate := abilities.RenderPrompt(template, abilities.Title, values,
+		abilities.PlaceholderValues{SystemTime: time.Now().Format(time.RFC3339)})
 	wire := providers.ForModel(backend.Provider, modelID, s.Store.ModelRoute)
 	completion, err := providers.NewClient(wire).WithCallLog(string(task.KindTitle), s.Store.RecordCallLog).Complete(ctx, wire, providers.Request{
 		Model: modelID,

@@ -361,8 +361,9 @@ func summaryByID(summaries []model.Summary, id string) (model.Summary, bool) {
 type prepared struct {
 	session model.Session
 	*generationSettings
-	span     span
-	material string
+	span             span
+	renderedTemplate string
+	material         string
 	// stateSection：材料里附的那份"算到区间末的状态"（渲染好的文本；空 = 一个变量都没有 ⇒ 不附）。
 	// 取料时就算好（那时手里有消息快照与生效提示词），调用期间不再碰库。
 	stateSection string
@@ -409,7 +410,8 @@ type generationSettings struct {
 	channel          providers.Provider
 	model            string
 	promptVersion    int64
-	renderedTemplate string
+	template         string
+	systemTime       string
 	local            string
 	macros           map[string]string
 	tokenizerRatio   float64
@@ -448,7 +450,8 @@ func (s *Service) prepareGeneration(session model.Session, loaded compactConfig)
 		channel:          providers.ForModel(backend.Provider, modelID, s.Store.ModelRoute),
 		model:            modelID,
 		promptVersion:    abilities.PromptVersion(template),
-		renderedTemplate: macro.Render(template, values),
+		template:         template,
+		systemTime:       time.Now().Format(time.RFC3339),
 		local:            local,
 		macros:           values,
 		tokenizerRatio:   ratio,
@@ -499,10 +502,20 @@ func newPrepared(session model.Session, settings *generationSettings, resolved s
 	} else {
 		material = materialOf(resolved.Messages, cleaned)
 	}
+	renderedTemplate := abilities.RenderPrompt(settings.template, abilities.Compact, settings.macros, abilities.PlaceholderValues{
+		SystemTime: settings.systemTime, StateBefore: before, StateAfter: after,
+		Range: rangeLabel(resolved.Begin, resolved.End), Blocks: strconv.Itoa(resolved.Blocks),
+	})
 	return prepared{
-		session: session, generationSettings: settings, span: resolved, requested: requested,
+		session: session, generationSettings: settings, span: resolved, renderedTemplate: renderedTemplate,
 		stateBefore: before, stateSection: after, material: macro.Render(material, settings.macros),
+		requested: requested,
 	}
+}
+
+// rangeLabel：能力提示词里的 range 占位符（1-based 消息序号，闭区间）。
+func rangeLabel(begin, end int) string {
+	return fmt.Sprintf("第 %d–%d 条", begin+1, end+1)
 }
 
 // requestedBlocks：面板上那个"压 N 个块"（区间入口就是区间里实际几块）。

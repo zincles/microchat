@@ -955,6 +955,7 @@ Mermaid chunk 在首次渲染时向已通过 Cookie 校验的网页入口请求�
   `enabled: false` = 这份人格拒绝压缩（明说不做，不是降级）。
 - 与会话 Agent 的三条硬边界：① 产出永不进历史/树/变量（落库由调用方决定，如摘要走 `store.RecordSummary`）；② 提示词永不进会话的系统提示词；③ **失败不阻塞任何一轮**。
 - `prompt_version` = `sha256(生效模板)` 十六进制前 8 位（改一个字就变，别手写版本号；列是 INTEGER ⇒ 取 32 位那一截）。
+- **能力提示词占位符**（2026-12-16）：系统提示词里可用的白名单按能力固定 —— `title` 只有 `{{system_time}}`；`compact` 还有 `{{state_before}}`、`{{state_after}}`、`{{range}}`、`{{blocks}}`。值：`system_time` 是调用时 RFC3339 时间；状态值是渲染好的 `<current_state>`（无状态为空串）；`range` 是 `第 a–b 条`（1-based 闭区间）；`blocks` 是十进制块数。`abilities.RenderPrompt` 只做一次白名单替换，值里的 `{{…}}` 不再展开，未知宏与会话展示宏（`user_name` 等）照旧；不走酒馆控制宏。`prompt_version` 仍按替换前的生效模板算。
 - **Agent 的导出导入（卡带，2026-10-11 用户定）**：卡带 = **agent 自己 + 它引用到的用户段**（id + 原文）——
   结构照旧按 id 引用（**不拼平**）：段随卡带走 ⇒ 零依赖，导进去还能继续组合、编辑。
   形状 `{version: 5, agent:{name, description?, system_prompt(base), segments(id 列表), first_message, alternate_greetings?, default_model?, abilities, prepend_state}, segments:[{id,text}]}`；
@@ -963,7 +964,7 @@ Mermaid chunk 在首次渲染时向已通过 Cookie 校验的网页入口请求�
   同 id 不同文本时也以本地为准）；没有 ⇒ 建它并打上 **`imported: true`**（来源标记，界面显示「导入」徽标；
   记的是"从哪来"，编辑不清标）。v1 老卡带（提示词已拼平、无 segments 数组）照样能导。
   **不另开路由**：拼/拆在客户端（`utils/cartridge.ts`），落库用现有 `POST /segments` + `POST /agents` ✓。
-- ST 控制宏在 `src/backend/internal/template` 求值，能力提示词中拟议的时间与压缩区间占位符另列于 [TODO.md](docs/TODO.md)。
+- ST 控制宏在 `src/backend/internal/template` 求值；能力提示词占位符只在 `abilities.RenderPrompt` 按白名单单次替换，两者不混用。
 
 ## 数据模型
 

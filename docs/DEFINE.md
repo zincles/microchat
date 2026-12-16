@@ -323,6 +323,7 @@ DELETE 体里带回 `last_deleted_message_id` ✓，服务端核对它仍是最�
   ② **失败的处理永远在调用方** ✓（能力自己不吞错、不重试 ✓）：总结失败 ⇒ 那一轮压缩失败 ✓（会话不动 ✓）；
   起标题失败 ⇒ 名字先空着 ✓（下次再来 ✓）。
 - **`prompt_version`** ✓：`sha256(**生效模板**)[:8]` ✓，每次调用连带写进那行记录 ✓（`summaries.prompt_version` ✓：**换个 agent 或改一句话，指纹就变** ✓ —— 算的地方也只有一处 ✓ `abilities.PromptVersion` ✓）。
+- **能力提示词占位符** ✓（2026-12-16）：`title` 只认 `{{system_time}}`；`compact` 认 `{{system_time}}`、`{{state_before}}`、`{{state_after}}`、`{{range}}`、`{{blocks}}`。值分别为 RFC3339 时间、渲染后的 `<current_state>`（无状态为空串）、`第 a–b 条`（1-based 闭区间）、十进制块数。白名单单次替换，值内宏不递归，未知宏与会话展示宏照旧，不混入酒馆控制宏；`prompt_version` 按替换前模板算。
 - **只列真会做的** ✗：`compact`（压缩/总结）✓、`title`（起标题）✓ 两个**已落地** ✓；传统 Agent 的 `judge`（JEV 判断）**已彻底删除** ✓
   —— `judge.Service` 与 `abilities.judge` 开关都不存在了；JEV 改成 Flow 的 `judge` 节点（`internal/judge.Evaluate` + `task.KindJudgement`）。
   老 `agents.json` 里写着 `"judge": {…}` 现在按未知能力报错；
