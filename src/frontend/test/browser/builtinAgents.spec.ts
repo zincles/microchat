@@ -38,7 +38,7 @@ test("内置助手的隐藏与复制保留已有会话和未发送文字", async
   await settings.goto("/");
   await openSidebar(settings);
   await settings.getByRole("button", { name: "设置", exact: true }).click();
-  await settings.getByRole("button", { name: "智能体", exact: true }).click();
+  await settings.getByRole("button", { name: /^智能体：/ }).click();
   await settings.getByRole("button", { name: "内置助手", exact: true }).click();
   const panel = settings.getByRole("dialog", { name: "内置助手" });
   const toggle = panel.getByRole("switch", { name: "启用 RolePlayer" });

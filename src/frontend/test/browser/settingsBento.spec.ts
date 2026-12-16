@@ -25,6 +25,9 @@ test("设置概览收起渠道入口，全部设置保留完整目录、搜索�
   const expectedModels = providers.reduce((sum, provider) => sum + provider.models.length, 0);
   const expectedAgents = agents.agents.filter(agent => !agent.hidden).length;
   const expectedSegments = agents.segments?.length ?? 0;
+  // 同一临时服务上的其他用例会新增渠道/智能体；概览计数按本用例开始时的快照核对。
+  await page.route("**/api/v1/providers", route => route.fulfill({ json: providers }));
+  await page.route("**/api/v1/agents", route => route.fulfill({ json: agents }));
   const statusRequests: string[] = [];
   page.on("request", request => {
     if (request.url().endsWith("/api/v1/system/status")) statusRequests.push(request.url());
@@ -77,8 +80,9 @@ test("设置概览收起渠道入口，全部设置保留完整目录、搜索�
   await expect(overview.getByRole("group", { name: "今日 Token，暂未统计" })).not.toContainText(/—|\bM\b/);
   await expect(overview.getByRole("group", { name: "今日成本，暂未统计" })).not.toContainText(/—|\$/);
   await expect(home.getByRole("button", { name: /^(智能体|提示词片段|外观与输入|性能)$/ })).toHaveCount(0);
+  const modelCard = overview.getByRole("button", { name: "查看渠道列表" });
   await expect(overview.getByText("模型数", { exact: true })).toBeVisible();
-  await expect(overview.getByText(expectedModels.toLocaleString("zh-CN"), { exact: true })).toBeVisible();
+  await expect(modelCard.getByText(expectedModels.toLocaleString("zh-CN"), { exact: true })).toBeVisible();
   await expect(overview.getByText(`供应商：${providers.length.toLocaleString("zh-CN")} 个`, { exact: true })).toBeVisible();
   await expect(overview.getByRole("group", { name: "今日 Token，暂未统计" })).toBeVisible();
   await expect(overview.getByRole("group", { name: "今日成本，暂未统计" })).toBeVisible();

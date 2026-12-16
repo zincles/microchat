@@ -185,8 +185,12 @@ test("模型面板切换分组时波纹留在触点，模型名与行内操作�
   const row = panel.locator(".model-item").first();
   await row.locator(".model-select").dispatchEvent("pointerdown");
   await expect(row.locator(":scope > .md-ripple-layer")).toHaveCount(1);
+  await row.evaluate(el => el.getAnimations({ subtree: true }).forEach(animation => animation.finish()));
+  await expect(row.locator(":scope > .md-ripple-layer")).toHaveCount(0);
   await row.locator(".model-channel-inline").dispatchEvent("pointerdown");
   await expect(row.locator(".model-channel-inline > .md-ripple-layer")).toHaveCount(1);
+  await row.evaluate(el => el.getAnimations({ subtree: true }).forEach(animation => animation.finish()));
+  await expect(row.locator(".model-channel-inline > .md-ripple-layer")).toHaveCount(0);
   await page.emulateMedia({ reducedMotion: "reduce" });
   await panel.getByRole("tab").first().click();
   await expect(panel.locator(".md-ripple-layer, .v-ripple__container")).toHaveCount(0);
@@ -238,6 +242,7 @@ test("手动换模型和切换会话时，模型胶囊伸缩且名称淡出淡�
   const tab = page.getByRole("tab", { name: "聊天", exact: true });
   await expect(button).toHaveAttribute("title", new RegExp(`^${short}｜`));
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  await expect.poll(() => button.evaluate(el => el.getAnimations().length)).toBe(0);
   const width = () => button.evaluate(el => (el as HTMLButtonElement).offsetWidth);
   const start = await width();
   const tabLeft = await tab.evaluate(el => (el as HTMLElement).offsetLeft);
@@ -274,7 +279,7 @@ test("手动换模型和切换会话时，模型胶囊伸缩且名称淡出淡�
   await page.emulateMedia({ reducedMotion: "reduce" });
   await selectSession(page, first);
   await expect(button).toHaveAttribute("title", `${long}｜改当前会话的模型`);
-  await expect(button.locator(".model-btn-label")).toHaveCSS("white-space", "nowrap");
+  await expect(button.locator(".model-btn-label:visible")).toHaveCSS("white-space", "nowrap");
   expect(await button.evaluate(el => el.getAnimations().length)).toBe(0);
 });
 
