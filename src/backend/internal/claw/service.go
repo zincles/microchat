@@ -55,6 +55,8 @@ type Update struct {
 	ScheduleEnabled *bool
 	ScheduleMinutes *int
 	WakePrompt      *string
+	PromptTemplate  *string
+	ResetSchedule   *bool
 }
 
 func (s *Service) List() ([]model.Claw, error) {
@@ -191,6 +193,17 @@ func (s *Service) Update(id string, patch Update) (model.Claw, error) {
 			return model.Claw{}, err
 		}
 	}
+	if patch.PromptTemplate != nil {
+		template := *patch.PromptTemplate
+		if len([]rune(template)) > MaxPromptTemplateRunes {
+			return model.Claw{}, store.InvalidError(fmt.Sprintf("Claw 系统提示词模板最多 %d 个字符", MaxPromptTemplateRunes))
+		}
+		if strings.TrimSpace(template) == "" {
+			claw.PromptTemplate = ""
+		} else {
+			claw.PromptTemplate = template
+		}
+	}
 	now := time.Now().UnixMilli()
 	previousEnabled, previousMinutes, previousNext := claw.ScheduleEnabled, claw.ScheduleMinutes, claw.NextWakeAt
 	if patch.ScheduleEnabled != nil {
@@ -202,17 +215,18 @@ func (s *Service) Update(id string, patch Update) (model.Claw, error) {
 		}
 		claw.ScheduleMinutes = *patch.ScheduleMinutes
 	}
+	resetSchedule := patch.ResetSchedule != nil && *patch.ResetSchedule
 	var nextWake *int64
 	if !claw.ScheduleEnabled {
 		claw.NextWakeAt = 0
 		nextWake = &claw.NextWakeAt
-	} else if !previousEnabled || previousMinutes != claw.ScheduleMinutes || previousNext == 0 {
+	} else if resetSchedule || !previousEnabled || previousMinutes != claw.ScheduleMinutes || previousNext == 0 {
 		claw.NextWakeAt = now + int64(claw.ScheduleMinutes)*60_000
 		nextWake = &claw.NextWakeAt
 	}
 	claw.UpdatedAt = now
 	if err := s.Store.UpdateClawSettings(claw.ID, claw.Name, claw.Description, claw.ScheduleEnabled,
-		claw.ScheduleMinutes, claw.WakePrompt, nextWake, claw.UpdatedAt); err != nil {
+		claw.ScheduleMinutes, claw.WakePrompt, claw.PromptTemplate, nextWake, claw.UpdatedAt); err != nil {
 		return model.Claw{}, err
 	}
 	updated, err := s.Get(id)
@@ -265,8 +279,8 @@ func (s *Service) sessionFor(claw *model.Claw) (*model.Session, error) {
 	return session, nil
 }
 
-// preparedSession：在隐藏会话原有系统提示词后附加工作区里的 AGENTS.md / MEMORY.md。
-// 只服务本次调用，不写回 sessions，因而工作区改动下一次唤醒就会生效。
+// preparedSession：按 Claw 的提示词模板渲染本次系统提示词（含 base prompt 与工作区文件占位符）。
+// 只服务本次调用，不写回 sessions，因而模板和工作区改动下一次唤醒就会生效。
 func (s *Service) preparedSession(claw *model.Claw) (*model.Session, error) {
 	session, err := s.sessionFor(claw)
 	if err != nil {
@@ -278,37 +292,16 @@ func (s *Service) preparedSession(claw *model.Claw) (*model.Session, error) {
 		return session, nil
 	}
 	base, _ := state.ResolveSystemPrompt(*session, agents)
-	extra := s.workspaceContext(claw.ID)
-	if extra == "" {
-		return session, nil
+	rendered, warnings := s.renderPromptTemplate(claw, claw.PromptTemplate, base)
+	for _, warning := range warnings {
+		logx.Warnf("Claw %s 系统提示词模板：%s", shortID(claw.ID), warning)
+	}
+	if strings.TrimSpace(rendered) == "" {
+		rendered = base
 	}
 	copySession := *session
-	copySession.SystemPrompt = strings.TrimSpace(base) + "\n\n# Claw 工作区\n" + extra
+	copySession.SystemPrompt = rendered
 	return &copySession, nil
-}
-
-func (s *Service) workspaceContext(id string) string {
-	var builder strings.Builder
-	for _, name := range []string{"AGENTS.md", "MEMORY.md"} {
-		file, err := s.ReadFile(id, name)
-		if err != nil {
-			continue
-		}
-		text := strings.TrimSpace(file.Content)
-		if text == "" {
-			continue
-		}
-		runes := []rune(text)
-		if len(runes) > 12000 {
-			text = string(runes[:12000]) + "\n…（已截断）"
-		}
-		builder.WriteString("\n## ")
-		builder.WriteString(name)
-		builder.WriteString("\n")
-		builder.WriteString(text)
-		builder.WriteString("\n")
-	}
-	return strings.TrimSpace(builder.String())
 }
 
 // Send 把 Web 聊天的消息送进 Claw 的隐藏会话。

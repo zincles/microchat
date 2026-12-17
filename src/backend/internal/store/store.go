@@ -157,6 +157,7 @@ func (s *Store) ensureClaws() error {
 		schedule_enabled INTEGER NOT NULL DEFAULT 0,
 		schedule_minutes INTEGER NOT NULL DEFAULT 60,
 		wake_prompt      TEXT NOT NULL DEFAULT '',
+		prompt_template  TEXT NOT NULL DEFAULT '',
 		next_wake_at     INTEGER NOT NULL DEFAULT 0,
 		last_wake_at     INTEGER NOT NULL DEFAULT 0,
 		webhook_token    TEXT NOT NULL UNIQUE,
@@ -164,6 +165,16 @@ func (s *Store) ensureClaws() error {
 		updated_at       INTEGER NOT NULL
 	)`); err != nil {
 		return err
+	}
+	var hasPromptTemplate int
+	if err := s.db.QueryRow(
+		"SELECT COUNT(*) FROM pragma_table_info('claws') WHERE name = 'prompt_template'").Scan(&hasPromptTemplate); err != nil {
+		return err
+	}
+	if hasPromptTemplate == 0 {
+		if _, err := s.db.Exec("ALTER TABLE claws ADD COLUMN prompt_template TEXT NOT NULL DEFAULT ''"); err != nil {
+			return err
+		}
 	}
 	if _, err := s.db.Exec(`CREATE TABLE IF NOT EXISTS claw_runs (
 		id         TEXT PRIMARY KEY,

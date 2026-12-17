@@ -7,13 +7,13 @@ import (
 	"microchat/internal/model"
 )
 
-const clawColumns = "id, name, description, session_id, provider, model, agent_id, schedule_enabled, schedule_minutes, wake_prompt, next_wake_at, last_wake_at, webhook_token, created_at, updated_at"
+const clawColumns = "id, name, description, session_id, provider, model, agent_id, schedule_enabled, schedule_minutes, wake_prompt, prompt_template, next_wake_at, last_wake_at, webhook_token, created_at, updated_at"
 
 func scanClaw(row scanner) (model.Claw, error) {
 	var claw model.Claw
 	var enabled int
 	err := row.Scan(&claw.ID, &claw.Name, &claw.Description, &claw.SessionID, &claw.Provider, &claw.Model,
-		&claw.AgentID, &enabled, &claw.ScheduleMinutes, &claw.WakePrompt, &claw.NextWakeAt, &claw.LastWakeAt,
+		&claw.AgentID, &enabled, &claw.ScheduleMinutes, &claw.WakePrompt, &claw.PromptTemplate, &claw.NextWakeAt, &claw.LastWakeAt,
 		&claw.WebhookToken, &claw.CreatedAt, &claw.UpdatedAt)
 	claw.ScheduleEnabled = enabled != 0
 	return claw, err
@@ -63,10 +63,10 @@ func (s *Store) CreateClaw(claw model.Claw) error {
 		enabled = 1
 	}
 	_, err := s.db.Exec(`INSERT INTO claws (`+clawColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		claw.ID, claw.Name, claw.Description, claw.SessionID, claw.Provider, claw.Model, claw.AgentID,
-		enabled, claw.ScheduleMinutes, claw.WakePrompt, claw.NextWakeAt, claw.LastWakeAt, claw.WebhookToken,
-		claw.CreatedAt, claw.UpdatedAt)
+		enabled, claw.ScheduleMinutes, claw.WakePrompt, claw.PromptTemplate, claw.NextWakeAt, claw.LastWakeAt,
+		claw.WebhookToken, claw.CreatedAt, claw.UpdatedAt)
 	return err
 }
 
@@ -80,7 +80,7 @@ func (s *Store) TouchClawLastWake(id string, at int64) error {
 
 // UpdateClawSettings 只更新配置；nextWakeAt 为 nil 时保留调度器当前的下次唤醒时间。
 // 最近唤醒时间由 TouchClawLastWake / AdvanceClawWake 单独维护。
-func (s *Store) UpdateClawSettings(id, name, description string, enabled bool, minutes int, wakePrompt string, nextWakeAt *int64, updatedAt int64) error {
+func (s *Store) UpdateClawSettings(id, name, description string, enabled bool, minutes int, wakePrompt, promptTemplate string, nextWakeAt *int64, updatedAt int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	enabledValue := 0
@@ -92,8 +92,8 @@ func (s *Store) UpdateClawSettings(id, name, description string, enabled bool, m
 		next = *nextWakeAt
 	}
 	result, err := s.db.Exec(`UPDATE claws SET name = ?, description = ?, schedule_enabled = ?, schedule_minutes = ?,
-		wake_prompt = ?, next_wake_at = COALESCE(?, next_wake_at), updated_at = ? WHERE id = ?`,
-		name, description, enabledValue, minutes, wakePrompt, next, updatedAt, id)
+		wake_prompt = ?, prompt_template = ?, next_wake_at = COALESCE(?, next_wake_at), updated_at = ? WHERE id = ?`,
+		name, description, enabledValue, minutes, wakePrompt, promptTemplate, next, updatedAt, id)
 	if err != nil {
 		return err
 	}

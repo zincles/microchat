@@ -130,6 +130,8 @@ export type {
 export type {
   Claw,
   ClawFileContent,
+  ClawPromptPlaceholder,
+  ClawPromptView,
   ClawRun,
   ClawWorkspaceFile,
   CreateClawRequest,

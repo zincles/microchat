@@ -51,7 +51,7 @@ import type {
   UpdateSecurityRequest,
   UpdateSegmentRequest,
 } from "./config.ts";
-import type { Claw, ClawFileContent, ClawRun, ClawWorkspaceFile, CreateClawRequest, UpdateClawRequest } from "./claw.ts";
+import type { Claw, ClawFileContent, ClawPromptView, ClawRun, ClawWorkspaceFile, CreateClawRequest, UpdateClawRequest } from "./claw.ts";
 import type { FlowGraph, FlowRunTrace, FlowTestResult } from "./flow.ts";
 import type { CreateImageRequest, ImageJob, ImagePage } from "./image.ts";
 import type {
@@ -364,6 +364,9 @@ export function createApi({ base, fetchFn = fetch }: CreateApiOptions) {
       call<ClawWorkspaceFile>("POST", `/claws/${enc(id)}/workspace-dirs/${encPath(path)}`, {}),
     renameClawPath: (id: string, path: string, newPath: string) =>
       call<{ path: string }>("POST", `/claws/${enc(id)}/workspace-rename`, { path, new_path: newPath }),
+    getClawPrompt: (id: string) => call<ClawPromptView>("GET", `/claws/${enc(id)}/prompt`),
+    previewClawPrompt: (id: string, template: string) =>
+      call<ClawPromptView>("POST", `/claws/${enc(id)}/prompt/preview`, { template }),
     listSessions: () => call<SessionView[]>("GET", "/sessions"),
     agentsSnapshot,
     liveHeartbeat: (clientId: string) =>

@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"microchat/internal/claw"
 	"microchat/internal/config"
 	"microchat/internal/model"
 )
@@ -327,6 +329,102 @@ func TestClawWorkspaceManagerOperations(t *testing.T) {
 	if got := call(server, http.MethodGet, "/api/v1/claws/"+claw.ID+"/workspace", ""); got.Code != http.StatusOK {
 		t.Fatalf("列表接口失败：%d", got.Code)
 	}
+}
+
+func TestClawPromptTemplateAndPreview(t *testing.T) {
+	received := make(chan string, 1)
+	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		select {
+		case received <- string(body):
+		default:
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"))
+	}))
+	defer stub.Close()
+	st, paths := newTestStore(t)
+	if err := config.SaveJSON(paths.Config("config.json"), map[string]any{
+		"server":   map[string]any{"refresh_models_on_start": false},
+		"defaults": map[string]any{"provider": "stub", "model": "m", "agent": "default"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.SaveJSON(paths.Config("providers.json"), mustJSON(t,
+		`{"providers":[{"id":"stub","vendor":"custom","base_url":"`+stub.URL+`","identity":"bare"}]}`)); err != nil {
+		t.Fatal(err)
+	}
+	server := newTestServer(t, st, paths)
+	clawValue := decodeBody[model.Claw](t, call(server, http.MethodPost, "/api/v1/claws", `{"name":"模板测试"}`))
+
+	defaultView := decodeBody[claw.PromptView](t, call(server, http.MethodGet, "/api/v1/claws/"+clawValue.ID+"/prompt", ""))
+	if !strings.Contains(defaultView.Template, "{{base_prompt}}") || !strings.Contains(defaultView.Rendered, "# Claw 工作区") {
+		t.Fatalf("默认提示词模板/预览不对：%+v", defaultView)
+	}
+	if len(defaultView.Placeholders) == 0 {
+		t.Fatal("提示词预览应返回可用占位符")
+	}
+
+	if got := call(server, http.MethodPut, "/api/v1/claws/"+clawValue.ID+"/workspace/notes.md", `{"content":"笔记正文"}`); got.Code != http.StatusOK {
+		t.Fatalf("写 notes.md 失败：%d %s", got.Code, got.Body.String())
+	}
+	if got := call(server, http.MethodPut, "/api/v1/claws/"+clawValue.ID+"/workspace/AGENTS.md", `{"content":"AGENT内容"}`); got.Code != http.StatusOK {
+		t.Fatalf("写 AGENTS.md 失败：%d %s", got.Code, got.Body.String())
+	}
+
+	draft := "NAME={{claw_name}}\nBASE={{base_prompt}}\nAGENTS={{AGENTS.md}}\nNOTE={{workspace:notes.md}}\nTREE={{workspace_tree}}\nMISS={{workspace:none.md}}\nUNK={{nope}}\nUSER={{user_name}}"
+	draftView := decodeBody[claw.PromptView](t, call(server, http.MethodPost, "/api/v1/claws/"+clawValue.ID+"/prompt/preview",
+		`{"template":`+mustStringJSON(t, draft)+`}`))
+	for _, want := range []string{"NAME=模板测试", "NOTE=笔记正文", "AGENTS=AGENT内容", "notes.md", "USER=你", "UNK={{nope}}"} {
+		if !strings.Contains(draftView.Rendered, want) {
+			t.Fatalf("草稿预览缺少 %q：%s", want, draftView.Rendered)
+		}
+	}
+	warnings := strings.Join(draftView.Warnings, "\n")
+	if !strings.Contains(warnings, "none.md") || !strings.Contains(warnings, "nope") {
+		t.Fatalf("草稿预览缺少缺失文件/未知占位符告警：%+v", draftView.Warnings)
+	}
+
+	patched := call(server, http.MethodPatch, "/api/v1/claws/"+clawValue.ID,
+		`{"prompt_template":`+mustStringJSON(t, draft)+`}`)
+	if patched.Code != http.StatusOK {
+		t.Fatalf("保存提示词模板失败：%d %s", patched.Code, patched.Body.String())
+	}
+	if got := decodeBody[model.Claw](t, patched); got.PromptTemplate != draft {
+		t.Fatalf("保存后的提示词模板不对：%q", got.PromptTemplate)
+	}
+
+	if sent := call(server, http.MethodPost, "/api/v1/claws/"+clawValue.ID+"/messages", `{"content":"你好"}`); sent.Code != http.StatusAccepted {
+		t.Fatalf("发消息失败：%d %s", sent.Code, sent.Body.String())
+	}
+	waitClawIdle(t, server, clawValue.SessionID)
+	select {
+	case body := <-received:
+		for _, want := range []string{"NAME=模板测试", "AGENTS=AGENT内容", "NOTE=笔记正文", "You are a helpful assistant.", "UNK={{nope}}"} {
+			if !strings.Contains(body, want) {
+				t.Fatalf("上游请求缺少 %q：%s", want, body)
+			}
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("上游没有收到请求")
+	}
+
+	if cleared := call(server, http.MethodPatch, "/api/v1/claws/"+clawValue.ID, `{"prompt_template":""}`); cleared.Code != http.StatusOK {
+		t.Fatalf("清空提示词模板失败：%d %s", cleared.Code, cleared.Body.String())
+	}
+	resetView := decodeBody[claw.PromptView](t, call(server, http.MethodGet, "/api/v1/claws/"+clawValue.ID+"/prompt", ""))
+	if resetView.Template != claw.DefaultPromptTemplate {
+		t.Fatalf("空模板应回落默认模板：%q", resetView.Template)
+	}
+}
+
+func mustStringJSON(t *testing.T, value string) string {
+	t.Helper()
+	data, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
 }
 
 func TestClawWebhookIsTheOnlyExemptPath(t *testing.T) {

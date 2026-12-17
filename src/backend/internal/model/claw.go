@@ -12,6 +12,7 @@ type Claw struct {
 	ScheduleEnabled bool   `json:"schedule_enabled"`
 	ScheduleMinutes int    `json:"schedule_minutes"`
 	WakePrompt      string `json:"wake_prompt"`
+	PromptTemplate  string `json:"prompt_template"`
 	NextWakeAt      int64  `json:"next_wake_at"`
 	LastWakeAt      int64  `json:"last_wake_at"`
 	WebhookToken    string `json:"webhook_token"`

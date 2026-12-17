@@ -73,6 +73,8 @@ func New(st *store.Store, paths config.Paths, chatService *chat.Service,
 	s.mux.HandleFunc("DELETE /api/v1/claws/{claw_id}/workspace/{path...}", s.deleteClawPath)
 	s.mux.HandleFunc("POST /api/v1/claws/{claw_id}/workspace-dirs/{path...}", s.createClawDir)
 	s.mux.HandleFunc("POST /api/v1/claws/{claw_id}/workspace-rename", s.renameClawPath)
+	s.mux.HandleFunc("GET /api/v1/claws/{claw_id}/prompt", s.getClawPrompt)
+	s.mux.HandleFunc("POST /api/v1/claws/{claw_id}/prompt/preview", s.previewClawPrompt)
 	s.mux.HandleFunc("POST /api/v1/claws/{claw_id}/webhook", s.clawWebhook)
 	s.mux.HandleFunc("POST /api/v1/live/heartbeat", s.liveHeartbeat)
 	s.mux.HandleFunc("GET /api/v1/live/events", s.live.ServeEvents)

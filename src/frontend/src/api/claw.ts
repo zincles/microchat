@@ -9,6 +9,7 @@ export interface Claw {
   schedule_enabled: boolean;
   schedule_minutes: number;
   wake_prompt: string;
+  prompt_template: string;
   next_wake_at: number;
   last_wake_at: number;
   webhook_token: string;
@@ -51,4 +52,19 @@ export interface UpdateClawRequest {
   schedule_enabled?: boolean;
   schedule_minutes?: number;
   wake_prompt?: string;
+  prompt_template?: string;
+  reset_schedule?: boolean;
+}
+
+export interface ClawPromptPlaceholder {
+  token: string;
+  description: string;
+}
+
+export interface ClawPromptView {
+  template: string;
+  default_template: string;
+  rendered: string;
+  warnings: string[];
+  placeholders: ClawPromptPlaceholder[];
 }

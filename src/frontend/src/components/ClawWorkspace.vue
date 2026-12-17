@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, reactive, ref, shallowRef, watch, useTemplateRef } from "vue";
 import { VBtn, VBtnToggle, VSwitch, VTextarea, VTextField } from "vuetify/components";
-import type { Claw, ClawRun, ClawWorkspaceFile, Message } from "../api/types.ts";
+import type { Claw, ClawPromptPlaceholder, ClawPromptView, ClawRun, ClawWorkspaceFile, Message } from "../api/types.ts";
 import { ICONS } from "../assets/icons.ts";
 import { errText } from "../types/app.ts";
 import { renderMarkdown, splitState } from "../utils/markdown.ts";
@@ -19,7 +19,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ retry: []; updated: [claw: Claw]; deleted: [id: string]; refresh: [] }>();
 const api = sharedApi();
-type Tab = "chat" | "workspace" | "settings";
+type Tab = "chat" | "workspace" | "wake" | "prompt" | "settings";
 const tab = ref<Tab>("chat");
 const modelDisplay = computed(() => props.modelLabel || (props.claw ? `${props.claw.provider}/${props.claw.model}` : ""));
 const agentDisplay = computed(() => props.agentLabel || props.claw?.agent_id || "");
@@ -37,6 +37,7 @@ const messagesEl = useTemplateRef<HTMLDivElement>("messagesEl");
 const chatDrafts = new Map<string, string>();
 let pollTimer: number | undefined;
 let metaTimer: number | undefined;
+let clockTimer: number | undefined;
 let pollBusy = false;
 let pollToken = 0;
 let selectionEpoch = 0;
@@ -108,8 +109,17 @@ function syncMetaTimer(): void {
     window.clearInterval(metaTimer);
     metaTimer = undefined;
   }
+  if (clockTimer !== undefined) {
+    window.clearInterval(clockTimer);
+    clockTimer = undefined;
+  }
   if (props.active && props.claw) {
-    metaTimer = window.setInterval(() => emit("refresh"), 15000);
+    nowMs.value = Date.now();
+    clockTimer = window.setInterval(() => { nowMs.value = Date.now(); }, 1000);
+    metaTimer = window.setInterval(() => {
+      emit("refresh");
+      if (tab.value === "wake") void loadRuns();
+    }, 15000);
   }
 }
 
@@ -142,21 +152,24 @@ async function sendMessage(): Promise<void> {
 
 async function wakeNow(): Promise<void> {
   const current = props.claw;
-  if (!current || waking.value || sending.value || busy.value) return;
+  if (!current || waking.value) return;
   const epoch = selectionEpoch;
+  const prompt = manualPrompt.value.trim();
   waking.value = true;
-  sendError.value = "";
+  wakeError.value = "";
+  wakeNotice.value = "";
   turnError.value = "";
   try {
-    const accepted = await api.wakeClaw(current.id);
+    const accepted = await api.wakeClaw(current.id, prompt || undefined);
     if (epoch !== selectionEpoch || props.claw?.id !== current.id) return;
     turnPhase.value = accepted.turn.phase || "pending";
-    if (accepted.turn.error) turnError.value = accepted.turn.error;
+    if (accepted.turn.error) wakeError.value = accepted.turn.error;
+    manualPrompt.value = "";
+    wakeNotice.value = prompt ? "已按自定义指令受理唤醒，回复会出现在对话中。" : "已受理唤醒请求，回复会出现在对话中。";
     emit("refresh");
-    if (tab.value === "chat") startPoll();
-    else tab.value = "chat";
+    void loadRuns();
   } catch (cause) {
-    if (epoch === selectionEpoch && props.claw?.id === current.id) sendError.value = errText(cause);
+    if (epoch === selectionEpoch && props.claw?.id === current.id) wakeError.value = errText(cause);
   } finally {
     if (epoch === selectionEpoch) waking.value = false;
   }
@@ -180,7 +193,9 @@ async function stopTurn(): Promise<void> {
 }
 
 function setTab(value: unknown): void {
-  if (value === "chat" || value === "workspace" || value === "settings") tab.value = value;
+  if (value === "chat" || value === "workspace" || value === "wake" || value === "prompt" || value === "settings") {
+    tab.value = value;
+  }
 }
 
 // ── 工作区文件管理器 ───────────────────────────────────────────────────
@@ -576,58 +591,178 @@ function deletePrompt(entry: ClawWorkspaceFile): string {
     : `删除文件 ${entry.path}${draft}？`;
 }
 
-// ── 设置与运行记录 ──────────────────────────────────────────────────────
-const settings = reactive({ name: "", description: "", schedule_enabled: false, schedule_minutes: 60, wake_prompt: "" });
-const settingsSaving = ref(false);
-const settingsError = ref("");
+// ── 基本设置 / 唤醒 / 提示词 ───────────────────────────────────────────
+const profile = reactive({ name: "", description: "" });
+const profileSaving = ref(false);
+const profileError = ref("");
+const profileNotice = ref("");
+const profileDrafts = new Map<string, typeof profile>();
+let profileOwner = "";
+
+const wake = reactive({ schedule_enabled: false, schedule_minutes: 60, wake_prompt: "" });
+const wakeSaving = ref(false);
+const wakeError = ref("");
+const wakeNotice = ref("");
+const resettingWake = ref(false);
+const manualPrompt = ref("");
+const copiedField = ref("");
+const wakeDrafts = new Map<string, typeof wake>();
+let wakeOwner = "";
+const wakePresets = [
+  { minutes: 15, label: "15 分钟" },
+  { minutes: 60, label: "1 小时" },
+  { minutes: 360, label: "6 小时" },
+  { minutes: 1440, label: "24 小时" },
+];
+const nowMs = ref(Date.now());
 const confirmDelete = ref(false);
 const deleting = ref(false);
 const runs = shallowRef<ClawRun[]>([]);
 const runsError = ref("");
 const webhookUrl = computed(() => props.claw ? `${api.base}/claws/${encodeURIComponent(props.claw.id)}/webhook` : "");
-const settingsDrafts = new Map<string, typeof settings>();
-let settingsOwner = "";
 let runsRequest = 0;
 
+const promptTemplate = ref("");
+const promptBaseline = ref("");
+const promptDefault = ref("");
+const promptRendered = ref("");
+const promptWarnings = shallowRef<string[]>([]);
+const promptPlaceholders = shallowRef<ClawPromptPlaceholder[]>([]);
+const promptLoading = ref(false);
+const promptSaving = ref(false);
+const promptPreviewLoading = ref(false);
+const promptError = ref("");
+const promptNotice = ref("");
+const promptDrafts = new Map<string, string>();
+let promptOwner = "";
+let promptRequest = 0;
+let promptPreviewRequest = 0;
+let promptPreviewTimer: number | undefined;
+const promptDirty = computed(() => promptTemplate.value !== promptBaseline.value);
+const promptCharCount = computed(() => promptTemplate.value.length);
+
 function setScheduleEnabled(value: unknown): void {
-  settings.schedule_enabled = value === true;
+  wake.schedule_enabled = value === true;
+  wakeNotice.value = "";
 }
 
-function applySettings(current: Claw): void {
-  settings.name = current.name;
-  settings.description = current.description;
-  settings.schedule_enabled = current.schedule_enabled;
-  settings.schedule_minutes = current.schedule_minutes;
-  settings.wake_prompt = current.wake_prompt;
+function applyPreset(minutes: number): void {
+  wake.schedule_enabled = true;
+  wake.schedule_minutes = minutes;
+  wakeError.value = "";
+  wakeNotice.value = "";
 }
 
-const settingsDirty = computed(() => {
+function applyProfile(current: Claw): void {
+  profile.name = current.name;
+  profile.description = current.description;
+}
+
+function applyWake(current: Claw): void {
+  wake.schedule_enabled = current.schedule_enabled;
+  wake.schedule_minutes = current.schedule_minutes;
+  wake.wake_prompt = current.wake_prompt;
+}
+
+const profileDirty = computed(() => {
   const current = props.claw;
-  return !!current && (settings.name !== current.name || settings.description !== current.description ||
-    settings.schedule_enabled !== current.schedule_enabled || settings.schedule_minutes !== current.schedule_minutes ||
-    settings.wake_prompt !== current.wake_prompt);
+  return !!current && (profile.name !== current.name || profile.description !== current.description);
 });
+
+const wakeDirty = computed(() => {
+  const current = props.claw;
+  return !!current && (wake.schedule_enabled !== current.schedule_enabled ||
+    wake.schedule_minutes !== current.schedule_minutes || wake.wake_prompt !== current.wake_prompt);
+});
+
+function formatDuration(ms: number): string {
+  const total = Math.max(0, Math.ceil(ms / 1000));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = total % 60;
+  if (hours > 0) return `${hours} 小时 ${minutes} 分`;
+  if (minutes > 0) return `${minutes} 分 ${seconds} 秒`;
+  return `${seconds} 秒`;
+}
+
+const nextWakeCountdown = computed(() => {
+  const current = props.claw;
+  if (!current || !current.schedule_enabled) return "";
+  if (current.next_wake_at <= 0) return "等待服务端安排";
+  const diff = current.next_wake_at - nowMs.value;
+  if (diff <= 0) return "已到唤醒时间，等待下一次检查";
+  return `还有 ${formatDuration(diff)}`;
+});
+
+const nextWakeDisplay = computed(() => {
+  const current = props.claw;
+  if (!current || !current.schedule_enabled || !current.next_wake_at) return "—";
+  return timeLabel(current.next_wake_at);
+});
+
+function applyPromptView(view: ClawPromptView): void {
+  promptDefault.value = view.default_template;
+  promptPlaceholders.value = view.placeholders ?? [];
+  promptBaseline.value = view.template;
+  promptTemplate.value = view.template;
+  promptRendered.value = view.rendered;
+  promptWarnings.value = view.warnings ?? [];
+}
 
 watch(() => props.claw, (current) => {
   if (!current) {
-    settingsOwner = "";
+    profileOwner = "";
+    wakeOwner = "";
     return;
   }
-  if (settingsOwner !== current.id) {
-    if (settingsOwner) settingsDrafts.set(settingsOwner, { ...settings });
-    settingsOwner = current.id;
-    const cached = settingsDrafts.get(current.id);
-    if (cached) Object.assign(settings, cached);
-    else applySettings(current);
-  } else if (!settingsDirty.value) {
-    applySettings(current);
+  if (profileOwner !== current.id) {
+    if (profileOwner) profileDrafts.set(profileOwner, { ...profile });
+    profileOwner = current.id;
+    const cached = profileDrafts.get(current.id);
+    if (cached) Object.assign(profile, cached);
+    else applyProfile(current);
+  } else if (!profileDirty.value) {
+    applyProfile(current);
+  }
+  if (wakeOwner !== current.id) {
+    if (wakeOwner) wakeDrafts.set(wakeOwner, { ...wake });
+    wakeOwner = current.id;
+    const cached = wakeDrafts.get(current.id);
+    if (cached) Object.assign(wake, cached);
+    else applyWake(current);
+  } else if (!wakeDirty.value) {
+    applyWake(current);
   }
 }, { immediate: true });
 
+watch(promptTemplate, (value) => {
+  const current = props.claw;
+  if (!current) return;
+  promptNotice.value = "";
+  if (promptLoading.value) return;
+  promptDrafts.set(current.id, value);
+  if (tab.value !== "prompt") return;
+  if (promptPreviewTimer !== undefined) window.clearTimeout(promptPreviewTimer);
+  const ownerId = current.id;
+  const epoch = selectionEpoch;
+  promptPreviewTimer = window.setTimeout(() => {
+    promptPreviewTimer = undefined;
+    void previewPromptDraft(ownerId, value, epoch);
+  }, 450);
+});
+
 watch(() => props.claw?.id, (id, previousId) => {
   if (previousId && previousId !== id) chatDrafts.set(previousId, draft.value);
+  if (promptOwner && promptOwner !== id && promptDirty.value) promptDrafts.set(promptOwner, promptTemplate.value);
   selectionEpoch++;
   stopPoll();
+  if (promptPreviewTimer !== undefined) {
+    window.clearTimeout(promptPreviewTimer);
+    promptPreviewTimer = undefined;
+  }
+  promptOwner = id ?? "";
+  promptRequest++;
+  promptPreviewRequest++;
   fileRequest++;
   workspaceToken++;
   runsRequest++;
@@ -644,7 +779,12 @@ watch(() => props.claw?.id, (id, previousId) => {
   confirmDeletePath.value = "";
   newKind.value = "";
   newEntryPath.value = "";
-  settingsSaving.value = false;
+  profileSaving.value = false;
+  wakeSaving.value = false;
+  resettingWake.value = false;
+  promptSaving.value = false;
+  promptLoading.value = false;
+  promptPreviewLoading.value = false;
   deleting.value = false;
   confirmDelete.value = false;
   messages.value = [];
@@ -664,11 +804,26 @@ watch(() => props.claw?.id, (id, previousId) => {
   savedContent.value = "";
   runs.value = [];
   runsError.value = "";
+  profileError.value = "";
+  profileNotice.value = "";
+  wakeError.value = "";
+  wakeNotice.value = "";
+  manualPrompt.value = "";
+  copiedField.value = "";
+  promptTemplate.value = "";
+  promptBaseline.value = "";
+  promptDefault.value = "";
+  promptRendered.value = "";
+  promptWarnings.value = [];
+  promptPlaceholders.value = [];
+  promptError.value = "";
+  promptNotice.value = "";
   syncMetaTimer();
   if (id && props.active && tab.value === "chat") startPoll();
   else if (id) void refreshMessages();
   if (id && tab.value === "workspace") void loadWorkspace();
-  if (id && tab.value === "settings") void loadRuns();
+  if (id && tab.value === "wake") void loadRuns();
+  if (id && tab.value === "prompt") void loadPrompt();
 }, { immediate: true });
 
 watch(() => props.active, (active) => {
@@ -676,7 +831,8 @@ watch(() => props.active, (active) => {
   if (active) {
     startPoll();
     if (tab.value === "workspace") void loadWorkspace();
-    if (tab.value === "settings") void loadRuns();
+    if (tab.value === "wake") void loadRuns();
+    if (tab.value === "prompt") void loadPrompt();
   } else stopPoll();
 }, { immediate: true });
 
@@ -684,7 +840,8 @@ watch(tab, (current) => {
   if (current === "chat") startPoll();
   else stopPoll();
   if (current === "workspace") void loadWorkspace();
-  if (current === "settings") void loadRuns();
+  if (current === "wake") void loadRuns();
+  if (current === "prompt") void loadPrompt();
 });
 
 async function loadRuns(): Promise<void> {
@@ -702,34 +859,173 @@ async function loadRuns(): Promise<void> {
   }
 }
 
-async function saveSettings(): Promise<void> {
+async function previewPromptDraft(clawId: string, template: string, epoch: number): Promise<void> {
+  const token = ++promptPreviewRequest;
+  promptPreviewLoading.value = true;
+  try {
+    const view = await api.previewClawPrompt(clawId, template);
+    if (token !== promptPreviewRequest || epoch !== selectionEpoch || props.claw?.id !== clawId) return;
+    promptDefault.value = view.default_template;
+    promptPlaceholders.value = view.placeholders ?? [];
+    promptRendered.value = view.rendered;
+    promptWarnings.value = view.warnings ?? [];
+    promptError.value = "";
+  } catch (cause) {
+    if (token === promptPreviewRequest && epoch === selectionEpoch && props.claw?.id === clawId) {
+      promptError.value = errText(cause);
+    }
+  } finally {
+    if (token === promptPreviewRequest) promptPreviewLoading.value = false;
+  }
+}
+
+async function loadPrompt(): Promise<void> {
   const current = props.claw;
-  if (!current || settingsSaving.value) return;
-  const minutes = Number(settings.schedule_minutes);
+  if (!current) return;
+  const epoch = selectionEpoch;
+  const ownerId = current.id;
+  const token = ++promptRequest;
+  promptOwner = ownerId;
+  promptLoading.value = true;
+  promptError.value = "";
+  try {
+    const view = await api.getClawPrompt(ownerId);
+    if (token !== promptRequest || epoch !== selectionEpoch || props.claw?.id !== ownerId) return;
+    const draft = promptDrafts.get(ownerId);
+    applyPromptView(view);
+    if (draft !== undefined && draft !== view.template) {
+      promptTemplate.value = draft;
+      await previewPromptDraft(ownerId, draft, epoch);
+    } else {
+      promptDrafts.delete(ownerId);
+    }
+  } catch (cause) {
+    if (token === promptRequest && epoch === selectionEpoch && props.claw?.id === ownerId) promptError.value = errText(cause);
+  } finally {
+    if (token === promptRequest) promptLoading.value = false;
+  }
+}
+
+async function savePrompt(): Promise<void> {
+  const current = props.claw;
+  if (!current || promptSaving.value) return;
+  const epoch = selectionEpoch;
+  const ownerId = current.id;
+  promptSaving.value = true;
+  promptError.value = "";
+  promptNotice.value = "";
+  try {
+    const updated = await api.updateClaw(ownerId, { prompt_template: promptTemplate.value });
+    promptDrafts.delete(ownerId);
+    emit("updated", updated);
+    if (epoch !== selectionEpoch || props.claw?.id !== ownerId) return;
+    await loadPrompt();
+    if (epoch === selectionEpoch && props.claw?.id === ownerId) promptNotice.value = "提示词模板已保存。";
+  } catch (cause) {
+    if (epoch === selectionEpoch && props.claw?.id === ownerId) promptError.value = errText(cause);
+  } finally {
+    if (epoch === selectionEpoch) promptSaving.value = false;
+  }
+}
+
+function resetPromptDefault(): void {
+  if (!props.claw || promptDefault.value === "") return;
+  promptTemplate.value = promptDefault.value;
+  promptNotice.value = "已填入默认模板，点击「保存模板」后生效。";
+  promptError.value = "";
+}
+
+function insertPromptPlaceholder(token: string): void {
+  if (!props.claw) return;
+  const current = promptTemplate.value;
+  const separator = current.trim() && !current.endsWith("\n") ? "\n" : "";
+  promptTemplate.value = current + separator + token;
+}
+
+async function saveProfile(): Promise<void> {
+  const current = props.claw;
+  if (!current || profileSaving.value) return;
+  const epoch = selectionEpoch;
+  const ownerId = current.id;
+  profileSaving.value = true;
+  profileError.value = "";
+  profileNotice.value = "";
+  try {
+    const updated = await api.updateClaw(ownerId, { name: profile.name, description: profile.description });
+    profileDrafts.delete(ownerId);
+    emit("updated", updated);
+    if (epoch !== selectionEpoch || props.claw?.id !== ownerId) return;
+    applyProfile(updated);
+    profileNotice.value = "基本设置已保存。";
+  } catch (cause) {
+    if (epoch === selectionEpoch && props.claw?.id === ownerId) profileError.value = errText(cause);
+  } finally {
+    if (epoch === selectionEpoch) profileSaving.value = false;
+  }
+}
+
+async function saveWake(): Promise<void> {
+  const current = props.claw;
+  if (!current || wakeSaving.value) return;
+  const minutes = Number(wake.schedule_minutes);
   if (!Number.isInteger(minutes) || minutes < 1 || minutes > 10080) {
-    settingsError.value = "唤醒间隔必须是 1–10080 之间的整数。";
+    wakeError.value = "唤醒间隔必须是 1–10080 之间的整数。";
     return;
   }
   const epoch = selectionEpoch;
   const ownerId = current.id;
-  settingsSaving.value = true;
-  settingsError.value = "";
+  wakeSaving.value = true;
+  wakeError.value = "";
+  wakeNotice.value = "";
   try {
     const updated = await api.updateClaw(ownerId, {
-      name: settings.name,
-      description: settings.description,
-      schedule_enabled: settings.schedule_enabled,
+      schedule_enabled: wake.schedule_enabled,
       schedule_minutes: minutes,
-      wake_prompt: settings.wake_prompt,
+      wake_prompt: wake.wake_prompt,
     });
-    settingsDrafts.delete(ownerId);
+    wakeDrafts.delete(ownerId);
     emit("updated", updated);
     if (epoch !== selectionEpoch || props.claw?.id !== ownerId) return;
-    applySettings(updated);
+    applyWake(updated);
+    wakeNotice.value = "唤醒设置已保存。";
+    void loadRuns();
   } catch (cause) {
-    if (epoch === selectionEpoch && props.claw?.id === ownerId) settingsError.value = errText(cause);
+    if (epoch === selectionEpoch && props.claw?.id === ownerId) wakeError.value = errText(cause);
   } finally {
-    if (epoch === selectionEpoch) settingsSaving.value = false;
+    if (epoch === selectionEpoch) wakeSaving.value = false;
+  }
+}
+
+async function resetWakeCountdown(): Promise<void> {
+  const current = props.claw;
+  if (!current || !current.schedule_enabled || wakeDirty.value || resettingWake.value) return;
+  const epoch = selectionEpoch;
+  const ownerId = current.id;
+  resettingWake.value = true;
+  wakeError.value = "";
+  wakeNotice.value = "";
+  try {
+    const updated = await api.updateClaw(ownerId, { reset_schedule: true });
+    emit("updated", updated);
+    if (epoch !== selectionEpoch || props.claw?.id !== ownerId) return;
+    applyWake(updated);
+    wakeNotice.value = "已从现在重新计算下次唤醒时间。";
+  } catch (cause) {
+    if (epoch === selectionEpoch && props.claw?.id === ownerId) wakeError.value = errText(cause);
+  } finally {
+    if (epoch === selectionEpoch) resettingWake.value = false;
+  }
+}
+
+async function copyValue(value: string, field: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(value);
+    copiedField.value = field;
+    window.setTimeout(() => {
+      if (copiedField.value === field) copiedField.value = "";
+    }, 1500);
+  } catch {
+    wakeError.value = "复制失败，请手动选择文本复制。";
   }
 }
 
@@ -738,7 +1034,9 @@ function clearDraftsFor(clawId: string): void {
     if (key.startsWith(clawId + "\u0000")) fileDrafts.delete(key);
   }
   chatDrafts.delete(clawId);
-  settingsDrafts.delete(clawId);
+  profileDrafts.delete(clawId);
+  wakeDrafts.delete(clawId);
+  promptDrafts.delete(clawId);
 }
 
 async function deleteClaw(): Promise<void> {
@@ -751,14 +1049,14 @@ async function deleteClaw(): Promise<void> {
   const epoch = selectionEpoch;
   const id = current.id;
   deleting.value = true;
-  settingsError.value = "";
+  profileError.value = "";
   try {
     await api.deleteClaw(id);
     clearDraftsFor(id);
     draft.value = "";
     emit("deleted", id);
   } catch (cause) {
-    if (epoch === selectionEpoch && props.claw?.id === id) settingsError.value = errText(cause);
+    if (epoch === selectionEpoch && props.claw?.id === id) profileError.value = errText(cause);
   } finally {
     if (epoch === selectionEpoch) deleting.value = false;
   }
@@ -775,6 +1073,8 @@ function timeLabel(ms: number): string {
 onUnmounted(() => {
   stopPoll();
   if (metaTimer !== undefined) window.clearInterval(metaTimer);
+  if (clockTimer !== undefined) window.clearInterval(clockTimer);
+  if (promptPreviewTimer !== undefined) window.clearTimeout(promptPreviewTimer);
 });
 </script>
 
@@ -806,10 +1106,10 @@ onUnmounted(() => {
             aria-label="Claw 页签" @update:model-value="setTab">
             <VBtn value="chat">对话</VBtn>
             <VBtn value="workspace">工作区</VBtn>
+            <VBtn value="wake">唤醒</VBtn>
+            <VBtn value="prompt">提示词</VBtn>
             <VBtn value="settings">设置</VBtn>
           </VBtnToggle>
-          <VBtn type="button" variant="tonal" size="small" :loading="waking" :disabled="busy || sending || waking"
-            @click="wakeNow">立即唤醒</VBtn>
         </div>
       </header>
 
@@ -942,35 +1242,107 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <div v-else class="claw-settings">
-        <form class="claw-settings-form" @submit.prevent="saveSettings">
-          <VTextField v-model="settings.name" label="名称" density="compact" variant="outlined" hide-details />
-          <VTextarea v-model="settings.description" label="描述" rows="2" auto-grow density="compact" variant="outlined" hide-details />
-          <label class="claw-field" for="claw-schedule-enabled">
-            <span>定时唤醒</span>
-            <VSwitch id="claw-schedule-enabled" :model-value="settings.schedule_enabled" color="primary" density="compact"
-              hide-details aria-label="定时唤醒" @update:model-value="setScheduleEnabled" />
-          </label>
-          <VTextField v-model.number="settings.schedule_minutes" type="number" min="1" max="10080"
-            label="唤醒间隔（分钟，1–10080）" density="compact" variant="outlined" hide-details
-            :disabled="!settings.schedule_enabled" />
-          <VTextarea v-model="settings.wake_prompt" label="唤醒指令" rows="3" auto-grow density="compact"
-            variant="outlined" hide-details />
-          <VBtn type="submit" variant="flat" color="primary" :loading="settingsSaving">保存设置</VBtn>
-          <p v-if="settingsError" class="claw-error" role="alert">{{ settingsError }}</p>
-        </form>
-        <section class="claw-channel">
-          <h2>外部消息入口</h2>
-          <p>向 <code>{{ webhookUrl }}</code> 发送 POST JSON <code>{"message":"…"}</code>；请求头带 <code>X-Claw-Token: {{ claw.webhook_token }}</code>。消息会进入同一个会话，回复通过这里读取。</p>
-          <p class="claw-meta">上次唤醒：{{ timeLabel(claw.last_wake_at) }}<template v-if="claw.schedule_enabled"> · 下次：{{ timeLabel(claw.next_wake_at) }}</template></p>
+      <div v-else-if="tab === 'wake'" class="claw-wake">
+        <div class="claw-wake-summary">
+          <div>
+            <span>定时状态</span>
+            <strong :class="{ on: claw.schedule_enabled }">{{ claw.schedule_enabled ? "已启用" : "未启用" }}</strong>
+          </div>
+          <div>
+            <span>下次唤醒</span>
+            <strong>{{ nextWakeDisplay }}</strong>
+            <small v-if="nextWakeCountdown">{{ nextWakeCountdown }}</small>
+          </div>
+          <div>
+            <span>上次唤醒</span>
+            <strong>{{ timeLabel(claw.last_wake_at) }}</strong>
+          </div>
+        </div>
+
+        <section class="claw-wake-section">
+          <div class="claw-section-head">
+            <div>
+              <h2>定时唤醒</h2>
+              <p class="claw-meta">按固定间隔向隐藏会话发送一条唤醒指令；会话正在运行时本次会跳过。</p>
+            </div>
+            <VBtn v-if="claw.schedule_enabled" type="button" size="small" variant="text" :loading="resettingWake"
+              :disabled="wakeDirty || resettingWake" title="把下一次唤醒从现在开始重新计时"
+              @click="resetWakeCountdown">从现在重新计时</VBtn>
+          </div>
+          <form class="claw-wake-form" @submit.prevent="saveWake">
+            <label class="claw-field" for="claw-wake-enabled">
+              <span>启用定时唤醒</span>
+              <VSwitch id="claw-wake-enabled" :model-value="wake.schedule_enabled" color="primary" density="compact"
+                hide-details aria-label="启用定时唤醒" @update:model-value="setScheduleEnabled" />
+            </label>
+            <div class="claw-preset-row" aria-label="常用唤醒间隔">
+              <button v-for="preset in wakePresets" :key="preset.minutes" type="button" class="claw-chip-btn"
+                :class="{ selected: wake.schedule_enabled && Number(wake.schedule_minutes) === preset.minutes }"
+                @click="applyPreset(preset.minutes)">{{ preset.label }}</button>
+            </div>
+            <VTextField v-model.number="wake.schedule_minutes" type="number" min="1" max="10080"
+              label="唤醒间隔（分钟，1–10080）" density="compact" variant="outlined" hide-details
+              :disabled="!wake.schedule_enabled" />
+            <VTextarea v-model="wake.wake_prompt" label="唤醒指令" rows="3" auto-grow density="compact"
+              variant="outlined" hide-details placeholder="到点了。检查当前工作区与待办，并决定下一步要做什么。" />
+            <p class="claw-meta">唤醒指令作为用户消息进入会话；支持只读宏，如 <code v-pre>{{user_name}}</code>、<code v-pre>{{char_name}}</code>、<code v-pre>{{model}}</code>。</p>
+            <div class="claw-inline-actions">
+              <VBtn type="submit" variant="flat" color="primary" :loading="wakeSaving">保存唤醒设置</VBtn>
+              <span v-if="wakeDirty" class="claw-save-state dirty">有未保存修改</span>
+              <span v-if="wakeNotice" class="claw-notice" role="status">{{ wakeNotice }}</span>
+            </div>
+            <p v-if="wakeError" class="claw-error" role="alert">{{ wakeError }}</p>
+          </form>
         </section>
-        <section class="claw-runs">
+
+        <section class="claw-wake-section">
+          <div class="claw-section-head">
+            <div>
+              <h2>立即唤醒</h2>
+              <p class="claw-meta">手动触发一次；留空使用已保存的唤醒指令。</p>
+            </div>
+          </div>
+          <form class="claw-wake-form" @submit.prevent="wakeNow">
+            <VTextarea v-model="manualPrompt" label="本次指令（可选）" rows="2" auto-grow density="compact"
+              variant="outlined" hide-details placeholder="留空则使用上面的唤醒指令" aria-label="本次唤醒指令" />
+            <div class="claw-inline-actions">
+              <VBtn type="submit" variant="flat" color="primary" :loading="waking" :disabled="waking">立即唤醒</VBtn>
+              <span class="claw-meta">当前唤醒设置{{ wakeDirty ? "有未保存修改，请先保存" : "已生效" }}</span>
+            </div>
+            <p v-if="wakeError" class="claw-error" role="alert">{{ wakeError }}</p>
+          </form>
+        </section>
+
+        <section class="claw-wake-section">
+          <div class="claw-section-head">
+            <div>
+              <h2>外部消息入口</h2>
+              <p class="claw-meta">外部系统可通过 Webhook 向同一个隐藏会话发送消息。</p>
+            </div>
+          </div>
+          <div class="claw-webhook-row">
+            <span>Webhook 地址</span>
+            <code>{{ webhookUrl }}</code>
+            <button type="button" class="claw-copy-btn" @click="copyValue(webhookUrl, 'url')">{{ copiedField === "url" ? "已复制" : "复制" }}</button>
+          </div>
+          <div class="claw-webhook-row">
+            <span>X-Claw-Token</span>
+            <code>{{ claw.webhook_token }}</code>
+            <button type="button" class="claw-copy-btn" @click="copyValue(claw.webhook_token, 'token')">{{ copiedField === "token" ? "已复制" : "复制" }}</button>
+          </div>
+          <p class="claw-meta">POST JSON <code>{"message":"…"}</code>，请求头带令牌；返回 202，回复读取对话或 <code>/messages</code>。</p>
+        </section>
+
+        <section class="claw-wake-section claw-runs">
           <header class="claw-file-head">
             <h2>唤醒记录</h2>
-            <VBtn type="button" size="small" variant="text" @click="loadRuns">刷新</VBtn>
+            <div class="claw-inline-actions">
+              <VBtn type="button" size="small" variant="text" @click="setTab('chat')">打开对话</VBtn>
+              <VBtn type="button" size="small" variant="text" @click="loadRuns">刷新</VBtn>
+            </div>
           </header>
           <p v-if="runsError" class="claw-error" role="alert">{{ runsError }}</p>
-          <p v-else-if="!runs.length" class="claw-placeholder">还没有定时或外部渠道的唤醒记录。</p>
+          <p v-else-if="!runs.length" class="claw-placeholder">还没有定时、手动或外部渠道的唤醒记录。</p>
           <ul v-else>
             <li v-for="run in runs" :key="run.id">
               <span class="claw-run-source">{{ sourceLabel(run.source) }}</span>
@@ -979,6 +1351,65 @@ onUnmounted(() => {
               <p>{{ run.prompt }}</p>
             </li>
           </ul>
+        </section>
+      </div>
+
+      <div v-else-if="tab === 'prompt'" class="claw-prompt">
+        <section class="claw-prompt-section">
+          <div class="claw-section-head">
+            <div>
+              <h2>系统提示词模板</h2>
+              <p class="claw-meta">在每次发消息、立即唤醒、定时唤醒和 Webhook 调用前渲染；不会写回会话存档。编辑后保存，下一次调用生效。</p>
+            </div>
+            <VBtn type="button" size="small" variant="text" :loading="promptLoading" @click="loadPrompt">刷新</VBtn>
+          </div>
+          <div v-if="promptPlaceholders.length" class="claw-placeholder-list" aria-label="可用占位符">
+            <button v-for="item in promptPlaceholders" :key="item.token" type="button" class="claw-chip-btn"
+              :title="item.description" @click="insertPromptPlaceholder(item.token)">{{ item.token }}</button>
+          </div>
+          <p class="claw-meta">点击占位符追加到模板末尾。<code v-pre>{{base_prompt}}</code> 是智能体原提示词；<code v-pre>{{AGENTS.md}}</code> / <code v-pre>{{workspace:notes/todo.md}}</code> 读取工作区文件；<code v-pre>{{workspace_tree}}</code> 列出目录树。</p>
+          <VTextarea v-model="promptTemplate" class="claw-prompt-editor" rows="16" auto-grow variant="outlined"
+            hide-details aria-label="系统提示词模板" :disabled="promptLoading" />
+          <div class="claw-inline-actions">
+            <VBtn type="button" variant="flat" color="primary" :loading="promptSaving"
+              :disabled="promptLoading || !promptDirty" @click="savePrompt">保存模板</VBtn>
+            <VBtn type="button" variant="text" :disabled="promptLoading || !promptDefault || promptTemplate === promptDefault"
+              @click="resetPromptDefault">恢复默认模板</VBtn>
+            <span v-if="promptDirty" class="claw-save-state dirty">有未保存修改</span>
+            <span class="claw-editor-meta">{{ promptCharCount }} 字符</span>
+          </div>
+          <p v-if="promptNotice" class="claw-notice" role="status">{{ promptNotice }}</p>
+          <p v-if="promptError" class="claw-error" role="alert">{{ promptError }}</p>
+        </section>
+        <section class="claw-prompt-section">
+          <div class="claw-file-head">
+            <h2>渲染预览</h2>
+            <span v-if="promptPreviewLoading" class="claw-save-state">更新中…</span>
+          </div>
+          <p class="claw-meta">预览会替换 Claw 占位符、工作区文件与只读宏；时间占位符每次调用都会变化。</p>
+          <ul v-if="promptWarnings.length" class="claw-warning-list">
+            <li v-for="(warning, index) in promptWarnings" :key="index">{{ warning }}</li>
+          </ul>
+          <pre class="claw-prompt-preview" aria-label="系统提示词渲染预览">{{ promptRendered || "（预览为空）" }}</pre>
+        </section>
+      </div>
+
+      <div v-else class="claw-settings">
+        <form class="claw-settings-form" @submit.prevent="saveProfile">
+          <h2>基本设置</h2>
+          <VTextField v-model="profile.name" label="名称" density="compact" variant="outlined" hide-details />
+          <VTextarea v-model="profile.description" label="描述" rows="2" auto-grow density="compact" variant="outlined" hide-details />
+          <div class="claw-inline-actions">
+            <VBtn type="submit" variant="flat" color="primary" :loading="profileSaving">保存基本设置</VBtn>
+            <span v-if="profileDirty" class="claw-save-state dirty">有未保存修改</span>
+            <span v-if="profileNotice" class="claw-notice" role="status">{{ profileNotice }}</span>
+          </div>
+          <p v-if="profileError" class="claw-error" role="alert">{{ profileError }}</p>
+        </form>
+        <section class="claw-channel">
+          <h2>运行信息</h2>
+          <p>工作区 <code>data/claws/{{ claw.id }}/</code> · 模型 {{ modelDisplay }}<template v-if="agentDisplay"> · 智能体 {{ agentDisplay }}</template></p>
+          <p class="claw-meta">上次唤醒：{{ timeLabel(claw.last_wake_at) }}<template v-if="claw.schedule_enabled"> · 下次：{{ timeLabel(claw.next_wake_at) }}</template></p>
         </section>
         <section class="claw-danger">
           <VBtn type="button" variant="text" color="error" :loading="deleting" @click="deleteClaw">
@@ -1001,6 +1432,7 @@ onUnmounted(() => {
 .claw-title p { margin: 0.25em 0 0; color: var(--md-on-surface-variant); font-size: var(--md-type-body-small); overflow-wrap: anywhere; }
 .claw-head-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--chat-space); }
 .claw-tabs { flex: none; }
+.claw-tabs .v-btn { min-width: 0; padding-inline: 0.55em; }
 .claw-chat { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; width: min(100%, var(--read-col, 840px)); margin: 0 auto; padding: 0 var(--chat-inset, 1em); }
 .claw-messages { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 0 var(--chat-space); }
 .claw-message { margin-bottom: 1em; }
@@ -1064,6 +1496,34 @@ onUnmounted(() => {
 .claw-editor-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.7em; flex: 1; min-height: 0; text-align: center; color: var(--md-on-surface-variant); }
 .claw-empty-icon { display: inline-flex; width: 3.2em; height: 3.2em; align-items: center; justify-content: center; border-radius: var(--md-shape-full); background: var(--md-surface-container-low); color: var(--md-on-surface-variant); }
 .claw-empty-icon :deep(svg) { width: 1.7em; height: 1.7em; display: block; }
+.claw-wake, .claw-prompt { display: flex; flex-direction: column; gap: 1.2em; flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; width: min(100%, 1000px); margin: 0 auto; padding: var(--chat-space) var(--chat-inset, 1em) 2em; }
+.claw-wake-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1em; flex: none; padding-bottom: 1em; border-bottom: 1px solid var(--md-outline-variant); }
+.claw-wake-summary > div { display: flex; flex-direction: column; gap: 0.2em; min-width: 0; }
+.claw-wake-summary span { color: var(--md-on-surface-variant); font-size: var(--md-type-label-small); }
+.claw-wake-summary strong { font-size: var(--md-type-title-medium); font-weight: 500; overflow-wrap: anywhere; }
+.claw-wake-summary strong.on { color: var(--md-primary); }
+.claw-wake-summary small { color: var(--md-on-surface-variant); font-size: var(--md-type-label-small); }
+.claw-wake-section, .claw-prompt-section { display: flex; flex-direction: column; gap: 0.7em; flex: none; border-top: 1px solid var(--md-outline-variant); padding-top: 1em; }
+.claw-wake-summary + .claw-wake-section { border-top: none; padding-top: 0; }
+.claw-section-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.8em; flex-wrap: wrap; }
+.claw-section-head > div { min-width: 0; }
+.claw-section-head h2, .claw-settings-form h2, .claw-channel h2, .claw-runs h2 { margin: 0; font-size: var(--md-type-title-small); font-weight: 500; }
+.claw-section-head p { margin: 0.25em 0 0; }
+.claw-wake-form { display: flex; flex-direction: column; gap: 0.7em; }
+.claw-preset-row, .claw-placeholder-list { display: flex; flex-wrap: wrap; gap: 0.4em; }
+.claw-chip-btn { min-height: 2em; border: 1px solid var(--md-outline-variant); border-radius: var(--md-shape-full); background: none; color: var(--md-on-surface-variant); padding: 0.3em 0.7em; font: inherit; font-size: var(--md-type-label-medium); cursor: pointer; }
+.claw-chip-btn:hover { background: var(--hover); color: var(--md-on-surface); }
+.claw-chip-btn.selected { background: var(--md-secondary-container); border-color: transparent; color: var(--md-on-secondary-container); }
+.claw-inline-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6em; }
+.claw-notice { color: var(--md-primary); font-size: var(--md-type-body-small); }
+.claw-webhook-row { display: flex; align-items: center; gap: 0.5em; flex-wrap: wrap; }
+.claw-webhook-row > span { color: var(--md-on-surface-variant); font-size: var(--md-type-label-medium); flex: 0 0 6.5em; }
+.claw-webhook-row code { flex: 1 1 14em; min-width: 0; padding: 0.3em 0.5em; border-radius: var(--md-shape-sm); background: var(--md-surface-container-low); font-family: var(--app-font-mono, monospace); font-size: var(--md-type-body-small); overflow-wrap: anywhere; user-select: all; }
+.claw-copy-btn { flex: none; min-height: 2em; border: none; border-radius: var(--md-shape-full); background: none; color: var(--md-primary); font: inherit; font-size: var(--md-type-label-medium); cursor: pointer; padding: 0.3em 0.5em; }
+.claw-copy-btn:hover { background: var(--hover); }
+.claw-prompt-editor { max-height: 28em; overflow-y: auto; }
+.claw-prompt-preview { margin: 0; padding: 0.8em; border-radius: var(--md-shape-sm); background: var(--md-surface-container-low); border: 1px solid var(--md-outline-variant); font-family: var(--app-font-mono, monospace); font-size: var(--md-type-body-small); line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 28em; overflow-y: auto; user-select: text; }
+.claw-warning-list { margin: 0; padding-left: 1.2em; color: var(--md-error); font-size: var(--md-type-body-small); }
 .claw-settings { display: flex; flex-direction: column; gap: 1.2em; flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; width: min(100%, var(--read-col, 840px)); margin: 0 auto; padding: var(--chat-space) var(--chat-inset, 1em) 2em; }
 .claw-settings-form { display: flex; flex-direction: column; gap: 0.7em; }
 .claw-field { display: flex; align-items: center; justify-content: space-between; gap: 1em; cursor: pointer; }
@@ -1080,10 +1540,16 @@ onUnmounted(() => {
 .claw-danger { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5em; color: var(--md-on-surface-variant); font-size: var(--md-type-body-small); }
 @media (max-width: 700px), (pointer: coarse) {
   .claw-head { padding-inline: var(--chat-inset, 1em); }
+  .claw-workspace.has-toggle .claw-head { padding-left: var(--chat-inset, 1em); }
+  .claw-workspace.has-toggle .claw-title { padding-left: calc(var(--chat-nav-size) + var(--chat-space)); }
+  .claw-tabs .v-btn { padding-inline: 0.3em; font-size: var(--md-type-label-medium); }
   .claw-workspace-view { padding-inline: var(--chat-inset, 1em); }
   .claw-workspace-body { flex-direction: column; }
   .claw-file-list { flex: 0 0 auto; max-height: 16em; border-right: none; border-bottom: 1px solid var(--md-outline-variant); padding: 0 0 var(--chat-space); }
   .claw-entry-ops { opacity: 1; }
   .claw-tool-btn { min-height: var(--md-touch-target, 2.6em); }
+  .claw-chip-btn, .claw-copy-btn { min-height: var(--md-touch-target, 2.6em); }
+  .claw-wake-summary { grid-template-columns: 1fr; gap: 0.6em; }
+  .claw-webhook-row > span { flex-basis: 100%; }
 }
 </style>

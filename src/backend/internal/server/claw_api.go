@@ -22,6 +22,12 @@ type UpdateClawReq struct {
 	ScheduleEnabled *bool   `json:"schedule_enabled"`
 	ScheduleMinutes *int    `json:"schedule_minutes"`
 	WakePrompt      *string `json:"wake_prompt"`
+	PromptTemplate  *string `json:"prompt_template"`
+	ResetSchedule   *bool   `json:"reset_schedule"`
+}
+
+type ClawPromptPreviewReq struct {
+	Template *string `json:"template"`
 }
 
 type ClawMessageReq struct {
@@ -124,6 +130,7 @@ func (s *Server) updateClaw(w http.ResponseWriter, r *http.Request) {
 	updated, err := s.claws.Update(r.PathValue("claw_id"), claw.Update{
 		Name: req.Name, Description: req.Description, ScheduleEnabled: req.ScheduleEnabled,
 		ScheduleMinutes: req.ScheduleMinutes, WakePrompt: req.WakePrompt,
+		PromptTemplate: req.PromptTemplate, ResetSchedule: req.ResetSchedule,
 	})
 	if err != nil {
 		writeStoreError(w, err)
@@ -316,6 +323,36 @@ func (s *Server) writeClawFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, file)
+}
+
+func (s *Server) getClawPrompt(w http.ResponseWriter, r *http.Request) {
+	clawValue, ok := s.requireClaw(w, r)
+	if !ok {
+		return
+	}
+	view, err := s.claws.PreviewPrompt(clawValue, nil)
+	if err != nil {
+		writeClawWorkspaceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+func (s *Server) previewClawPrompt(w http.ResponseWriter, r *http.Request) {
+	clawValue, ok := s.requireClaw(w, r)
+	if !ok {
+		return
+	}
+	var req ClawPromptPreviewReq
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	view, err := s.claws.PreviewPrompt(clawValue, req.Template)
+	if err != nil {
+		writeClawWorkspaceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
 }
 
 func (s *Server) clawWebhook(w http.ResponseWriter, r *http.Request) {
