@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, reactive, ref, shallowRef, watch, useTemplateRef } from "vue";
-import { VBtn, VBtnToggle, VSwitch, VTextarea, VTextField } from "vuetify/components";
+import { VBtn, VBtnToggle, VSelect, VSwitch, VTextarea, VTextField } from "vuetify/components";
 import type { Claw, ClawPromptPlaceholder, ClawPromptView, ClawRun, ClawWorkspaceFile, Message } from "../api/types.ts";
 import { ICONS } from "../assets/icons.ts";
 import { errText } from "../types/app.ts";
+import type { ModelGroup } from "../utils/format.ts";
+import { parseModelKey, providerDisplayName } from "../utils/format.ts";
 import { renderMarkdown, splitState } from "../utils/markdown.ts";
 import { sharedApi } from "../utils/prefs.ts";
 import RequestLoading from "./RequestLoading.vue";
@@ -13,8 +15,8 @@ const props = defineProps<{
   active: boolean;
   loading?: boolean;
   error?: string;
-  agentLabel?: string;
   modelLabel?: string;
+  modelGroups?: ModelGroup[];
   toggleVisible?: boolean;
 }>();
 const emit = defineEmits<{ retry: []; updated: [claw: Claw]; deleted: [id: string]; refresh: [] }>();
@@ -22,7 +24,6 @@ const api = sharedApi();
 type Tab = "chat" | "workspace" | "wake" | "prompt" | "settings";
 const tab = ref<Tab>("chat");
 const modelDisplay = computed(() => props.modelLabel || (props.claw ? `${props.claw.provider}/${props.claw.model}` : ""));
-const agentDisplay = computed(() => props.agentLabel || props.claw?.agent_id || "");
 
 const messages = shallowRef<Message[]>([]);
 const messagesError = ref("");
@@ -599,6 +600,13 @@ const profileNotice = ref("");
 const profileDrafts = new Map<string, typeof profile>();
 let profileOwner = "";
 
+const target = reactive({ provider: "", model: "" });
+const targetSaving = ref(false);
+const targetError = ref("");
+const targetNotice = ref("");
+const targetDrafts = new Map<string, typeof target>();
+let targetOwner = "";
+
 const wake = reactive({ schedule_enabled: false, schedule_minutes: 60, wake_prompt: "" });
 const wakeSaving = ref(false);
 const wakeError = ref("");
@@ -658,6 +666,61 @@ function applyProfile(current: Claw): void {
   profile.description = current.description;
 }
 
+function applyTarget(current: Claw): void {
+  target.provider = current.provider;
+  target.model = current.model;
+}
+
+function providerOptionTitle(provider: string): string {
+  const group = (props.modelGroups ?? []).find((entry) => entry.provider === provider);
+  const first = group?.items[0];
+  const label = providerDisplayName({ id: provider, name: first?.provider_name, alias: first?.alias });
+  return label && label !== provider ? `${label} (${provider})` : provider;
+}
+
+const providerOptions = computed(() => {
+  const options = (props.modelGroups ?? []).map((group) => ({ value: group.provider, title: providerOptionTitle(group.provider) }));
+  if (target.provider && !options.some((option) => option.value === target.provider)) {
+    options.push({ value: target.provider, title: `${target.provider}（不在渠道列表）` });
+  }
+  return options;
+});
+
+function modelUpstreamOf(choice: ModelGroup["items"][number]): string {
+  return choice.upstream_id || parseModelKey(choice.value)?.model || choice.value;
+}
+
+const modelOptions = computed(() => {
+  const group = (props.modelGroups ?? []).find((entry) => entry.provider === target.provider);
+  const options = (group?.items ?? []).map((choice) => {
+    const upstream = modelUpstreamOf(choice);
+    const label = choice.label && choice.label !== upstream ? `${choice.label} (${upstream})` : (choice.label || upstream);
+    return { value: upstream, title: label };
+  });
+  if (target.model && !options.some((option) => option.value === target.model)) {
+    options.push({ value: target.model, title: `${target.model}（不在模型列表）` });
+  }
+  return options;
+});
+
+const targetDirty = computed(() => {
+  const current = props.claw;
+  return !!current && (target.provider !== current.provider || target.model !== current.model);
+});
+
+function onTargetProviderChange(value: unknown): void {
+  if (typeof value !== "string") return;
+  target.provider = value;
+  targetNotice.value = "";
+  targetError.value = "";
+  const group = (props.modelGroups ?? []).find((entry) => entry.provider === value);
+  if (!group) return;
+  if (!group.items.some((choice) => modelUpstreamOf(choice) === target.model)) {
+    const first = group.items[0];
+    target.model = first ? modelUpstreamOf(first) : "";
+  }
+}
+
 function applyWake(current: Claw): void {
   wake.schedule_enabled = current.schedule_enabled;
   wake.schedule_minutes = current.schedule_minutes;
@@ -712,6 +775,7 @@ function applyPromptView(view: ClawPromptView): void {
 watch(() => props.claw, (current) => {
   if (!current) {
     profileOwner = "";
+    targetOwner = "";
     wakeOwner = "";
     return;
   }
@@ -723,6 +787,15 @@ watch(() => props.claw, (current) => {
     else applyProfile(current);
   } else if (!profileDirty.value) {
     applyProfile(current);
+  }
+  if (targetOwner !== current.id) {
+    if (targetOwner) targetDrafts.set(targetOwner, { ...target });
+    targetOwner = current.id;
+    const cached = targetDrafts.get(current.id);
+    if (cached) Object.assign(target, cached);
+    else applyTarget(current);
+  } else if (!targetDirty.value) {
+    applyTarget(current);
   }
   if (wakeOwner !== current.id) {
     if (wakeOwner) wakeDrafts.set(wakeOwner, { ...wake });
@@ -780,6 +853,9 @@ watch(() => props.claw?.id, (id, previousId) => {
   newKind.value = "";
   newEntryPath.value = "";
   profileSaving.value = false;
+  targetSaving.value = false;
+  targetError.value = "";
+  targetNotice.value = "";
   wakeSaving.value = false;
   resettingWake.value = false;
   promptSaving.value = false;
@@ -964,6 +1040,32 @@ async function saveProfile(): Promise<void> {
   }
 }
 
+async function saveTarget(): Promise<void> {
+  const current = props.claw;
+  if (!current || targetSaving.value) return;
+  if (!target.provider.trim() || !target.model.trim()) {
+    targetError.value = "请选择渠道和模型。";
+    return;
+  }
+  const epoch = selectionEpoch;
+  const ownerId = current.id;
+  targetSaving.value = true;
+  targetError.value = "";
+  targetNotice.value = "";
+  try {
+    const updated = await api.updateClaw(ownerId, { provider: target.provider.trim(), model: target.model.trim() });
+    targetDrafts.delete(ownerId);
+    emit("updated", updated);
+    if (epoch !== selectionEpoch || props.claw?.id !== ownerId) return;
+    applyTarget(updated);
+    targetNotice.value = "模型与渠道已保存。";
+  } catch (cause) {
+    if (epoch === selectionEpoch && props.claw?.id === ownerId) targetError.value = errText(cause);
+  } finally {
+    if (epoch === selectionEpoch) targetSaving.value = false;
+  }
+}
+
 async function saveWake(): Promise<void> {
   const current = props.claw;
   if (!current || wakeSaving.value) return;
@@ -1035,6 +1137,7 @@ function clearDraftsFor(clawId: string): void {
   }
   chatDrafts.delete(clawId);
   profileDrafts.delete(clawId);
+  targetDrafts.delete(clawId);
   wakeDrafts.delete(clawId);
   promptDrafts.delete(clawId);
 }
@@ -1095,7 +1198,6 @@ onUnmounted(() => {
           <p>
             {{ claw.description || "常驻助手" }}
             <template v-if="modelDisplay"><span aria-hidden="true"> · </span>{{ modelDisplay }}</template>
-            <template v-if="agentDisplay"><span aria-hidden="true"> · </span>智能体：{{ agentDisplay }}</template>
             <template v-if="claw.schedule_enabled">
               <span aria-hidden="true"> · </span>每 {{ claw.schedule_minutes }} 分钟唤醒
             </template>
@@ -1367,7 +1469,7 @@ onUnmounted(() => {
             <button v-for="item in promptPlaceholders" :key="item.token" type="button" class="claw-chip-btn"
               :title="item.description" @click="insertPromptPlaceholder(item.token)">{{ item.token }}</button>
           </div>
-          <p class="claw-meta">点击占位符追加到模板末尾。<code v-pre>{{base_prompt}}</code> 是智能体原提示词；<code v-pre>{{AGENTS.md}}</code> / <code v-pre>{{workspace:notes/todo.md}}</code> 读取工作区文件；<code v-pre>{{workspace_tree}}</code> 列出目录树。</p>
+          <p class="claw-meta">点击占位符追加到模板末尾。<code v-pre>{{base_prompt}}</code> 是 Claw 内置基础说明（不来自 Agent）；<code v-pre>{{AGENTS.md}}</code> / <code v-pre>{{workspace:notes/todo.md}}</code> 读取工作区文件；<code v-pre>{{workspace_tree}}</code> 列出目录树。</p>
           <VTextarea v-model="promptTemplate" class="claw-prompt-editor" rows="16" auto-grow variant="outlined"
             hide-details aria-label="系统提示词模板" :disabled="promptLoading" />
           <div class="claw-inline-actions">
@@ -1407,8 +1509,23 @@ onUnmounted(() => {
           <p v-if="profileError" class="claw-error" role="alert">{{ profileError }}</p>
         </form>
         <section class="claw-channel">
+          <h2>模型与渠道</h2>
+          <p class="claw-meta">Claw 使用自己的渠道与模型，不继承普通对话智能体的配置。</p>
+          <div class="claw-target-fields">
+            <VSelect :model-value="target.provider" :items="providerOptions" label="渠道" density="compact" variant="outlined" hide-details
+              @update:model-value="onTargetProviderChange" />
+            <VSelect v-model="target.model" :items="modelOptions" label="模型" density="compact" variant="outlined" hide-details />
+          </div>
+          <div class="claw-inline-actions">
+            <VBtn type="button" variant="flat" color="primary" :loading="targetSaving" :disabled="!targetDirty || targetSaving" @click="saveTarget">保存模型与渠道</VBtn>
+            <span v-if="targetDirty" class="claw-save-state dirty">有未保存修改</span>
+            <span v-if="targetNotice" class="claw-notice" role="status">{{ targetNotice }}</span>
+          </div>
+          <p v-if="targetError" class="claw-error" role="alert">{{ targetError }}</p>
+        </section>
+        <section class="claw-channel">
           <h2>运行信息</h2>
-          <p>工作区 <code>data/claws/{{ claw.id }}/</code> · 模型 {{ modelDisplay }}<template v-if="agentDisplay"> · 智能体 {{ agentDisplay }}</template></p>
+          <p>工作区 <code>data/claws/{{ claw.id }}/</code> · 模型 {{ modelDisplay }}</p>
           <p class="claw-meta">上次唤醒：{{ timeLabel(claw.last_wake_at) }}<template v-if="claw.schedule_enabled"> · 下次：{{ timeLabel(claw.next_wake_at) }}</template></p>
         </section>
         <section class="claw-danger">
@@ -1531,6 +1648,7 @@ onUnmounted(() => {
 .claw-channel h2, .claw-runs h2 { margin: 0; font-size: var(--md-type-title-small); font-weight: 500; }
 .claw-channel p { margin: 0.5em 0; font-size: var(--md-type-body-small); line-height: 1.65; overflow-wrap: anywhere; }
 .claw-channel code { font-family: var(--app-font-mono, monospace); user-select: all; }
+.claw-target-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0.7em; margin: 0.5em 0 0.7em; }
 .claw-meta { color: var(--md-on-surface-variant); }
 .claw-runs ul { list-style: none; margin: 0.5em 0 0; padding: 0; display: flex; flex-direction: column; gap: 0.55em; }
 .claw-runs li { display: flex; flex-wrap: wrap; gap: 0.45em 0.8em; padding-bottom: 0.5em; border-bottom: 1px solid var(--md-outline-variant); font-size: var(--md-type-body-small); }
@@ -1550,6 +1668,7 @@ onUnmounted(() => {
   .claw-tool-btn { min-height: var(--md-touch-target, 2.6em); }
   .claw-chip-btn, .claw-copy-btn { min-height: var(--md-touch-target, 2.6em); }
   .claw-wake-summary { grid-template-columns: 1fr; gap: 0.6em; }
+  .claw-target-fields { grid-template-columns: 1fr; }
   .claw-webhook-row > span { flex-basis: 100%; }
 }
 </style>

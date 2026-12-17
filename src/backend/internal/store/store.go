@@ -153,7 +153,7 @@ func (s *Store) ensureClaws() error {
 		session_id       TEXT NOT NULL UNIQUE REFERENCES sessions(id) ON DELETE CASCADE,
 		provider         TEXT NOT NULL,
 		model            TEXT NOT NULL,
-		agent_id         TEXT NOT NULL,
+		agent_id         TEXT NOT NULL DEFAULT '',
 		schedule_enabled INTEGER NOT NULL DEFAULT 0,
 		schedule_minutes INTEGER NOT NULL DEFAULT 60,
 		wake_prompt      TEXT NOT NULL DEFAULT '',
@@ -186,6 +186,10 @@ func (s *Store) ensureClaws() error {
 		message_id TEXT NOT NULL DEFAULT '',
 		created_at INTEGER NOT NULL
 	)`); err != nil {
+		return err
+	}
+	if _, err := s.db.Exec(`UPDATE sessions SET agent_id = ''
+		WHERE id IN (SELECT session_id FROM claws) AND agent_id <> ''`); err != nil {
 		return err
 	}
 	_, err := s.db.Exec("CREATE INDEX IF NOT EXISTS claw_runs_by_claw ON claw_runs(claw_id, created_at)")

@@ -3,6 +3,15 @@ import type { Claw, ClawPromptView, Message } from "../../src/api/types.ts";
 
 test("Claw 可创建工作区、编辑提示词模板、控制唤醒并接收 webhook", async ({ page, request }, testInfo) => {
   const renamed = `小爪-${testInfo.project.name}`;
+  const providerId = `clawstub${testInfo.project.name}`;
+  const providerResp = await request.post("/api/v1/providers", {
+    data: { id: providerId, vendor: "custom", base_url: "http://127.0.0.1:1/v1", identity: "bare" },
+  });
+  expect(providerResp.ok()).toBeTruthy();
+  await page.route("**/api/v1/models", route => route.fulfill({ json: [
+    { provider: "dummy", provider_name: "本地示例", upstream_id: "dummy", name: "测试用空模型", thinking_levels: [] },
+    { provider: providerId, provider_name: "备用渠道", upstream_id: "backup-model", name: "备用模型", thinking_levels: [] },
+  ] }));
   await page.goto("/");
   const sidebar = page.locator("#sessions-bar");
   if (await sidebar.evaluate((element) => element.hasAttribute("inert"))) {
@@ -71,6 +80,21 @@ test("Claw 可创建工作区、编辑提示词模板、控制唤醒并接收 we
   const list = await (await request.get("/api/v1/claws")).json() as Claw[];
   const claw = list.find((item) => item.name === renamed);
   expect(claw).toBeTruthy();
+  const settings = page.locator(".claw-settings");
+  await expect(settings).not.toContainText("智能体：");
+  const targetFields = page.locator(".claw-target-fields");
+  await targetFields.getByRole("combobox", { name: "渠道", exact: true }).press("ArrowDown");
+  await page.getByRole("option", { name: /备用渠道/ }).click();
+  await targetFields.getByRole("combobox", { name: "模型", exact: true }).press("ArrowDown");
+  await page.getByRole("option", { name: /备用模型/ }).click();
+  await page.getByRole("button", { name: "保存模型与渠道", exact: true }).click();
+  await expect(settings).toContainText("模型与渠道已保存");
+  const targeted = (await (await request.get("/api/v1/claws")).json() as Claw[]).find((item) => item.id === claw!.id);
+  expect(targeted?.provider).toBe(providerId);
+  expect(targeted?.model).toBe("backup-model");
+  await expect(page.locator(".claw-title")).not.toContainText("智能体");
+  const restored = await request.patch(`/api/v1/claws/${claw!.id}`, { data: { provider: "dummy", model: "dummy" } });
+  expect(restored.ok()).toBeTruthy();
 
   await page.locator(".claw-tabs").getByRole("button", { name: "提示词", exact: true }).click();
   await expect(page.getByLabel("系统提示词模板")).toHaveValue(/\{\{base_prompt\}\}/);

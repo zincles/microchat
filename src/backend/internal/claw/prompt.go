@@ -9,10 +9,12 @@ import (
 	"microchat/internal/config"
 	"microchat/internal/macro"
 	"microchat/internal/model"
-	"microchat/internal/state"
 )
 
 const (
+	// DefaultClawBasePrompt：Claw 自己的基础说明，不来自也不继承任何 Agent。
+	DefaultClawBasePrompt = `你是一个常驻 Claw 助手，拥有独立工作区与隐藏会话。
+持续关注工作区中的说明、记忆与待办；每次收到消息或被唤醒时，先参考这些内容，再给出清晰、可执行的回复。`
 	// DefaultPromptTemplate：老 Claw 没有保存模板时使用；保留 `{{base_prompt}}` 并把工作区记忆文件接入系统提示词。
 	DefaultPromptTemplate = `{{base_prompt}}
 
@@ -47,7 +49,7 @@ var promptPlaceholderPattern = regexp.MustCompile(`\{\{\s*([^{}]+?)\s*\}\}`)
 // PromptPlaceholderDefinitions：Claw 模板可用的占位符（`{{workspace:path}}` 之外还包含会话只读宏）。
 func PromptPlaceholderDefinitions() []PromptPlaceholder {
 	return []PromptPlaceholder{
-		{Token: "{{base_prompt}}", Description: "当前智能体的基础系统提示词（会话覆盖 / Agent 提示词）"},
+		{Token: "{{base_prompt}}", Description: "Claw 内置基础说明（不来自 Agent，可在模板里改写或删除）"},
 		{Token: "{{AGENTS.md}}", Description: "工作区根目录 AGENTS.md（最多 12000 字）"},
 		{Token: "{{MEMORY.md}}", Description: "工作区根目录 MEMORY.md（最多 12000 字）"},
 		{Token: "{{workspace:path}}", Description: "任意工作区文件内容，把 path 换成实际相对路径（如 notes/todo.md）"},
@@ -175,15 +177,6 @@ func templateMacroWarnings(template string) []string {
 
 // PreviewPrompt 渲染指定模板（nil = 使用已保存模板；空串 = 使用默认模板）并返回诊断与占位符说明。
 func (s *Service) PreviewPrompt(claw *model.Claw, templateOverride *string) (PromptView, error) {
-	session, err := s.sessionFor(claw)
-	if err != nil {
-		return PromptView{}, err
-	}
-	agents, err := config.LoadAgents(s.Paths)
-	if err != nil {
-		return PromptView{}, fmt.Errorf("读取智能体配置失败：%w", err)
-	}
-	base, _ := state.ResolveSystemPrompt(*session, agents)
 	template := claw.PromptTemplate
 	if templateOverride != nil {
 		template = *templateOverride
@@ -191,13 +184,13 @@ func (s *Service) PreviewPrompt(claw *model.Claw, templateOverride *string) (Pro
 	if strings.TrimSpace(template) == "" {
 		template = DefaultPromptTemplate
 	}
-	rendered, warnings := s.renderPromptTemplate(claw, template, base)
+	rendered, warnings := s.renderPromptTemplate(claw, template, DefaultClawBasePrompt)
 	warnings = append(warnings, templateMacroWarnings(template)...)
 	prefs, err := config.LoadPrefs(s.Paths)
 	if err != nil {
 		prefs = config.DefaultPrefs()
 	}
-	values := state.MacroValues(prefs, agents, claw.AgentID, claw.Model)
+	values := macro.Values(prefs.UserName, "", claw.Model)
 	rendered = macro.Render(rendered, values)
 	return PromptView{
 		Template:        template,

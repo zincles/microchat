@@ -302,6 +302,7 @@ function onClawDeleted(id: string): void {
 watch(clawVisible, (visible) => {
   if (!visible) return;
   clawOpened.value = true;
+  fillModelSelect();
   void refreshClaws();
 });
 
@@ -411,10 +412,6 @@ const activeClawModelLabel = computed(() => {
   const row = vueModels.value.find((item) => item.provider === current.provider && item.upstream_id === current.model);
   if (!row) return `${current.provider}/${current.model}`;
   return `${providerDisplayName({ id: current.provider, alias: row.alias, name: row.provider_name })} / ${modelLabel(row)}`;
-});
-const activeClawAgentLabel = computed(() => {
-  const current = activeClaw.value;
-  return current ? (agentLabelOf(current.agent_id) || current.agent_id) : "";
 });
 const selectedModel = computed(() => {
   const { provider, model } = sessionInfo.value;
@@ -1738,7 +1735,7 @@ onUnmounted(() => {
       <Transition name="mode-pane">
       <div v-show="sidebarMode === 'claw'" class="workspace-mode claw-pane" :inert="!clawVisible">
         <ClawWorkspace v-if="clawOpened" :claw="activeClaw" :active="clawVisible" :loading="clawsLoading" :error="clawsError"
-          :agent-label="activeClawAgentLabel" :model-label="activeClawModelLabel"
+          :model-label="activeClawModelLabel" :model-groups="modelGroups"
           :toggle-visible="clawVisible && (leftHidden || leftDrawerMode)"
           @retry="refreshClaws" @refresh="refreshClaws" @updated="onClawUpdated" @deleted="onClawDeleted">
           <template #sidebar-toggle>

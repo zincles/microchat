@@ -19,7 +19,7 @@ import (
 	"microchat/internal/config"
 	"microchat/internal/logx"
 	"microchat/internal/model"
-	"microchat/internal/state"
+	"microchat/internal/providers"
 	"microchat/internal/store"
 )
 
@@ -52,6 +52,8 @@ func New(st *store.Store, paths config.Paths, chatService *chat.Service) *Servic
 type Update struct {
 	Name            *string
 	Description     *string
+	Provider        *string
+	Model           *string
 	ScheduleEnabled *bool
 	ScheduleMinutes *int
 	WakePrompt      *string
@@ -116,8 +118,43 @@ func randomToken() (string, error) {
 	return hex.EncodeToString(bytes), nil
 }
 
-// Create 创建 Claw 的隐藏会话、工作区目录和配置记录。
-func (s *Service) Create(name, description string) (model.Claw, error) {
+// validateClawTarget：Claw 独立选择渠道与模型，不走普通会话的 Agent。
+func (s *Service) validateClawTarget(provider, modelID string, allowDefaults bool) (string, string, error) {
+	provider = strings.TrimSpace(provider)
+	modelID = strings.TrimSpace(modelID)
+	if provider == "" && modelID == "" {
+		if !allowDefaults {
+			return "", "", store.InvalidError("Claw 必须同时配置渠道和模型")
+		}
+		cfg, err := config.LoadConfig(s.Paths)
+		if err != nil {
+			return "", "", fmt.Errorf("读取默认配置失败：%w", err)
+		}
+		provider = strings.TrimSpace(cfg.Defaults.Provider)
+		modelID = strings.TrimSpace(cfg.Defaults.Model)
+	}
+	if provider == "" || modelID == "" {
+		return "", "", store.InvalidError("Claw 渠道和模型必须同时配置")
+	}
+	providersConfig, err := config.LoadProviders(s.Paths)
+	if err != nil {
+		return "", "", fmt.Errorf("读取渠道配置失败：%w", err)
+	}
+	found, ok := providersConfig.Get(provider)
+	if !ok {
+		return "", "", store.InvalidError(fmt.Sprintf("渠道 %q 不存在", provider))
+	}
+	if found.Disabled {
+		return "", "", store.InvalidError(fmt.Sprintf("渠道 %q 已停用", provider))
+	}
+	if providers.SelectBackend(provider, modelID, providersConfig).Name == providers.BackendFallback {
+		return "", "", store.InvalidError(fmt.Sprintf("模型 %q 在这种渠道下不可用", modelID))
+	}
+	return provider, modelID, nil
+}
+
+// Create 创建 Claw 的隐藏会话、工作区目录和配置记录；隐藏会话不绑定任何 Agent。
+func (s *Service) Create(name, description, provider, modelID string) (model.Claw, error) {
 	name, err := validName(name)
 	if err != nil {
 		return model.Claw{}, err
@@ -126,19 +163,18 @@ func (s *Service) Create(name, description string) (model.Claw, error) {
 	if err != nil {
 		return model.Claw{}, err
 	}
-	cfg, err := config.LoadConfig(s.Paths)
+	provider, modelID, err = s.validateClawTarget(provider, modelID, true)
 	if err != nil {
-		return model.Claw{}, fmt.Errorf("读取配置失败：%w", err)
+		return model.Claw{}, err
 	}
-	agents, err := config.LoadAgents(s.Paths)
-	if err != nil {
-		return model.Claw{}, fmt.Errorf("读取智能体配置失败：%w", err)
-	}
-	agentID := config.EffectiveDefaultAgent(agents, cfg)
 	session, err := s.Store.CreateSessionWithArchive(model.Session{
-		Provider: cfg.Defaults.Provider, Model: cfg.Defaults.Model, AgentID: agentID, Title: name,
+		Provider: provider, Model: modelID, Title: name,
 	}, nil, nil)
 	if err != nil {
+		return model.Claw{}, err
+	}
+	if err := s.Store.SetSessionAgent(session.ID, ""); err != nil {
+		_ = s.Store.DeleteSession(session.ID)
 		return model.Claw{}, err
 	}
 	id, err := nextID()
@@ -154,7 +190,7 @@ func (s *Service) Create(name, description string) (model.Claw, error) {
 	now := time.Now().UnixMilli()
 	claw := model.Claw{
 		ID: id, Name: name, Description: description, SessionID: session.ID,
-		Provider: session.Provider, Model: session.Model, AgentID: session.AgentID,
+		Provider: provider, Model: modelID,
 		ScheduleEnabled: false, ScheduleMinutes: DefaultScheduleMinute,
 		WakePrompt: DefaultWakePrompt, WebhookToken: token, CreatedAt: now, UpdatedAt: now,
 	}
@@ -193,6 +229,19 @@ func (s *Service) Update(id string, patch Update) (model.Claw, error) {
 			return model.Claw{}, err
 		}
 	}
+	targetChanged := false
+	if patch.Provider != nil || patch.Model != nil {
+		if patch.Provider == nil || patch.Model == nil {
+			return model.Claw{}, store.InvalidError("Claw 渠道和模型必须同时配置")
+		}
+		provider, modelID, err := s.validateClawTarget(*patch.Provider, *patch.Model, false)
+		if err != nil {
+			return model.Claw{}, err
+		}
+		targetChanged = provider != claw.Provider || modelID != claw.Model
+		claw.Provider = provider
+		claw.Model = modelID
+	}
 	if patch.PromptTemplate != nil {
 		template := *patch.PromptTemplate
 		if len([]rune(template)) > MaxPromptTemplateRunes {
@@ -225,9 +274,14 @@ func (s *Service) Update(id string, patch Update) (model.Claw, error) {
 		nextWake = &claw.NextWakeAt
 	}
 	claw.UpdatedAt = now
-	if err := s.Store.UpdateClawSettings(claw.ID, claw.Name, claw.Description, claw.ScheduleEnabled,
-		claw.ScheduleMinutes, claw.WakePrompt, claw.PromptTemplate, nextWake, claw.UpdatedAt); err != nil {
+	if err := s.Store.UpdateClawSettings(claw.ID, claw.Name, claw.Description, claw.Provider, claw.Model,
+		claw.ScheduleEnabled, claw.ScheduleMinutes, claw.WakePrompt, claw.PromptTemplate, nextWake, claw.UpdatedAt); err != nil {
 		return model.Claw{}, err
+	}
+	if targetChanged {
+		if err := s.Store.SetSessionModel(claw.SessionID, claw.Provider, claw.Model); err != nil {
+			logx.Warnf("Claw %s 同步隐藏会话模型失败：%v", shortID(claw.ID), err)
+		}
 	}
 	updated, err := s.Get(id)
 	if err != nil {
@@ -279,27 +333,24 @@ func (s *Service) sessionFor(claw *model.Claw) (*model.Session, error) {
 	return session, nil
 }
 
-// preparedSession：按 Claw 的提示词模板渲染本次系统提示词（含 base prompt 与工作区文件占位符）。
-// 只服务本次调用，不写回 sessions，因而模板和工作区改动下一次唤醒就会生效。
+// preparedSession：按 Claw 自己的模板、渠道和模型构造本次调用；绝不继承任何 Agent 属性。
+// 只服务本次调用，不写回 sessions，因而模板、工作区与模型改动下一次唤醒就会生效。
 func (s *Service) preparedSession(claw *model.Claw) (*model.Session, error) {
 	session, err := s.sessionFor(claw)
 	if err != nil {
 		return nil, err
 	}
-	agents, err := config.LoadAgents(s.Paths)
-	if err != nil {
-		logx.Warnf("Claw %s 读取智能体失败，使用原系统提示词：%v", shortID(claw.ID), err)
-		return session, nil
-	}
-	base, _ := state.ResolveSystemPrompt(*session, agents)
-	rendered, warnings := s.renderPromptTemplate(claw, claw.PromptTemplate, base)
+	rendered, warnings := s.renderPromptTemplate(claw, claw.PromptTemplate, DefaultClawBasePrompt)
 	for _, warning := range warnings {
 		logx.Warnf("Claw %s 系统提示词模板：%s", shortID(claw.ID), warning)
 	}
 	if strings.TrimSpace(rendered) == "" {
-		rendered = base
+		rendered = DefaultClawBasePrompt
 	}
 	copySession := *session
+	copySession.AgentID = ""
+	copySession.Provider = claw.Provider
+	copySession.Model = claw.Model
 	copySession.SystemPrompt = rendered
 	return &copySession, nil
 }

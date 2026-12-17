@@ -7,13 +7,13 @@ import (
 	"microchat/internal/model"
 )
 
-const clawColumns = "id, name, description, session_id, provider, model, agent_id, schedule_enabled, schedule_minutes, wake_prompt, prompt_template, next_wake_at, last_wake_at, webhook_token, created_at, updated_at"
+const clawColumns = "id, name, description, session_id, provider, model, schedule_enabled, schedule_minutes, wake_prompt, prompt_template, next_wake_at, last_wake_at, webhook_token, created_at, updated_at"
 
 func scanClaw(row scanner) (model.Claw, error) {
 	var claw model.Claw
 	var enabled int
 	err := row.Scan(&claw.ID, &claw.Name, &claw.Description, &claw.SessionID, &claw.Provider, &claw.Model,
-		&claw.AgentID, &enabled, &claw.ScheduleMinutes, &claw.WakePrompt, &claw.PromptTemplate, &claw.NextWakeAt, &claw.LastWakeAt,
+		&enabled, &claw.ScheduleMinutes, &claw.WakePrompt, &claw.PromptTemplate, &claw.NextWakeAt, &claw.LastWakeAt,
 		&claw.WebhookToken, &claw.CreatedAt, &claw.UpdatedAt)
 	claw.ScheduleEnabled = enabled != 0
 	return claw, err
@@ -62,9 +62,10 @@ func (s *Store) CreateClaw(claw model.Claw) error {
 	if claw.ScheduleEnabled {
 		enabled = 1
 	}
-	_, err := s.db.Exec(`INSERT INTO claws (`+clawColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		claw.ID, claw.Name, claw.Description, claw.SessionID, claw.Provider, claw.Model, claw.AgentID,
+	_, err := s.db.Exec(`INSERT INTO claws (id, name, description, session_id, provider, model, agent_id,
+		schedule_enabled, schedule_minutes, wake_prompt, prompt_template, next_wake_at, last_wake_at, webhook_token, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		claw.ID, claw.Name, claw.Description, claw.SessionID, claw.Provider, claw.Model,
 		enabled, claw.ScheduleMinutes, claw.WakePrompt, claw.PromptTemplate, claw.NextWakeAt, claw.LastWakeAt,
 		claw.WebhookToken, claw.CreatedAt, claw.UpdatedAt)
 	return err
@@ -80,7 +81,7 @@ func (s *Store) TouchClawLastWake(id string, at int64) error {
 
 // UpdateClawSettings 只更新配置；nextWakeAt 为 nil 时保留调度器当前的下次唤醒时间。
 // 最近唤醒时间由 TouchClawLastWake / AdvanceClawWake 单独维护。
-func (s *Store) UpdateClawSettings(id, name, description string, enabled bool, minutes int, wakePrompt, promptTemplate string, nextWakeAt *int64, updatedAt int64) error {
+func (s *Store) UpdateClawSettings(id, name, description, provider, model string, enabled bool, minutes int, wakePrompt, promptTemplate string, nextWakeAt *int64, updatedAt int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	enabledValue := 0
@@ -91,9 +92,9 @@ func (s *Store) UpdateClawSettings(id, name, description string, enabled bool, m
 	if nextWakeAt != nil {
 		next = *nextWakeAt
 	}
-	result, err := s.db.Exec(`UPDATE claws SET name = ?, description = ?, schedule_enabled = ?, schedule_minutes = ?,
+	result, err := s.db.Exec(`UPDATE claws SET name = ?, description = ?, provider = ?, model = ?, schedule_enabled = ?, schedule_minutes = ?,
 		wake_prompt = ?, prompt_template = ?, next_wake_at = COALESCE(?, next_wake_at), updated_at = ? WHERE id = ?`,
-		name, description, enabledValue, minutes, wakePrompt, promptTemplate, next, updatedAt, id)
+		name, description, provider, model, enabledValue, minutes, wakePrompt, promptTemplate, next, updatedAt, id)
 	if err != nil {
 		return err
 	}

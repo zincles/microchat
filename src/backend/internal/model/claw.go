@@ -8,7 +8,6 @@ type Claw struct {
 	SessionID       string `json:"session_id"`
 	Provider        string `json:"provider"`
 	Model           string `json:"model"`
-	AgentID         string `json:"agent_id"`
 	ScheduleEnabled bool   `json:"schedule_enabled"`
 	ScheduleMinutes int    `json:"schedule_minutes"`
 	WakePrompt      string `json:"wake_prompt"`

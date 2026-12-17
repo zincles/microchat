@@ -14,11 +14,15 @@ import (
 type CreateClawReq struct {
 	Name        *string `json:"name"`
 	Description *string `json:"description"`
+	Provider    *string `json:"provider"`
+	Model       *string `json:"model"`
 }
 
 type UpdateClawReq struct {
 	Name            *string `json:"name"`
 	Description     *string `json:"description"`
+	Provider        *string `json:"provider"`
+	Model           *string `json:"model"`
 	ScheduleEnabled *bool   `json:"schedule_enabled"`
 	ScheduleMinutes *int    `json:"schedule_minutes"`
 	WakePrompt      *string `json:"wake_prompt"`
@@ -111,7 +115,14 @@ func (s *Server) createClaw(w http.ResponseWriter, r *http.Request) {
 	if req.Description != nil {
 		description = *req.Description
 	}
-	created, err := s.claws.Create(*req.Name, description)
+	provider, modelID := "", ""
+	if req.Provider != nil {
+		provider = *req.Provider
+	}
+	if req.Model != nil {
+		modelID = *req.Model
+	}
+	created, err := s.claws.Create(*req.Name, description, provider, modelID)
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -128,7 +139,8 @@ func (s *Server) updateClaw(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	updated, err := s.claws.Update(r.PathValue("claw_id"), claw.Update{
-		Name: req.Name, Description: req.Description, ScheduleEnabled: req.ScheduleEnabled,
+		Name: req.Name, Description: req.Description, Provider: req.Provider, Model: req.Model,
+		ScheduleEnabled: req.ScheduleEnabled,
 		ScheduleMinutes: req.ScheduleMinutes, WakePrompt: req.WakePrompt,
 		PromptTemplate: req.PromptTemplate, ResetSchedule: req.ResetSchedule,
 	})

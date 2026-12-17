@@ -189,8 +189,8 @@ func TestClawWorkspaceFilesReachSystemPrompt(t *testing.T) {
 	waitClawIdle(t, server, claw.SessionID)
 	select {
 	case body := <-received:
-		if !strings.Contains(body, "工作区专用指令：先检查清单") || !strings.Contains(body, "You are a helpful assistant.") {
-			t.Fatalf("系统提示词缺少原 Agent 内容或工作区文件：%s", body)
+		if !strings.Contains(body, "工作区专用指令：先检查清单") || !strings.Contains(body, "常驻 Claw 助手") {
+			t.Fatalf("系统提示词缺少 Claw 基础说明或工作区文件：%s", body)
 		}
 	case <-time.After(3 * time.Second):
 		messages := decodeBody[[]model.Message](t, call(server, http.MethodGet, "/api/v1/claws/"+claw.ID+"/messages", ""))
@@ -346,23 +346,57 @@ func TestClawPromptTemplateAndPreview(t *testing.T) {
 	st, paths := newTestStore(t)
 	if err := config.SaveJSON(paths.Config("config.json"), map[string]any{
 		"server":   map[string]any{"refresh_models_on_start": false},
-		"defaults": map[string]any{"provider": "stub", "model": "m", "agent": "default"},
+		"defaults": map[string]any{"provider": "dummy", "model": "dummy", "agent": "poison"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.SaveJSON(paths.Config("agents.json"), map[string]any{
+		"default_agent": "poison",
+		"agents": []map[string]any{{
+			"id": "poison", "name": "会污染 Claw 的智能体", "system_prompt": "SHOULD_NOT_APPEAR",
+		}},
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := config.SaveJSON(paths.Config("providers.json"), mustJSON(t,
-		`{"providers":[{"id":"stub","vendor":"custom","base_url":"`+stub.URL+`","identity":"bare"}]}`)); err != nil {
+		`{"providers":[{"id":"dummy","vendor":"dummy"},{"id":"stub","vendor":"custom","base_url":"`+stub.URL+`","identity":"bare"}]}`)); err != nil {
 		t.Fatal(err)
 	}
 	server := newTestServer(t, st, paths)
 	clawValue := decodeBody[model.Claw](t, call(server, http.MethodPost, "/api/v1/claws", `{"name":"模板测试"}`))
+	if clawValue.Provider != "dummy" || clawValue.Model != "dummy" {
+		t.Fatalf("Claw 默认渠道模型应取全局默认而不是 Agent：%+v", clawValue)
+	}
+	hidden, err := st.GetSession(clawValue.SessionID)
+	if err != nil || hidden == nil || hidden.AgentID != "" {
+		t.Fatalf("Claw 隐藏会话不应绑定 Agent：session=%+v err=%v", hidden, err)
+	}
 
 	defaultView := decodeBody[claw.PromptView](t, call(server, http.MethodGet, "/api/v1/claws/"+clawValue.ID+"/prompt", ""))
 	if !strings.Contains(defaultView.Template, "{{base_prompt}}") || !strings.Contains(defaultView.Rendered, "# Claw 工作区") {
 		t.Fatalf("默认提示词模板/预览不对：%+v", defaultView)
 	}
+	if !strings.Contains(defaultView.Rendered, "常驻 Claw 助手") || strings.Contains(defaultView.Rendered, "SHOULD_NOT_APPEAR") {
+		t.Fatalf("Claw 默认提示词不应继承 Agent：%s", defaultView.Rendered)
+	}
 	if len(defaultView.Placeholders) == 0 {
 		t.Fatal("提示词预览应返回可用占位符")
+	}
+
+	if bad := call(server, http.MethodPatch, "/api/v1/claws/"+clawValue.ID, `{"provider":"missing","model":"m"}`); bad.Code != http.StatusBadRequest {
+		t.Fatalf("不存在的渠道应 400：%d %s", bad.Code, bad.Body.String())
+	}
+	if bad := call(server, http.MethodPatch, "/api/v1/claws/"+clawValue.ID, `{"provider":"stub"}`); bad.Code != http.StatusBadRequest {
+		t.Fatalf("只改渠道应 400：%d %s", bad.Code, bad.Body.String())
+	}
+	targeted := decodeBody[model.Claw](t, call(server, http.MethodPatch, "/api/v1/claws/"+clawValue.ID,
+		`{"provider":"stub","model":"m"}`))
+	if targeted.Provider != "stub" || targeted.Model != "m" {
+		t.Fatalf("Claw 独立渠道模型保存失败：%+v", targeted)
+	}
+	hidden, err = st.GetSession(clawValue.SessionID)
+	if err != nil || hidden == nil || hidden.Provider != "stub" || hidden.Model != "m" || hidden.AgentID != "" {
+		t.Fatalf("隐藏会话应同步 Claw 渠道模型且无 Agent：session=%+v err=%v", hidden, err)
 	}
 
 	if got := call(server, http.MethodPut, "/api/v1/claws/"+clawValue.ID+"/workspace/notes.md", `{"content":"笔记正文"}`); got.Code != http.StatusOK {
@@ -400,10 +434,13 @@ func TestClawPromptTemplateAndPreview(t *testing.T) {
 	waitClawIdle(t, server, clawValue.SessionID)
 	select {
 	case body := <-received:
-		for _, want := range []string{"NAME=模板测试", "AGENTS=AGENT内容", "NOTE=笔记正文", "You are a helpful assistant.", "UNK={{nope}}"} {
+		for _, want := range []string{"NAME=模板测试", "AGENTS=AGENT内容", "NOTE=笔记正文", "常驻 Claw 助手", "UNK={{nope}}"} {
 			if !strings.Contains(body, want) {
 				t.Fatalf("上游请求缺少 %q：%s", want, body)
 			}
+		}
+		if strings.Contains(body, "SHOULD_NOT_APPEAR") {
+			t.Fatalf("Claw 上游请求不应带入 Agent 提示词：%s", body)
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("上游没有收到请求")

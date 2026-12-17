@@ -5,7 +5,6 @@ export interface Claw {
   session_id: string;
   provider: string;
   model: string;
-  agent_id: string;
   schedule_enabled: boolean;
   schedule_minutes: number;
   wake_prompt: string;
@@ -44,11 +43,15 @@ export interface ClawFileContent {
 export interface CreateClawRequest {
   name: string;
   description?: string;
+  provider?: string;
+  model?: string;
 }
 
 export interface UpdateClawRequest {
   name?: string;
   description?: string;
+  provider?: string;
+  model?: string;
   schedule_enabled?: boolean;
   schedule_minutes?: number;
   wake_prompt?: string;
