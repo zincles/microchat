@@ -21,7 +21,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ retry: []; updated: [claw: Claw]; deleted: [id: string]; refresh: [] }>();
 const api = sharedApi();
-type Tab = "chat" | "workspace" | "wake" | "prompt" | "settings";
+type Tab = "chat" | "workspace" | "wake" | "prompt" | "tools" | "settings";
 const tab = ref<Tab>("chat");
 const modelDisplay = computed(() => props.modelLabel || (props.claw ? `${props.claw.provider}/${props.claw.model}` : ""));
 
@@ -194,7 +194,7 @@ async function stopTurn(): Promise<void> {
 }
 
 function setTab(value: unknown): void {
-  if (value === "chat" || value === "workspace" || value === "wake" || value === "prompt" || value === "settings") {
+  if (value === "chat" || value === "workspace" || value === "wake" || value === "prompt" || value === "tools" || value === "settings") {
     tab.value = value;
   }
 }
@@ -1210,6 +1210,7 @@ onUnmounted(() => {
             <VBtn value="workspace">工作区</VBtn>
             <VBtn value="wake">唤醒</VBtn>
             <VBtn value="prompt">提示词</VBtn>
+            <VBtn value="tools">工具</VBtn>
             <VBtn value="settings">设置</VBtn>
           </VBtnToggle>
         </div>
@@ -1496,6 +1497,14 @@ onUnmounted(() => {
         </section>
       </div>
 
+      <div v-else-if="tab === 'tools'" class="claw-tools">
+        <section class="claw-tools-placeholder">
+          <span class="claw-empty-icon" aria-hidden="true" v-html="ICONS.wrench"></span>
+          <h2>工具</h2>
+          <p class="claw-meta">工具页已预留，尚未接入。后续将在这里配置 Claw 可用的工具。</p>
+        </section>
+      </div>
+
       <div v-else class="claw-settings">
         <form class="claw-settings-form" @submit.prevent="saveProfile">
           <h2>基本设置</h2>
@@ -1613,7 +1622,10 @@ onUnmounted(() => {
 .claw-editor-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.7em; flex: 1; min-height: 0; text-align: center; color: var(--md-on-surface-variant); }
 .claw-empty-icon { display: inline-flex; width: 3.2em; height: 3.2em; align-items: center; justify-content: center; border-radius: var(--md-shape-full); background: var(--md-surface-container-low); color: var(--md-on-surface-variant); }
 .claw-empty-icon :deep(svg) { width: 1.7em; height: 1.7em; display: block; }
-.claw-wake, .claw-prompt { display: flex; flex-direction: column; gap: 1.2em; flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; width: min(100%, 1000px); margin: 0 auto; padding: var(--chat-space) var(--chat-inset, 1em) 2em; }
+.claw-wake, .claw-prompt, .claw-tools { display: flex; flex-direction: column; gap: 1.2em; flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; width: min(100%, 1000px); margin: 0 auto; padding: var(--chat-space) var(--chat-inset, 1em) 2em; }
+.claw-tools-placeholder { display: flex; flex: 1 1 auto; flex-direction: column; align-items: center; justify-content: center; gap: var(--chat-space); padding: 2em; text-align: center; color: var(--md-on-surface-variant); }
+.claw-tools-placeholder h2 { margin: 0; font-size: var(--md-type-title-medium); font-weight: 500; color: var(--md-on-surface); }
+.claw-tools-placeholder p { margin: 0; max-width: 28em; }
 .claw-wake-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1em; flex: none; padding-bottom: 1em; border-bottom: 1px solid var(--md-outline-variant); }
 .claw-wake-summary > div { display: flex; flex-direction: column; gap: 0.2em; min-width: 0; }
 .claw-wake-summary span { color: var(--md-on-surface-variant); font-size: var(--md-type-label-small); }

@@ -107,6 +107,9 @@ test("Claw 可创建工作区、编辑提示词模板、控制唤醒并接收 we
   const promptView = await (await request.get(`/api/v1/claws/${claw!.id}/prompt`)).json() as ClawPromptView;
   expect(promptView.template).toContain("{{claw_name}}");
 
+  await page.locator(".claw-tabs").getByRole("button", { name: "工具", exact: true }).click();
+  await expect(page.locator(".claw-tools")).toContainText("工具页已预留，尚未接入");
+
   await page.locator(".claw-tabs").getByRole("button", { name: "唤醒", exact: true }).click();
   await expect(page.locator(".claw-wake-summary")).toContainText("未启用");
   await page.locator(".claw-field").click();
