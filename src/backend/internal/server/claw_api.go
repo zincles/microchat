@@ -216,6 +216,30 @@ func (s *Server) readClawFile(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, file)
 }
 
+func (s *Server) createClawFile(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireClaw(w, r); !ok {
+		return
+	}
+	var req ClawFileWriteReq
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if req.Content == nil {
+		missingField(w, "content")
+		return
+	}
+	file, err := s.claws.CreateFile(r.PathValue("claw_id"), r.PathValue("name"), *req.Content)
+	if err != nil {
+		if errors.Is(err, claw.ErrFileExists) {
+			writeError(w, http.StatusConflict, "conflict", "工作区文件已存在")
+			return
+		}
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, file)
+}
+
 func (s *Server) writeClawFile(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.requireClaw(w, r); !ok {
 		return

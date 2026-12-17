@@ -353,6 +353,8 @@ export function createApi({ base, fetchFn = fetch }: CreateApiOptions) {
     clawRuns: (id: string) => call<ClawRun[]>("GET", `/claws/${enc(id)}/runs`),
     clawWorkspace: (id: string) => call<ClawWorkspaceFile[]>("GET", `/claws/${enc(id)}/workspace`),
     readClawFile: (id: string, name: string) => call<ClawFileContent>("GET", `/claws/${enc(id)}/workspace/${enc(name)}`),
+    createClawFile: (id: string, name: string, content = "") =>
+      call<ClawFileContent>("POST", `/claws/${enc(id)}/workspace/${enc(name)}`, { content }),
     writeClawFile: (id: string, name: string, content: string) =>
       call<ClawFileContent>("PUT", `/claws/${enc(id)}/workspace/${enc(name)}`, { content }),
     listSessions: () => call<SessionView[]>("GET", "/sessions"),

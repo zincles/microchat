@@ -68,6 +68,7 @@ func New(st *store.Store, paths config.Paths, chatService *chat.Service,
 	s.mux.HandleFunc("GET /api/v1/claws/{claw_id}/runs", s.listClawRuns)
 	s.mux.HandleFunc("GET /api/v1/claws/{claw_id}/workspace", s.listClawWorkspace)
 	s.mux.HandleFunc("GET /api/v1/claws/{claw_id}/workspace/{name}", s.readClawFile)
+	s.mux.HandleFunc("POST /api/v1/claws/{claw_id}/workspace/{name}", s.createClawFile)
 	s.mux.HandleFunc("PUT /api/v1/claws/{claw_id}/workspace/{name}", s.writeClawFile)
 	s.mux.HandleFunc("POST /api/v1/claws/{claw_id}/webhook", s.clawWebhook)
 	s.mux.HandleFunc("POST /api/v1/live/heartbeat", s.liveHeartbeat)

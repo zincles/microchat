@@ -744,12 +744,12 @@ Mermaid chunk 在首次渲染时向已通过 Cookie 校验的网页入口请求�
 | POST | `/api/v1/claws/{claw_id}/wake` | `{prompt?}` | `TurnAccepted` · 202 | 立即唤醒一次；空 prompt 用 Claw 的唤醒指令或默认指令，并记录运行。 |
 | GET | `/api/v1/claws/{claw_id}/runs` | — | `[ClawRun]` | 最近 50 条定时/外部入口的派发记录（来源、状态、消息 ID、错误）。 |
 | GET | `/api/v1/claws/{claw_id}/workspace` | — | `[ClawFile]` | 列出工作区顶层普通文件（名称、字节数、更新时间）。 |
-| GET/PUT | `/api/v1/claws/{claw_id}/workspace/{name}` | PUT `{content}` | `ClawFileContent` | 读/写工作区文件；文件名仅字母数字与 `._-`，上限 256 KiB，原子替换写入。 |
+| GET/POST/PUT | `/api/v1/claws/{claw_id}/workspace/{name}` | POST/PUT `{content}` | `ClawFileContent` | 读/写工作区文件；文件名仅字母数字与 `._-`，上限 256 KiB。PUT 原子替换；POST 只新建且同名返回 409，避免「新建」覆盖旧文件。 |
 | POST | `/api/v1/claws/{claw_id}/webhook` | `{message}` | `TurnAccepted` · 202 | 外部渠道入口；请求头 `X-Claw-Token` 必须等于该 Claw 的令牌。开启站点登录时只对这条 POST 路径豁免 Cookie，由 API 自己校验令牌。 |
 
-- 后台调度器随服务进程启动，每 5 秒检查一次到点的 Claw；会话正在运行则跳过，成功派发会推进 `next_wake_at` 并写 `claw_runs`。派发失败不改历史正文。
-- Claw 的工作区文件只在 `data/claws/<claw_id>/` 下读写；普通会话列表用 `claw.session_id` 排除隐藏会话。删除 Claw 时连同隐藏会话与工作区一起清理。
-- 每次 `messages` / `wake` / Webhook / 定时唤醒调用前，`AGENTS.md` 与 `MEMORY.md` 的内容（各最多 12000 字）会附在本次系统提示词后的 `# Claw 工作区` 段，不写回 `sessions.system_prompt`。
+- 后台调度器随服务进程启动，每 5 秒检查一次到点的 Claw；会话正在运行则跳过，成功派发会推进 `next_wake_at` 并写 `claw_runs`。派发失败不改历史正文。手动唤醒与 Webhook 受理成功也会更新 `last_wake_at`；设置保存只写配置，调度器用条件更新推进时间，避免互相覆盖。
+- **工作区按 Claw 独立，不按 `agents.json` 的 Agent 分配**：每个 Claw 在 `data/claws/<claw_id>/` 有自己的目录；多个 Claw 即使使用同一个 Agent 也不共享文件。普通会话/普通智能体没有工作区。普通会话列表用 `claw.session_id` 排除隐藏会话。删除 Claw 时连同隐藏会话与工作区一起清理。
+- 每次 `messages` / `wake` / Webhook / 定时唤醒调用前，`AGENTS.md` 与 `MEMORY.md` 的内容（各最多 12000 字）会附在本次系统提示词后的 `# Claw 工作区` 段，不写回 `sessions.system_prompt`。其他工作区文件只保存不注入；当前模型没有自主读写工作区的工具，文件由用户在 Claw 工作区页签编辑。
 
 ### 会话与消息
 

@@ -32,6 +32,9 @@ const (
 // ErrUnauthorized：webhook 令牌不匹配。
 var ErrUnauthorized = errors.New("claw webhook unauthorized")
 
+// ErrFileExists：新建工作区文件时目标已经存在。
+var ErrFileExists = errors.New("claw file already exists")
+
 var fileNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
 // Service：Claw 的持久化操作、工作区文件、调度执行与外部消息入口。
@@ -198,16 +201,27 @@ func (s *Service) Update(id string, patch Update) (model.Claw, error) {
 		}
 		claw.ScheduleMinutes = *patch.ScheduleMinutes
 	}
+	var nextWake *int64
 	if !claw.ScheduleEnabled {
 		claw.NextWakeAt = 0
+		nextWake = &claw.NextWakeAt
 	} else if !previousEnabled || previousMinutes != claw.ScheduleMinutes || previousNext == 0 {
 		claw.NextWakeAt = now + int64(claw.ScheduleMinutes)*60_000
+		nextWake = &claw.NextWakeAt
 	}
 	claw.UpdatedAt = now
-	if err := s.Store.UpdateClaw(*claw); err != nil {
+	if err := s.Store.UpdateClawSettings(claw.ID, claw.Name, claw.Description, claw.ScheduleEnabled,
+		claw.ScheduleMinutes, claw.WakePrompt, nextWake, claw.UpdatedAt); err != nil {
 		return model.Claw{}, err
 	}
-	return *claw, nil
+	updated, err := s.Get(id)
+	if err != nil {
+		return model.Claw{}, err
+	}
+	if updated == nil {
+		return model.Claw{}, store.ErrNotFound
+	}
+	return *updated, nil
 }
 
 func (s *Service) Delete(id string) error {
@@ -336,6 +350,11 @@ func (s *Service) Wake(ctx context.Context, id, prompt string) (chat.Accepted, e
 		content = DefaultWakePrompt
 	}
 	accepted, acceptErr := s.Chat.Accept(*session, content)
+	if acceptErr == nil {
+		if err := s.Store.TouchClawLastWake(claw.ID, time.Now().UnixMilli()); err != nil {
+			logx.Warnf("Claw %s 更新上次唤醒时间失败：%v", shortID(claw.ID), err)
+		}
+	}
 	s.recordRun(claw.ID, "manual", content, accepted, acceptErr)
 	return accepted, acceptErr
 }
@@ -364,6 +383,11 @@ func (s *Service) Webhook(ctx context.Context, id, token, message string) (chat.
 		return chat.Accepted{}, err
 	}
 	accepted, acceptErr := s.Chat.Accept(*session, content)
+	if acceptErr == nil {
+		if err := s.Store.TouchClawLastWake(claw.ID, time.Now().UnixMilli()); err != nil {
+			logx.Warnf("Claw %s 更新上次唤醒时间失败：%v", shortID(claw.ID), err)
+		}
+	}
 	s.recordRun(claw.ID, "webhook", content, accepted, acceptErr)
 	return accepted, acceptErr
 }
@@ -433,11 +457,16 @@ func (s *Service) Tick(ctx context.Context, now time.Time) {
 		if next <= nowMS {
 			next = nowMS + interval
 		}
+		expectedNext := claw.NextWakeAt
 		claw.NextWakeAt = next
 		claw.LastWakeAt = nowMS
 		claw.UpdatedAt = nowMS
-		if err := s.Store.UpdateClaw(claw); err != nil {
+		advanced, err := s.Store.AdvanceClawWake(claw.ID, expectedNext, next, nowMS, minutes)
+		if err != nil {
 			logx.Warnf("Claw %s 推进下次唤醒时间失败：%v", shortID(claw.ID), err)
+			continue
+		}
+		if !advanced {
 			continue
 		}
 		prompt := strings.TrimSpace(claw.WakePrompt)
@@ -464,7 +493,7 @@ func (s *Service) ensureWorkspace(claw model.Claw) error {
 		return err
 	}
 	defaults := map[string]string{
-		"AGENTS.md": fmt.Sprintf("# %s\n\n你在这里维护这个 Claw 的工作说明、约束与长期目标。\n", claw.Name),
+		"AGENTS.md": fmt.Sprintf("# %s\n\n在这里记录这个 Claw 的工作说明、约束与长期目标；每次对话时会把内容附给模型。\n", claw.Name),
 		"MEMORY.md": "# 记忆\n\n",
 	}
 	for name, content := range defaults {
@@ -548,6 +577,42 @@ func (s *Service) ReadFile(id, name string) (FileContent, error) {
 		return FileContent{}, err
 	}
 	return FileContent{Name: name, Content: string(data)}, nil
+}
+
+// CreateFile 只在目标不存在时新建工作区文件；与编辑用的 WriteFile 分开，避免新建表单覆盖已有内容。
+func (s *Service) CreateFile(id, name, content string) (FileContent, error) {
+	claw, err := s.Get(id)
+	if err != nil {
+		return FileContent{}, err
+	}
+	if err := validFileName(name); err != nil {
+		return FileContent{}, err
+	}
+	if len([]byte(content)) > MaxFileBytes {
+		return FileContent{}, store.InvalidError("工作区文件超过 256 KiB")
+	}
+	dir := s.workspaceDir(claw.ID)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return FileContent{}, err
+	}
+	path := filepath.Join(dir, name)
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		if os.IsExist(err) {
+			return FileContent{}, ErrFileExists
+		}
+		return FileContent{}, err
+	}
+	if _, err := file.WriteString(content); err != nil {
+		_ = file.Close()
+		_ = os.Remove(path)
+		return FileContent{}, err
+	}
+	if err := file.Close(); err != nil {
+		_ = os.Remove(path)
+		return FileContent{}, err
+	}
+	return FileContent{Name: name, Content: content}, nil
 }
 
 func (s *Service) WriteFile(id, name, content string) (FileContent, error) {

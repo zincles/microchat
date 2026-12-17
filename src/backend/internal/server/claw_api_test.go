@@ -59,6 +59,18 @@ func TestClawLifecycleWorkspaceWakeAndWebhook(t *testing.T) {
 	if read["content"] != "记住这句话" {
 		t.Fatalf("工作区读回 = %+v", read)
 	}
+	duplicate := call(server, http.MethodPost, "/api/v1/claws/"+claw.ID+"/workspace/notes.md", `{"content":"覆盖"}`)
+	if duplicate.Code != http.StatusConflict {
+		t.Fatalf("新建同名文件应 409：%d %s", duplicate.Code, duplicate.Body.String())
+	}
+	read = decodeBody[map[string]string](t, call(server, http.MethodGet, "/api/v1/claws/"+claw.ID+"/workspace/notes.md", ""))
+	if read["content"] != "记住这句话" {
+		t.Fatalf("新建同名文件不能覆盖已有内容：%+v", read)
+	}
+	createdFile := call(server, http.MethodPost, "/api/v1/claws/"+claw.ID+"/workspace/new.md", `{"content":""}`)
+	if createdFile.Code != http.StatusCreated {
+		t.Fatalf("新建工作区文件失败：%d %s", createdFile.Code, createdFile.Body.String())
+	}
 	badName := call(server, http.MethodPut, "/api/v1/claws/"+claw.ID+"/workspace/bad%20name", `{"content":"x"}`)
 	if badName.Code != http.StatusBadRequest {
 		t.Fatalf("非法文件名应 400：%d %s", badName.Code, badName.Body.String())
@@ -181,6 +193,66 @@ func TestClawWorkspaceFilesReachSystemPrompt(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		messages := decodeBody[[]model.Message](t, call(server, http.MethodGet, "/api/v1/claws/"+claw.ID+"/messages", ""))
 		t.Fatalf("上游没有收到请求；provider=%s model=%s status=%+v messages=%+v", claw.Provider, claw.Model, server.chat.Status(claw.SessionID), messages)
+	}
+}
+
+func TestClawWorkspacesAreIsolatedPerClaw(t *testing.T) {
+	st, paths := newTestStore(t)
+	if err := config.SaveJSON(paths.Config("providers.json"), mustJSON(t, `{"providers":[{"id":"dummy","vendor":"dummy"}]}`)); err != nil {
+		t.Fatal(err)
+	}
+	server := newTestServer(t, st, paths)
+	first := decodeBody[model.Claw](t, call(server, http.MethodPost, "/api/v1/claws", `{"name":"第一个"}`))
+	second := decodeBody[model.Claw](t, call(server, http.MethodPost, "/api/v1/claws", `{"name":"第二个"}`))
+	for _, item := range []struct {
+		claw model.Claw
+		body string
+	}{
+		{first, `{"content":"只属于第一个"}`},
+		{second, `{"content":"只属于第二个"}`},
+	} {
+		got := call(server, http.MethodPut, "/api/v1/claws/"+item.claw.ID+"/workspace/notes.md", item.body)
+		if got.Code != http.StatusOK {
+			t.Fatalf("写工作区失败：%d %s", got.Code, got.Body.String())
+		}
+	}
+	if got := decodeBody[map[string]string](t, call(server, http.MethodGet, "/api/v1/claws/"+first.ID+"/workspace/notes.md", ""))["content"]; got != "只属于第一个" {
+		t.Fatalf("第一个工作区内容 = %q", got)
+	}
+	if got := decodeBody[map[string]string](t, call(server, http.MethodGet, "/api/v1/claws/"+second.ID+"/workspace/notes.md", ""))["content"]; got != "只属于第二个" {
+		t.Fatalf("第二个工作区内容 = %q", got)
+	}
+	if first.ID == second.ID || first.SessionID == second.SessionID {
+		t.Fatalf("每个 Claw 应有独立标识和隐藏会话：%+v %+v", first, second)
+	}
+	if filepath.Join(paths.DataDir, "claws", first.ID) == filepath.Join(paths.DataDir, "claws", second.ID) {
+		t.Fatal("每个 Claw 应有独立工作区目录")
+	}
+	if removed := call(server, http.MethodDelete, "/api/v1/claws/"+first.ID, ""); removed.Code != http.StatusNoContent {
+		t.Fatalf("删除第一个 Claw 失败：%d %s", removed.Code, removed.Body.String())
+	}
+	if got := decodeBody[map[string]string](t, call(server, http.MethodGet, "/api/v1/claws/"+second.ID+"/workspace/notes.md", ""))["content"]; got != "只属于第二个" {
+		t.Fatalf("删除第一个 Claw 不应影响第二个工作区：%q", got)
+	}
+}
+
+func TestClawWakeUpdatesLastWakeAt(t *testing.T) {
+	st, paths := newTestStore(t)
+	if err := config.SaveJSON(paths.Config("providers.json"), mustJSON(t, `{"providers":[{"id":"dummy","vendor":"dummy"}]}`)); err != nil {
+		t.Fatal(err)
+	}
+	server := newTestServer(t, st, paths)
+	claw := decodeBody[model.Claw](t, call(server, http.MethodPost, "/api/v1/claws", `{"name":"唤醒时间"}`))
+	if claw.LastWakeAt != 0 {
+		t.Fatalf("新 Claw 不应有上次唤醒时间：%d", claw.LastWakeAt)
+	}
+	if got := call(server, http.MethodPost, "/api/v1/claws/"+claw.ID+"/wake", `{}`); got.Code != http.StatusAccepted {
+		t.Fatalf("立即唤醒失败：%d %s", got.Code, got.Body.String())
+	}
+	waitClawIdle(t, server, claw.SessionID)
+	list := decodeBody[[]model.Claw](t, call(server, http.MethodGet, "/api/v1/claws", ""))
+	if len(list) != 1 || list[0].LastWakeAt == 0 {
+		t.Fatalf("立即唤醒应更新上次唤醒时间：%+v", list)
 	}
 }
 

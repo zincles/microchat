@@ -70,19 +70,30 @@ func (s *Store) CreateClaw(claw model.Claw) error {
 	return err
 }
 
-// UpdateClaw 更新可变配置与调度状态；会话 id、渠道令牌和创建时间保持不变。
-func (s *Store) UpdateClaw(claw model.Claw) error {
+// TouchClawLastWake 只更新最近一次唤醒时间，避免与设置保存互相覆盖调度字段。
+func (s *Store) TouchClawLastWake(id string, at int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	enabled := 0
-	if claw.ScheduleEnabled {
-		enabled = 1
+	_, err := s.db.Exec("UPDATE claws SET last_wake_at = ?, updated_at = ? WHERE id = ?", at, at, id)
+	return err
+}
+
+// UpdateClawSettings 只更新配置；nextWakeAt 为 nil 时保留调度器当前的下次唤醒时间。
+// 最近唤醒时间由 TouchClawLastWake / AdvanceClawWake 单独维护。
+func (s *Store) UpdateClawSettings(id, name, description string, enabled bool, minutes int, wakePrompt string, nextWakeAt *int64, updatedAt int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	enabledValue := 0
+	if enabled {
+		enabledValue = 1
 	}
-	result, err := s.db.Exec(`UPDATE claws SET name = ?, description = ?, provider = ?, model = ?, agent_id = ?,
-		schedule_enabled = ?, schedule_minutes = ?, wake_prompt = ?, next_wake_at = ?, last_wake_at = ?, updated_at = ?
-		WHERE id = ?`,
-		claw.Name, claw.Description, claw.Provider, claw.Model, claw.AgentID, enabled, claw.ScheduleMinutes,
-		claw.WakePrompt, claw.NextWakeAt, claw.LastWakeAt, claw.UpdatedAt, claw.ID)
+	var next any
+	if nextWakeAt != nil {
+		next = *nextWakeAt
+	}
+	result, err := s.db.Exec(`UPDATE claws SET name = ?, description = ?, schedule_enabled = ?, schedule_minutes = ?,
+		wake_prompt = ?, next_wake_at = COALESCE(?, next_wake_at), updated_at = ? WHERE id = ?`,
+		name, description, enabledValue, minutes, wakePrompt, next, updatedAt, id)
 	if err != nil {
 		return err
 	}
@@ -90,6 +101,23 @@ func (s *Store) UpdateClaw(claw model.Claw) error {
 		return ErrNotFound
 	}
 	return nil
+}
+
+// AdvanceClawWake 仅在配置仍和调度器读到的一致时推进下次唤醒时间；返回 false 表示期间配置已被修改或已推进。
+func (s *Store) AdvanceClawWake(id string, expectedNext, next, now int64, minutes int) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	result, err := s.db.Exec(`UPDATE claws SET next_wake_at = ?, last_wake_at = ?, updated_at = ?
+		WHERE id = ? AND schedule_enabled = 1 AND schedule_minutes = ? AND next_wake_at = ?`,
+		next, now, now, id, minutes, expectedNext)
+	if err != nil {
+		return false, err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return affected > 0, nil
 }
 
 // DeleteClaw 在一个事务里删 Claw、它的运行记录和背后的隐藏会话；返回被删的会话 id。
