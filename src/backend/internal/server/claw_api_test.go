@@ -256,6 +256,79 @@ func TestClawWakeUpdatesLastWakeAt(t *testing.T) {
 	}
 }
 
+func TestClawWorkspaceManagerOperations(t *testing.T) {
+	st, paths := newTestStore(t)
+	if err := config.SaveJSON(paths.Config("providers.json"), mustJSON(t, `{"providers":[{"id":"dummy","vendor":"dummy"}]}`)); err != nil {
+		t.Fatal(err)
+	}
+	server := newTestServer(t, st, paths)
+	claw := decodeBody[model.Claw](t, call(server, http.MethodPost, "/api/v1/claws", `{"name":"文件管理"}`))
+
+	dir := call(server, http.MethodPost, "/api/v1/claws/"+claw.ID+"/workspace-dirs/notes", "")
+	if dir.Code != http.StatusCreated {
+		t.Fatalf("新建目录失败：%d %s", dir.Code, dir.Body.String())
+	}
+	if duplicate := call(server, http.MethodPost, "/api/v1/claws/"+claw.ID+"/workspace-dirs/notes", ""); duplicate.Code != http.StatusConflict {
+		t.Fatalf("重复目录应 409：%d %s", duplicate.Code, duplicate.Body.String())
+	}
+	file := call(server, http.MethodPost, "/api/v1/claws/"+claw.ID+"/workspace/notes/todo.md", `{"content":"第一版"}`)
+	if file.Code != http.StatusCreated {
+		t.Fatalf("新建嵌套文件失败：%d %s", file.Code, file.Body.String())
+	}
+	listed := decodeBody[[]model.ClawFile](t, call(server, http.MethodGet, "/api/v1/claws/"+claw.ID+"/workspace", ""))
+	foundDir, foundFile := false, false
+	for _, entry := range listed {
+		if entry.Path == "notes" && entry.Kind == "dir" {
+			foundDir = true
+		}
+		if entry.Path == "notes/todo.md" && entry.Kind == "file" {
+			foundFile = true
+		}
+	}
+	if !foundDir || !foundFile {
+		t.Fatalf("递归列表缺少目录/文件：%+v", listed)
+	}
+
+	renamed := call(server, http.MethodPost, "/api/v1/claws/"+claw.ID+"/workspace-rename", `{"path":"notes/todo.md","new_path":"notes/done.md"}`)
+	if renamed.Code != http.StatusOK {
+		t.Fatalf("重命名失败：%d %s", renamed.Code, renamed.Body.String())
+	}
+	if old := call(server, http.MethodGet, "/api/v1/claws/"+claw.ID+"/workspace/notes/todo.md", ""); old.Code != http.StatusNotFound {
+		t.Fatalf("旧路径应 404：%d", old.Code)
+	}
+	read := decodeBody[map[string]string](t, call(server, http.MethodGet, "/api/v1/claws/"+claw.ID+"/workspace/notes/done.md", ""))
+	if read["content"] != "第一版" {
+		t.Fatalf("重命名后内容不对：%+v", read)
+	}
+	conflict := call(server, http.MethodPost, "/api/v1/claws/"+claw.ID+"/workspace-rename", `{"path":"notes/done.md","new_path":"AGENTS.md"}`)
+	if conflict.Code != http.StatusConflict {
+		t.Fatalf("重命名到已有文件应 409：%d %s", conflict.Code, conflict.Body.String())
+	}
+	badPath := call(server, http.MethodPost, "/api/v1/claws/"+claw.ID+"/workspace/notes/bad%20name.md", `{"content":"x"}`)
+	if badPath.Code != http.StatusBadRequest {
+		t.Fatalf("非法路径段应 400：%d %s", badPath.Code, badPath.Body.String())
+	}
+
+	if removed := call(server, http.MethodDelete, "/api/v1/claws/"+claw.ID+"/workspace/notes/done.md", ""); removed.Code != http.StatusNoContent {
+		t.Fatalf("删除文件失败：%d %s", removed.Code, removed.Body.String())
+	}
+	if gone := call(server, http.MethodGet, "/api/v1/claws/"+claw.ID+"/workspace/notes/done.md", ""); gone.Code != http.StatusNotFound {
+		t.Fatalf("删除后的文件应 404：%d", gone.Code)
+	}
+	if extra := call(server, http.MethodPost, "/api/v1/claws/"+claw.ID+"/workspace/notes/extra.md", `{"content":"会被一起删"}`); extra.Code != http.StatusCreated {
+		t.Fatalf("新建待递归删除文件失败：%d %s", extra.Code, extra.Body.String())
+	}
+	if removed := call(server, http.MethodDelete, "/api/v1/claws/"+claw.ID+"/workspace/notes", ""); removed.Code != http.StatusNoContent {
+		t.Fatalf("删除目录失败：%d %s", removed.Code, removed.Body.String())
+	}
+	if gone := call(server, http.MethodGet, "/api/v1/claws/"+claw.ID+"/workspace/notes/extra.md", ""); gone.Code != http.StatusNotFound {
+		t.Fatalf("删除目录后内部文件应 404：%d", gone.Code)
+	}
+	if got := call(server, http.MethodGet, "/api/v1/claws/"+claw.ID+"/workspace", ""); got.Code != http.StatusOK {
+		t.Fatalf("列表接口失败：%d", got.Code)
+	}
+}
+
 func TestClawWebhookIsTheOnlyExemptPath(t *testing.T) {
 	if !clawWebhookRequest(httptest.NewRequest(http.MethodPost, "/api/v1/claws/abc/webhook", nil)) {
 		t.Fatal("webhook POST 应被识别")

@@ -2,6 +2,7 @@
 import { computed, nextTick, onUnmounted, reactive, ref, shallowRef, watch, useTemplateRef } from "vue";
 import { VBtn, VBtnToggle, VSwitch, VTextarea, VTextField } from "vuetify/components";
 import type { Claw, ClawRun, ClawWorkspaceFile, Message } from "../api/types.ts";
+import { ICONS } from "../assets/icons.ts";
 import { errText } from "../types/app.ts";
 import { renderMarkdown, splitState } from "../utils/markdown.ts";
 import { sharedApi } from "../utils/prefs.ts";
@@ -182,27 +183,121 @@ function setTab(value: unknown): void {
   if (value === "chat" || value === "workspace" || value === "settings") tab.value = value;
 }
 
-// ── 工作区文件 ──────────────────────────────────────────────────────────
-const files = shallowRef<ClawWorkspaceFile[]>([]);
+// ── 工作区文件管理器 ───────────────────────────────────────────────────
+const entries = shallowRef<ClawWorkspaceFile[]>([]);
 const filesLoading = ref(false);
 const filesError = ref("");
+const searchQuery = ref("");
+const expandedDirs = reactive(new Set<string>());
+let workspaceInitialized = false;
+const selectedDir = ref("");
+const newKind = ref<"" | "file" | "dir">("");
+const newEntryPath = ref("");
+const creatingEntry = ref(false);
+const editingPath = ref("");
+const editingName = ref("");
+const renamingEntry = ref(false);
+const confirmDeletePath = ref("");
+const deletingPath = ref("");
 const currentFile = ref("");
 const fileContent = ref("");
 const savedContent = ref("");
 const fileLoading = ref(false);
 const fileSaving = ref(false);
-const creatingFile = ref(false);
-const newFileName = ref("");
 const fileDirty = computed(() => fileContent.value !== savedContent.value);
 const fileDrafts = reactive(new Map<string, string>());
 let fileRequest = 0;
 let workspaceToken = 0;
-const fileKey = (clawId: string, name: string) => `${clawId}\u0000${name}`;
+const fileKey = (clawId: string, path: string) => `${clawId}\u0000${path}`;
 
-function fileHasDraft(name: string): boolean {
+interface TreeRow {
+  entry: ClawWorkspaceFile;
+  depth: number;
+  label: string;
+}
+
+const visibleRows = computed<TreeRow[]>(() => {
+  const query = searchQuery.value.trim().toLowerCase();
+  if (query) {
+    return entries.value
+      .filter((entry) => entry.path.toLowerCase().includes(query))
+      .slice()
+      .sort((a, b) => a.kind === b.kind ? a.path.localeCompare(b.path, "zh-CN") : a.kind === "dir" ? -1 : 1)
+      .map((entry) => ({ entry, depth: 0, label: entry.path }));
+  }
+  const children = new Map<string, ClawWorkspaceFile[]>();
+  for (const entry of entries.value) {
+    const parent = entry.path.includes("/") ? entry.path.slice(0, entry.path.lastIndexOf("/")) : "";
+    const list = children.get(parent) ?? [];
+    list.push(entry);
+    children.set(parent, list);
+  }
+  for (const list of children.values()) {
+    list.sort((a, b) => a.kind === b.kind ? a.name.localeCompare(b.name, "zh-CN") : a.kind === "dir" ? -1 : 1);
+  }
+  const rows: TreeRow[] = [];
+  const walk = (parent: string, depth: number) => {
+    for (const entry of children.get(parent) ?? []) {
+      rows.push({ entry, depth, label: entry.name });
+      if (entry.kind === "dir" && expandedDirs.has(entry.path)) walk(entry.path, depth + 1);
+    }
+  };
+  walk("", 0);
+  return rows;
+});
+const lineCount = computed(() => fileContent.value ? fileContent.value.split("\n").length : 0);
+const charCount = computed(() => fileContent.value.length);
+const newKindPlaceholder = computed(() => newKind.value === "dir" ? "例如 notes 或 projects/todo" : "例如 notes.md 或 notes/todo.md");
+
+function sizeLabel(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10240 ? 1 : 0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function dirnameOf(path: string): string {
+  const index = path.lastIndexOf("/");
+  return index >= 0 ? path.slice(0, index) : "";
+}
+
+function isPathInside(path: string, root: string): boolean {
+  return path === root || path.startsWith(root + "/");
+}
+
+function expandAncestors(path: string): void {
+  let parent = dirnameOf(path);
+  while (parent) {
+    expandedDirs.add(parent);
+    parent = dirnameOf(parent);
+  }
+}
+
+function fileHasDraft(path: string): boolean {
   const current = props.claw;
   if (!current) return false;
-  return (currentFile.value === name && fileDirty.value && !fileLoading.value) || fileDrafts.has(fileKey(current.id, name));
+  return (currentFile.value === path && fileDirty.value && !fileLoading.value) || fileDrafts.has(fileKey(current.id, path));
+}
+
+function remapDraftKeys(clawId: string, oldRoot: string, newRoot: string): void {
+  for (const key of [...fileDrafts.keys()]) {
+    if (!key.startsWith(clawId + "\u0000")) continue;
+    const path = key.slice(clawId.length + 1);
+    if (!isPathInside(path, oldRoot)) continue;
+    const value = fileDrafts.get(key) ?? "";
+    fileDrafts.delete(key);
+    fileDrafts.set(fileKey(clawId, newRoot + path.slice(oldRoot.length)), value);
+  }
+}
+
+function removeDraftKeys(clawId: string, root: string): void {
+  for (const key of [...fileDrafts.keys()]) {
+    if (!key.startsWith(clawId + "\u0000")) continue;
+    if (isPathInside(key.slice(clawId.length + 1), root)) fileDrafts.delete(key);
+  }
+}
+
+function currentBusyFor(path: string): boolean {
+  return (fileLoading.value || fileSaving.value) && isPathInside(currentFile.value, path);
 }
 
 async function loadWorkspace(): Promise<void> {
@@ -215,12 +310,21 @@ async function loadWorkspace(): Promise<void> {
   try {
     const list = await api.clawWorkspace(current.id);
     if (epoch !== selectionEpoch || props.claw?.id !== current.id || token !== workspaceToken) return;
-    files.value = list;
-    if (currentFile.value && !list.some((file) => file.name === currentFile.value)) {
+    entries.value = list;
+    if (!workspaceInitialized) {
+      for (const entry of list) if (entry.kind === "dir") expandedDirs.add(entry.path);
+      workspaceInitialized = true;
+    }
+    if (currentFile.value && !list.some((entry) => entry.kind === "file" && entry.path === currentFile.value)) {
       if (fileDirty.value && !fileLoading.value) fileDrafts.set(fileKey(current.id, currentFile.value), fileContent.value);
+      fileRequest++;
       currentFile.value = "";
       fileContent.value = "";
       savedContent.value = "";
+      fileLoading.value = false;
+    }
+    if (selectedDir.value && !list.some((entry) => entry.kind === "dir" && entry.path === selectedDir.value)) {
+      selectedDir.value = "";
     }
   } catch (cause) {
     if (epoch === selectionEpoch && props.claw?.id === current.id && token === workspaceToken) filesError.value = errText(cause);
@@ -229,22 +333,40 @@ async function loadWorkspace(): Promise<void> {
   }
 }
 
-async function openFile(name: string): Promise<void> {
+function toggleDir(entry: ClawWorkspaceFile): void {
+  filesError.value = "";
+  if (searchQuery.value) {
+    searchQuery.value = "";
+    expandAncestors(entry.path);
+    expandedDirs.add(entry.path);
+    selectedDir.value = entry.path;
+    return;
+  }
+  selectedDir.value = entry.path;
+  if (expandedDirs.has(entry.path)) expandedDirs.delete(entry.path);
+  else expandedDirs.add(entry.path);
+}
+
+async function openFile(path: string): Promise<void> {
   const current = props.claw;
   if (!current) return;
   const epoch = selectionEpoch;
-  if (currentFile.value && fileDirty.value && !fileLoading.value) fileDrafts.set(fileKey(current.id, currentFile.value), fileContent.value);
+  if (currentFile.value && fileDirty.value && !fileLoading.value) {
+    fileDrafts.set(fileKey(current.id, currentFile.value), fileContent.value);
+  }
   const token = ++fileRequest;
-  currentFile.value = name;
+  currentFile.value = path;
+  selectedDir.value = "";
+  expandAncestors(path);
   filesError.value = "";
   fileLoading.value = true;
-  const key = fileKey(current.id, name);
+  const key = fileKey(current.id, path);
   const cachedDraft = fileDrafts.get(key);
   fileContent.value = cachedDraft ?? "";
   savedContent.value = "";
   try {
-    const file = await api.readClawFile(current.id, name);
-    if (epoch !== selectionEpoch || props.claw?.id !== current.id || token !== fileRequest || currentFile.value !== name) return;
+    const file = await api.readClawFile(current.id, path);
+    if (epoch !== selectionEpoch || props.claw?.id !== current.id || token !== fileRequest || currentFile.value !== path) return;
     savedContent.value = file.content;
     if (cachedDraft !== undefined) {
       if (cachedDraft === file.content) {
@@ -257,7 +379,7 @@ async function openFile(name: string): Promise<void> {
       fileContent.value = file.content;
     }
   } catch (cause) {
-    if (epoch === selectionEpoch && props.claw?.id === current.id && token === fileRequest && currentFile.value === name) {
+    if (epoch === selectionEpoch && props.claw?.id === current.id && token === fileRequest && currentFile.value === path) {
       filesError.value = errText(cause);
     }
   } finally {
@@ -267,18 +389,18 @@ async function openFile(name: string): Promise<void> {
 
 async function saveFile(): Promise<void> {
   const current = props.claw;
-  const name = currentFile.value;
-  if (!current || !name || fileSaving.value || fileLoading.value) return;
+  const path = currentFile.value;
+  if (!current || !path || fileSaving.value || fileLoading.value) return;
   const epoch = selectionEpoch;
   const content = fileContent.value;
-  const key = fileKey(current.id, name);
+  const key = fileKey(current.id, path);
   fileSaving.value = true;
   filesError.value = "";
   try {
-    await api.writeClawFile(current.id, name, content);
+    await api.writeClawFile(current.id, path, content);
     if (fileDrafts.get(key) === content) fileDrafts.delete(key);
     if (epoch !== selectionEpoch || props.claw?.id !== current.id) return;
-    if (currentFile.value === name) {
+    if (currentFile.value === path) {
       savedContent.value = content;
       if (fileContent.value === content) fileDrafts.delete(key);
       else fileDrafts.set(key, fileContent.value);
@@ -291,28 +413,167 @@ async function saveFile(): Promise<void> {
   }
 }
 
-async function createFile(): Promise<void> {
+function startCreate(kind: "file" | "dir"): void {
+  newKind.value = kind;
+  const prefix = selectedDir.value || dirnameOf(currentFile.value);
+  newEntryPath.value = prefix ? prefix + "/" : "";
+  editingPath.value = "";
+  confirmDeletePath.value = "";
+  filesError.value = "";
+}
+
+function cancelCreate(): void {
+  newKind.value = "";
+  newEntryPath.value = "";
+}
+
+async function submitCreate(): Promise<void> {
   const current = props.claw;
-  const name = newFileName.value.trim();
-  if (!current || !name || creatingFile.value) return;
-  if (files.value.some((file) => file.name === name)) {
-    filesError.value = `文件 ${name} 已存在。`;
-    return;
-  }
+  const kind = newKind.value;
+  const rawPath = newEntryPath.value.trim();
+  if (!current || !kind || !rawPath || creatingEntry.value) return;
   const epoch = selectionEpoch;
-  creatingFile.value = true;
+  creatingEntry.value = true;
   filesError.value = "";
   try {
-    await api.createClawFile(current.id, name);
+    const createdPath = kind === "file"
+      ? (await api.createClawFile(current.id, rawPath)).name
+      : (await api.createClawDir(current.id, rawPath)).path;
     if (epoch !== selectionEpoch || props.claw?.id !== current.id) return;
-    newFileName.value = "";
+    expandAncestors(createdPath);
+    if (kind === "dir") {
+      expandedDirs.add(createdPath);
+      selectedDir.value = createdPath;
+    }
+    newKind.value = "";
+    newEntryPath.value = "";
     await loadWorkspace();
-    if (epoch === selectionEpoch && props.claw?.id === current.id) await openFile(name);
+    if (epoch === selectionEpoch && props.claw?.id === current.id && kind === "file") await openFile(createdPath);
   } catch (cause) {
     if (epoch === selectionEpoch && props.claw?.id === current.id) filesError.value = errText(cause);
   } finally {
-    if (epoch === selectionEpoch) creatingFile.value = false;
+    if (epoch === selectionEpoch) creatingEntry.value = false;
   }
+}
+
+function startRename(entry: ClawWorkspaceFile): void {
+  if (currentBusyFor(entry.path)) {
+    filesError.value = "当前文件正在保存或读取，请稍后再操作。";
+    return;
+  }
+  editingPath.value = entry.path;
+  editingName.value = entry.path;
+  confirmDeletePath.value = "";
+  newKind.value = "";
+  filesError.value = "";
+}
+
+function cancelRename(): void {
+  editingPath.value = "";
+  editingName.value = "";
+}
+
+async function submitRename(): Promise<void> {
+  const current = props.claw;
+  const oldPath = editingPath.value;
+  const newPath = editingName.value.trim();
+  if (!current || !oldPath || renamingEntry.value) return;
+  if (!newPath) {
+    filesError.value = "新路径不能为空。";
+    return;
+  }
+  if (newPath === oldPath) {
+    cancelRename();
+    return;
+  }
+  if (currentBusyFor(oldPath)) {
+    filesError.value = "当前文件正在保存或读取，请稍后再操作。";
+    return;
+  }
+  const epoch = selectionEpoch;
+  renamingEntry.value = true;
+  filesError.value = "";
+  try {
+    const result = await api.renameClawPath(current.id, oldPath, newPath);
+    if (epoch !== selectionEpoch || props.claw?.id !== current.id) return;
+    const clean = result.path || newPath;
+    remapDraftKeys(current.id, oldPath, clean);
+    if (isPathInside(currentFile.value, oldPath)) {
+      currentFile.value = clean + currentFile.value.slice(oldPath.length);
+    }
+    if (isPathInside(selectedDir.value, oldPath)) {
+      selectedDir.value = clean + selectedDir.value.slice(oldPath.length);
+    }
+    for (const dir of [...expandedDirs]) {
+      if (!isPathInside(dir, oldPath)) continue;
+      expandedDirs.delete(dir);
+      expandedDirs.add(clean + dir.slice(oldPath.length));
+    }
+    expandAncestors(clean);
+    editingPath.value = "";
+    editingName.value = "";
+    await loadWorkspace();
+  } catch (cause) {
+    if (epoch === selectionEpoch && props.claw?.id === current.id) filesError.value = errText(cause);
+  } finally {
+    if (epoch === selectionEpoch) renamingEntry.value = false;
+  }
+}
+
+function startDelete(entry: ClawWorkspaceFile): void {
+  if (currentBusyFor(entry.path)) {
+    filesError.value = "当前文件正在保存或读取，请稍后再操作。";
+    return;
+  }
+  confirmDeletePath.value = entry.path;
+  editingPath.value = "";
+  newKind.value = "";
+  filesError.value = "";
+}
+
+function cancelDelete(): void {
+  confirmDeletePath.value = "";
+}
+
+async function deleteEntry(entry: ClawWorkspaceFile): Promise<void> {
+  const current = props.claw;
+  if (!current || deletingPath.value) return;
+  const epoch = selectionEpoch;
+  deletingPath.value = entry.path;
+  filesError.value = "";
+  try {
+    await api.deleteClawPath(current.id, entry.path);
+    if (epoch !== selectionEpoch || props.claw?.id !== current.id) return;
+    removeDraftKeys(current.id, entry.path);
+    if (isPathInside(currentFile.value, entry.path)) {
+      fileRequest++;
+      currentFile.value = "";
+      fileContent.value = "";
+      savedContent.value = "";
+      fileLoading.value = false;
+    }
+    if (isPathInside(selectedDir.value, entry.path)) selectedDir.value = "";
+    for (const dir of [...expandedDirs]) {
+      if (isPathInside(dir, entry.path)) expandedDirs.delete(dir);
+    }
+    confirmDeletePath.value = "";
+    await loadWorkspace();
+  } catch (cause) {
+    if (epoch === selectionEpoch && props.claw?.id === current.id) filesError.value = errText(cause);
+  } finally {
+    if (epoch === selectionEpoch) deletingPath.value = "";
+  }
+}
+
+function deletePrompt(entry: ClawWorkspaceFile): string {
+  const current = props.claw;
+  const hasDraft = !!current && ((currentFile.value && fileDirty.value && isPathInside(currentFile.value, entry.path)) ||
+    [...fileDrafts.keys()].some((key) => key.startsWith(current.id + "\u0000") &&
+      isPathInside(key.slice(current.id.length + 1), entry.path)));
+  const draft = hasDraft ? "（包含未保存修改）" : "";
+  return entry.kind === "dir"
+    ? `删除文件夹 ${entry.path} 及其全部内容${draft}？`
+    : `删除文件 ${entry.path}${draft}？`;
 }
 
 // ── 设置与运行记录 ──────────────────────────────────────────────────────
@@ -375,7 +636,14 @@ watch(() => props.claw?.id, (id, previousId) => {
   stopping.value = false;
   fileSaving.value = false;
   fileLoading.value = false;
-  creatingFile.value = false;
+  creatingEntry.value = false;
+  renamingEntry.value = false;
+  deletingPath.value = "";
+  editingPath.value = "";
+  editingName.value = "";
+  confirmDeletePath.value = "";
+  newKind.value = "";
+  newEntryPath.value = "";
   settingsSaving.value = false;
   deleting.value = false;
   confirmDelete.value = false;
@@ -385,12 +653,15 @@ watch(() => props.claw?.id, (id, previousId) => {
   turnPhase.value = "idle";
   sendError.value = "";
   draft.value = id ? (chatDrafts.get(id) ?? "") : "";
-  files.value = [];
+  entries.value = [];
+  searchQuery.value = "";
+  expandedDirs.clear();
+  workspaceInitialized = false;
+  selectedDir.value = "";
   filesError.value = "";
   currentFile.value = "";
   fileContent.value = "";
   savedContent.value = "";
-  newFileName.value = "";
   runs.value = [];
   runsError.value = "";
   syncMetaTimer();
@@ -572,38 +843,101 @@ onUnmounted(() => {
         </p>
         <div class="claw-workspace-body">
           <aside class="claw-file-list">
-            <div class="claw-file-head">
-              <strong>工作区文件</strong>
-              <VBtn type="button" size="small" variant="text" :loading="filesLoading" @click="loadWorkspace">刷新</VBtn>
+            <div class="claw-tree-head">
+              <div class="claw-tree-title">
+                <strong>工作区文件</strong>
+                <button type="button" class="claw-icon-btn" title="刷新工作区" aria-label="刷新工作区"
+                  :disabled="filesLoading" @click="loadWorkspace"><span aria-hidden="true" v-html="ICONS.refresh"></span></button>
+              </div>
+              <div class="claw-tree-actions">
+                <button type="button" class="claw-tool-btn" aria-label="新建文件"
+                  @click="startCreate('file')">＋ 文件</button>
+                <button type="button" class="claw-tool-btn" aria-label="新建文件夹"
+                  @click="startCreate('dir')">＋ 文件夹</button>
+              </div>
             </div>
-            <form class="claw-new-file" @submit.prevent="createFile">
-              <VTextField v-model="newFileName" density="compact" variant="outlined" hide-details placeholder="notes.md"
-                aria-label="新文件名" :disabled="creatingFile" />
-              <VBtn type="submit" size="small" variant="tonal" :loading="creatingFile"
-                :disabled="!newFileName.trim()">新建</VBtn>
+            <VTextField v-model="searchQuery" class="claw-tree-search" density="compact" variant="outlined" hide-details
+              placeholder="搜索文件…" aria-label="搜索工作区文件" />
+            <form v-if="newKind" class="claw-new-entry" @submit.prevent="submitCreate">
+              <VTextField v-model="newEntryPath" density="compact" variant="outlined" hide-details autofocus
+                :placeholder="newKindPlaceholder" :aria-label="newKind === 'dir' ? '新文件夹路径' : '新文件路径'" />
+              <div class="claw-new-entry-actions">
+                <VBtn type="submit" size="small" variant="flat" color="primary" :loading="creatingEntry"
+                  :disabled="!newEntryPath.trim()">创建</VBtn>
+                <VBtn type="button" size="small" variant="text" @click="cancelCreate">取消</VBtn>
+              </div>
+              <p class="claw-new-hint">支持多级路径，例如 notes/todo.md，父目录会自动创建。</p>
             </form>
-            <p v-if="filesLoading && !files.length" class="claw-placeholder">正在读取工作区…</p>
-            <button v-for="file in files" :key="file.name" type="button" class="claw-file-item"
-              :class="{ active: currentFile === file.name }" @click="openFile(file.name)">
-              <span class="claw-file-name">{{ file.name }}</span>
-              <small v-if="fileHasDraft(file.name)" class="claw-file-unsaved">未保存</small>
-              <small>{{ file.size }} B</small>
-            </button>
+            <div class="claw-tree" role="tree" aria-label="工作区文件树">
+              <p v-if="filesLoading && !entries.length" class="claw-placeholder">正在读取工作区…</p>
+              <p v-else-if="!visibleRows.length" class="claw-placeholder">
+                {{ searchQuery.trim() ? "没有匹配的文件或文件夹。" : "工作区是空的。" }}
+              </p>
+              <template v-for="row in visibleRows" :key="row.entry.path">
+                <div v-if="editingPath === row.entry.path" class="claw-tree-row editing"
+                  :style="{ paddingLeft: `${0.4 + row.depth * 0.95}em` }">
+                  <VTextField v-model="editingName" density="compact" variant="outlined" hide-details
+                    :aria-label="`重命名 ${row.entry.path}`" @keydown.enter.prevent="submitRename"
+                    @keydown.esc.prevent="cancelRename" />
+                  <VBtn type="button" size="small" variant="flat" color="primary" :loading="renamingEntry"
+                    @click="submitRename">保存</VBtn>
+                  <VBtn type="button" size="small" variant="text" @click="cancelRename">取消</VBtn>
+                </div>
+                <div v-else-if="confirmDeletePath === row.entry.path" class="claw-tree-row deleting"
+                  :style="{ paddingLeft: `${0.4 + row.depth * 0.95}em` }">
+                  <span class="claw-delete-prompt">{{ deletePrompt(row.entry) }}</span>
+                  <VBtn type="button" size="small" variant="flat" color="error"
+                    :loading="deletingPath === row.entry.path" @click="deleteEntry(row.entry)">确认删除</VBtn>
+                  <VBtn type="button" size="small" variant="text" @click="cancelDelete">取消</VBtn>
+                </div>
+                <div v-else class="claw-tree-row"
+                  :class="{ selected: currentFile === row.entry.path || selectedDir === row.entry.path }"
+                  :style="{ paddingLeft: `${0.35 + row.depth * 0.95}em` }">
+                  <button type="button" class="claw-tree-main" :aria-label="row.entry.path" :title="row.entry.path"
+                    @click="row.entry.kind === 'dir' ? toggleDir(row.entry) : openFile(row.entry.path)">
+                    <span class="claw-tree-tw" aria-hidden="true">{{ row.entry.kind === "dir" ? (expandedDirs.has(row.entry.path) ? "▾" : "▸") : "" }}</span>
+                    <span class="claw-entry-icon" :class="{ dir: row.entry.kind === 'dir' }" aria-hidden="true"
+                      v-html="row.entry.kind === 'dir' ? ICONS.folder : ICONS.file"></span>
+                    <span class="claw-entry-label">{{ row.label }}</span>
+                    <span v-if="row.entry.kind === 'file' && fileHasDraft(row.entry.path)" class="claw-entry-dirty"
+                      title="有未保存修改" aria-label="有未保存修改">●</span>
+                    <small v-if="row.entry.kind === 'file'" class="claw-entry-size">{{ sizeLabel(row.entry.size) }}</small>
+                  </button>
+                  <div class="claw-entry-ops">
+                    <button type="button" class="claw-icon-btn" :title="`重命名 ${row.entry.path}`"
+                      :aria-label="`重命名 ${row.entry.path}`" @click.stop="startRename(row.entry)"
+                      v-html="ICONS.pencil"></button>
+                    <button type="button" class="claw-icon-btn danger" :title="`删除 ${row.entry.path}`"
+                      :aria-label="`删除 ${row.entry.path}`" @click.stop="startDelete(row.entry)"
+                      v-html="ICONS.trash"></button>
+                  </div>
+                </div>
+              </template>
+            </div>
             <p v-if="filesError" class="claw-error" role="alert">{{ filesError }}</p>
           </aside>
           <section class="claw-file-pane">
             <template v-if="currentFile">
               <header class="claw-file-pane-head">
-                <strong>{{ currentFile }}</strong>
-                <span v-if="fileLoading">读取中…</span>
-                <span v-else-if="fileDirty">未保存</span>
+                <span class="claw-entry-icon" aria-hidden="true" v-html="ICONS.file"></span>
+                <strong class="claw-editor-path">{{ currentFile }}</strong>
+                <span class="claw-save-state" :class="{ dirty: fileDirty }">
+                  {{ fileLoading ? "读取中…" : fileDirty ? "未保存" : "已保存" }}
+                </span>
+                <span class="claw-editor-meta">{{ lineCount }} 行 · {{ charCount }} 字符</span>
                 <VBtn type="button" size="small" variant="flat" color="primary" :loading="fileSaving"
-                  :disabled="fileLoading || !fileDirty" @click="saveFile">保存</VBtn>
+                  :disabled="fileLoading || !fileDirty" title="保存（Ctrl+S / ⌘S）" @click="saveFile">保存</VBtn>
               </header>
               <VTextarea v-model="fileContent" class="claw-file-editor" rows="14" auto-grow variant="outlined"
-                hide-details aria-label="文件内容" :disabled="fileLoading" />
+                hide-details aria-label="文件内容" :disabled="fileLoading"
+                @keydown.ctrl.s.prevent="saveFile" @keydown.meta.s.prevent="saveFile" />
             </template>
-            <p v-else class="claw-placeholder">选择左侧文件，或新建一个工作区文件。</p>
+            <div v-else class="claw-editor-empty">
+              <span class="claw-empty-icon" aria-hidden="true" v-html="entries.length ? ICONS.file : ICONS.folder"></span>
+              <p class="claw-placeholder">
+                {{ entries.length ? "从左侧选择文件开始编辑，或新建文件。" : "工作区还是空的，新建一个文件或文件夹。" }}
+              </p>
+            </div>
           </section>
         </div>
       </div>
@@ -681,22 +1015,55 @@ onUnmounted(() => {
 .claw-waiting { color: var(--md-on-surface-variant); font-size: var(--md-type-body-small); }
 .claw-composer { display: flex; align-items: flex-end; gap: var(--chat-space); flex: none; padding: var(--chat-space) 0; }
 .claw-composer > :first-child { flex: 1 1 auto; min-width: 0; }
-.claw-workspace-view { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; width: min(100%, var(--read-col, 840px)); margin: 0 auto; padding: 0 var(--chat-inset, 1em) var(--chat-space); }
+.claw-workspace-view { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; width: min(100%, 1080px); margin: 0 auto; padding: 0 var(--chat-inset, 1em) var(--chat-space); }
 .claw-workspace-note { flex: none; margin: 0 0 var(--chat-space); color: var(--md-on-surface-variant); font-size: var(--md-type-body-small); line-height: 1.6; overflow-wrap: anywhere; }
 .claw-workspace-note code { font-family: var(--app-font-mono, monospace); user-select: all; }
 .claw-workspace-body { display: flex; gap: var(--chat-space); flex: 1 1 auto; min-height: 0; }
-.claw-file-list { display: flex; flex-direction: column; gap: 0.35em; flex: 0 0 min(14em, 35%); min-width: 0; overflow-y: auto; overscroll-behavior: contain; border-right: 1px solid var(--md-outline-variant); padding-right: var(--chat-space); }
+.claw-file-list { display: flex; flex-direction: column; gap: 0.45em; flex: 0 0 17em; min-width: 0; min-height: 0; overflow: hidden; border-right: 1px solid var(--md-outline-variant); padding-right: var(--chat-space); }
+.claw-tree-head { display: flex; flex-direction: column; align-items: stretch; gap: 0.3em; flex: none; }
+.claw-tree-title { display: flex; align-items: center; justify-content: space-between; gap: 0.4em; }
+.claw-tree-title strong { font-size: var(--md-type-title-small); font-weight: 500; }
+.claw-tree-actions { display: flex; align-items: center; gap: 0.35em; }
+.claw-tool-btn { flex: 1 1 0; min-width: 0; min-height: 2.1em; padding: 0 0.5em; border: none; border-radius: var(--md-shape-full); background: var(--md-surface-container-high); color: var(--md-primary); font: inherit; font-size: var(--md-type-label-medium); cursor: pointer; }
+.claw-tool-btn:hover { background: var(--md-surface-container-highest); }
+.claw-tree-search { flex: none; }
+.claw-tree-search :deep(.v-field) { font-size: var(--md-type-body-small); }
+.claw-new-entry { display: flex; flex-direction: column; gap: 0.35em; flex: none; padding: 0.45em; border-radius: var(--md-shape-sm); background: var(--md-surface-container-low); }
+.claw-new-entry-actions { display: flex; gap: 0.3em; justify-content: flex-end; }
+.claw-new-hint { margin: 0; color: var(--md-on-surface-variant); font-size: var(--md-type-label-small); }
+.claw-tree { display: flex; flex-direction: column; gap: 0.1em; flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-right: 0.15em; }
+.claw-tree-row { display: flex; align-items: center; gap: 0.15em; min-width: 0; min-height: 2.1em; border-radius: var(--md-shape-sm); }
+.claw-tree-row:hover { background: var(--hover); }
+.claw-tree-row.selected { background: var(--md-secondary-container); color: var(--md-on-secondary-container); }
+.claw-tree-row.editing, .claw-tree-row.deleting { flex-wrap: wrap; gap: 0.35em; padding-block: 0.35em; background: var(--md-surface-container-low); }
+.claw-tree-row.editing > :first-child { flex: 1 1 8em; min-width: 0; }
+.claw-delete-prompt { flex: 1 1 100%; font-size: var(--md-type-body-small); line-height: 1.5; overflow-wrap: anywhere; }
+.claw-tree-main { display: flex; align-items: center; gap: 0.35em; flex: 1 1 auto; min-width: 0; min-height: 2.1em; padding: 0.25em 0.15em; border: none; background: none; color: inherit; text-align: start; cursor: pointer; font: inherit; }
+.claw-tree-tw { flex: none; width: 0.8em; color: var(--md-on-surface-variant); font-size: 0.8em; text-align: center; }
+.claw-entry-icon { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 1.35em; height: 1.35em; color: var(--md-on-surface-variant); }
+.claw-entry-icon.dir { color: var(--md-primary); }
+.claw-entry-icon :deep(svg) { width: 1.05em; height: 1.05em; display: block; }
+.claw-entry-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--md-type-body-medium); }
+.claw-entry-size { flex: none; color: var(--md-on-surface-variant); font-size: var(--md-type-label-small); }
+.claw-entry-dirty { flex: none; color: var(--md-error); font-size: 0.55em; line-height: 1; }
+.claw-entry-ops { display: flex; align-items: center; gap: 0.05em; flex: none; opacity: 0; transition: opacity var(--md-dur-150); }
+.claw-tree-row:hover .claw-entry-ops, .claw-tree-row:focus-within .claw-entry-ops, .claw-tree-row.selected .claw-entry-ops { opacity: 1; }
+.claw-icon-btn { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 1.9em; height: 1.9em; padding: 0; border: none; border-radius: var(--md-shape-full); background: none; color: var(--md-on-surface-variant); cursor: pointer; }
+.claw-icon-btn:hover:not(:disabled) { background: var(--hover); color: var(--md-on-surface); }
+.claw-icon-btn.danger:hover:not(:disabled) { color: var(--md-error); }
+.claw-icon-btn:disabled { opacity: 0.45; cursor: default; }
+.claw-icon-btn :deep(svg) { width: 1em; height: 1em; display: block; }
 .claw-file-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5em; }
-.claw-new-file { display: flex; gap: 0.35em; align-items: center; }
-.claw-file-item { display: flex; justify-content: space-between; align-items: baseline; gap: 0.45em; width: 100%; padding: 0.45em 0.55em; border: none; border-radius: var(--md-shape-sm); background: transparent; color: inherit; text-align: start; cursor: pointer; }
-.claw-file-item:hover, .claw-file-item.active { background: var(--hover); }
-.claw-file-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.claw-file-item small { flex: none; color: var(--md-on-surface-variant); }
-.claw-file-item .claw-file-unsaved { color: var(--md-error); }
 .claw-file-pane { display: flex; flex-direction: column; gap: var(--chat-space); flex: 1 1 auto; min-width: 0; min-height: 0; }
-.claw-file-pane-head { display: flex; align-items: center; gap: 0.75em; }
-.claw-file-pane-head strong { flex: 1; overflow-wrap: anywhere; }
+.claw-file-pane-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.55em; }
+.claw-editor-path { flex: 1 1 10em; min-width: 0; overflow-wrap: anywhere; font-size: var(--md-type-title-small); font-weight: 500; }
+.claw-save-state { flex: none; color: var(--md-on-surface-variant); font-size: var(--md-type-label-small); }
+.claw-save-state.dirty { color: var(--md-error); }
+.claw-editor-meta { flex: none; color: var(--md-on-surface-variant); font-size: var(--md-type-label-small); font-variant-numeric: tabular-nums; }
 .claw-file-editor { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+.claw-editor-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.7em; flex: 1; min-height: 0; text-align: center; color: var(--md-on-surface-variant); }
+.claw-empty-icon { display: inline-flex; width: 3.2em; height: 3.2em; align-items: center; justify-content: center; border-radius: var(--md-shape-full); background: var(--md-surface-container-low); color: var(--md-on-surface-variant); }
+.claw-empty-icon :deep(svg) { width: 1.7em; height: 1.7em; display: block; }
 .claw-settings { display: flex; flex-direction: column; gap: 1.2em; flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; width: min(100%, var(--read-col, 840px)); margin: 0 auto; padding: var(--chat-space) var(--chat-inset, 1em) 2em; }
 .claw-settings-form { display: flex; flex-direction: column; gap: 0.7em; }
 .claw-field { display: flex; align-items: center; justify-content: space-between; gap: 1em; cursor: pointer; }
@@ -715,6 +1082,8 @@ onUnmounted(() => {
   .claw-head { padding-inline: var(--chat-inset, 1em); }
   .claw-workspace-view { padding-inline: var(--chat-inset, 1em); }
   .claw-workspace-body { flex-direction: column; }
-  .claw-file-list { flex: 0 0 auto; max-height: 12em; border-right: none; border-bottom: 1px solid var(--md-outline-variant); padding: 0 0 var(--chat-space); }
+  .claw-file-list { flex: 0 0 auto; max-height: 16em; border-right: none; border-bottom: 1px solid var(--md-outline-variant); padding: 0 0 var(--chat-space); }
+  .claw-entry-ops { opacity: 1; }
+  .claw-tool-btn { min-height: var(--md-touch-target, 2.6em); }
 }
 </style>

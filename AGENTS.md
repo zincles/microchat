@@ -743,8 +743,10 @@ Mermaid chunk 在首次渲染时向已通过 Cookie 校验的网页入口请求�
 | POST | `/api/v1/claws/{claw_id}/messages` | `{content}` | `TurnAccepted` · 202 | 从网页入口发消息，复用 `chat.Accept`；运行中 409。 |
 | POST | `/api/v1/claws/{claw_id}/wake` | `{prompt?}` | `TurnAccepted` · 202 | 立即唤醒一次；空 prompt 用 Claw 的唤醒指令或默认指令，并记录运行。 |
 | GET | `/api/v1/claws/{claw_id}/runs` | — | `[ClawRun]` | 最近 50 条定时/外部入口的派发记录（来源、状态、消息 ID、错误）。 |
-| GET | `/api/v1/claws/{claw_id}/workspace` | — | `[ClawFile]` | 列出工作区顶层普通文件（名称、字节数、更新时间）。 |
-| GET/POST/PUT | `/api/v1/claws/{claw_id}/workspace/{name}` | POST/PUT `{content}` | `ClawFileContent` | 读/写工作区文件；文件名仅字母数字与 `._-`，上限 256 KiB。PUT 原子替换；POST 只新建且同名返回 409，避免「新建」覆盖旧文件。 |
+| GET | `/api/v1/claws/{claw_id}/workspace` | — | `[ClawFile]` | 递归列出工作区文件与目录（`path`/`name`/`kind`/`size`/`updated_at`），跳过符号链接。 |
+| GET/POST/PUT/DELETE | `/api/v1/claws/{claw_id}/workspace/{path...}` | POST/PUT `{content}` | `ClawFileContent` / 204 | 按相对路径读写/删除工作区条目；路径每段仅字母数字与 `._-`，最多 8 层、256 KiB/文件。POST 只新建文件（同名 409，自动创建父目录）；PUT 原子替换；DELETE 会递归删除目录。 |
+| POST | `/api/v1/claws/{claw_id}/workspace-dirs/{path...}` | — | `ClawFile` · 201 | 新建目录（可多级），同名返回 409。 |
+| POST | `/api/v1/claws/{claw_id}/workspace-rename` | `{path, new_path}` | `{path}` | 重命名或移动文件/目录；目标已存在 409，不覆盖。 |
 | POST | `/api/v1/claws/{claw_id}/webhook` | `{message}` | `TurnAccepted` · 202 | 外部渠道入口；请求头 `X-Claw-Token` 必须等于该 Claw 的令牌。开启站点登录时只对这条 POST 路径豁免 Cookie，由 API 自己校验令牌。 |
 
 - 后台调度器随服务进程启动，每 5 秒检查一次到点的 Claw；会话正在运行则跳过，成功派发会推进 `next_wake_at` 并写 `claw_runs`。派发失败不改历史正文。手动唤醒与 Webhook 受理成功也会更新 `last_wake_at`；设置保存只写配置，调度器用条件更新推进时间，避免互相覆盖。
@@ -1170,7 +1172,7 @@ Flow 的 `judge` 节点吃左侧 `state` 输入，节点配置里填 `provider`/
 - 布局：左会话栏（**2026-11-06 起 Gemini 式**：顶部 **Brand Title「MicroChat」+ 星芒标**，
   其下「＋开启新对话」，再下面是**占满栏宽的功能切换**（`VBtnToggle`；默认「对话 / 生图 / 项目 / Claw」，按设置 → 功能列表的开关过滤）。
   「对话」显示会话列表。「生图」显示绘图任务列表，受理后按提示词显示任务，点一行打开「工作」中的对应任务或结果。「新绘图任务」先开草稿，提交后才新增列表行。「项目」显示可展开的在线 Runner 设备列表，标题取设备主机名。
-  「Claw」显示常驻助手列表与「新建 Claw」；主区包含「对话 / 工作区 / 设置」页签、立即唤醒、工作区文件编辑、定时唤醒配置、Webhook 入口和唤醒记录。Claw 背后的会话不出现在普通会话列表。
+  「Claw」显示常驻助手列表与「新建 Claw」；主区包含「对话 / 工作区 / 设置」页签、立即唤醒、工作区文件管理器、定时唤醒配置、Webhook 入口和唤醒记录。工作区管理器使用目录树、名称搜索、新建文件/文件夹（支持多级路径）、重命名、删除确认、未保存草稿标记和保存快捷键。Claw 背后的会话不出现在普通会话列表。
   功能切换时，左栏列表与主工作区同步短滑并交叉淡入淡出。触屏切换模式时保持抽屉打开，点进会话或绘图任务时收起。回到列表保留滚动位置。系统要求减少动态效果时直接切换。
   设置 → 功能列表可以逐个开关四个功能；四项全关被拒绝（服务端 422、界面也会阻止），关闭的入口不再显示，当前模式被关闭时切到第一个开启的功能。
   **品牌右侧、收起键左侧**还有一颗三态主题键（太阳=亮色 / 月亮=暗色 / sun-moon=自动），无文字、**无背景**、按下立即切换；

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -32,8 +33,8 @@ const (
 // ErrUnauthorized：webhook 令牌不匹配。
 var ErrUnauthorized = errors.New("claw webhook unauthorized")
 
-// ErrFileExists：新建工作区文件时目标已经存在。
-var ErrFileExists = errors.New("claw file already exists")
+// ErrEntryExists：新建或重命名工作区路径时目标已经存在。
+var ErrEntryExists = errors.New("claw workspace entry already exists")
 
 var fileNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
@@ -512,9 +513,86 @@ func (s *Service) ensureWorkspace(claw model.Claw) error {
 
 func validFileName(name string) error {
 	if !fileNamePattern.MatchString(name) {
-		return store.InvalidError("工作区文件名只支持字母、数字、点、下划线和短横线，最长 64 个字符")
+		return store.InvalidError("工作区路径每段只支持字母、数字、点、下划线和短横线，最长 64 个字符")
 	}
 	return nil
+}
+
+const maxWorkspaceDepth = 8
+
+func cleanWorkspacePath(raw string) (string, []string, error) {
+	path := strings.Trim(strings.TrimSpace(raw), "/")
+	if path == "" {
+		return "", nil, store.InvalidError("工作区路径不能为空")
+	}
+	parts := strings.Split(path, "/")
+	if len(parts) > maxWorkspaceDepth {
+		return "", nil, store.InvalidError("工作区路径最多 8 层")
+	}
+	for _, part := range parts {
+		if err := validFileName(part); err != nil {
+			return "", nil, err
+		}
+	}
+	clean := strings.Join(parts, "/")
+	if len([]rune(clean)) > 512 {
+		return "", nil, store.InvalidError("工作区路径过长")
+	}
+	return clean, parts, nil
+}
+
+func (s *Service) workspaceRoot(id string) (string, error) {
+	dir := s.workspaceDir(id)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return "", err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return "", store.InvalidError("工作区目录不可用")
+	}
+	return dir, nil
+}
+
+// resolveWorkspacePath 逐段检查父目录，拒绝经过符号链接或普通文件的路径。
+func resolveWorkspacePath(root, raw string, createParents bool) (string, string, []string, error) {
+	clean, parts, err := cleanWorkspacePath(raw)
+	if err != nil {
+		return "", "", nil, err
+	}
+	current := root
+	for _, part := range parts[:len(parts)-1] {
+		next := filepath.Join(current, part)
+		info, err := os.Lstat(next)
+		if os.IsNotExist(err) {
+			if !createParents {
+				return "", "", nil, store.ErrNotFound
+			}
+			if err := os.Mkdir(next, 0o700); err != nil && !os.IsExist(err) {
+				return "", "", nil, err
+			}
+			info, err = os.Lstat(next)
+			if err != nil {
+				return "", "", nil, err
+			}
+		} else if err != nil {
+			return "", "", nil, err
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return "", "", nil, store.InvalidError("工作区路径不是目录")
+		}
+		current = next
+	}
+	return filepath.Join(current, parts[len(parts)-1]), clean, parts, nil
+}
+
+func baseWorkspaceName(path string) string {
+	if i := strings.LastIndex(path, "/"); i >= 0 {
+		return path[i+1:]
+	}
+	return path
 }
 
 func (s *Service) Files(id string) ([]model.ClawFile, error) {
@@ -522,26 +600,45 @@ func (s *Service) Files(id string) ([]model.ClawFile, error) {
 	if err != nil {
 		return nil, err
 	}
-	dir := s.workspaceDir(claw.ID)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, err
-	}
-	entries, err := os.ReadDir(dir)
+	root, err := s.workspaceRoot(claw.ID)
 	if err != nil {
 		return nil, err
 	}
-	files := make([]model.ClawFile, 0, len(entries))
-	for _, entry := range entries {
-		if !entry.Type().IsRegular() {
-			continue
+	files := []model.ClawFile{}
+	err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if path == root {
+			return nil
+		}
+		if entry.Type()&os.ModeSymlink != 0 {
+			return nil
 		}
 		info, err := entry.Info()
 		if err != nil {
-			continue
+			return err
 		}
-		files = append(files, model.ClawFile{Name: entry.Name(), Size: info.Size(), UpdatedAt: info.ModTime().UnixMilli()})
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		if entry.IsDir() {
+			files = append(files, model.ClawFile{Path: rel, Name: entry.Name(), Kind: "dir", UpdatedAt: info.ModTime().UnixMilli()})
+			return nil
+		}
+		if !entry.Type().IsRegular() {
+			return nil
+		}
+		files = append(files, model.ClawFile{Path: rel, Name: entry.Name(), Kind: "file",
+			Size: info.Size(), UpdatedAt: info.ModTime().UnixMilli()})
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	sort.Slice(files, func(i, j int) bool { return files[i].Name < files[j].Name })
+	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
 	return files, nil
 }
 
@@ -555,10 +652,14 @@ func (s *Service) ReadFile(id, name string) (FileContent, error) {
 	if err != nil {
 		return FileContent{}, err
 	}
-	if err := validFileName(name); err != nil {
+	root, err := s.workspaceRoot(claw.ID)
+	if err != nil {
 		return FileContent{}, err
 	}
-	path := filepath.Join(s.workspaceDir(claw.ID), name)
+	path, clean, _, err := resolveWorkspacePath(root, name, false)
+	if err != nil {
+		return FileContent{}, err
+	}
 	info, err := os.Lstat(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -566,8 +667,8 @@ func (s *Service) ReadFile(id, name string) (FileContent, error) {
 		}
 		return FileContent{}, err
 	}
-	if !info.Mode().IsRegular() {
-		return FileContent{}, store.InvalidError("工作区文件不是普通文件")
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return FileContent{}, store.InvalidError("工作区路径不是普通文件")
 	}
 	if info.Size() > MaxFileBytes {
 		return FileContent{}, store.InvalidError("工作区文件过大")
@@ -576,43 +677,76 @@ func (s *Service) ReadFile(id, name string) (FileContent, error) {
 	if err != nil {
 		return FileContent{}, err
 	}
-	return FileContent{Name: name, Content: string(data)}, nil
+	return FileContent{Name: clean, Content: string(data)}, nil
 }
 
-// CreateFile 只在目标不存在时新建工作区文件；与编辑用的 WriteFile 分开，避免新建表单覆盖已有内容。
-func (s *Service) CreateFile(id, name, content string) (FileContent, error) {
+// CreateFile 只在目标不存在时新建工作区文件；父目录不存在时逐段创建。
+func (s *Service) CreateFile(id, path, content string) (FileContent, error) {
 	claw, err := s.Get(id)
 	if err != nil {
-		return FileContent{}, err
-	}
-	if err := validFileName(name); err != nil {
 		return FileContent{}, err
 	}
 	if len([]byte(content)) > MaxFileBytes {
 		return FileContent{}, store.InvalidError("工作区文件超过 256 KiB")
 	}
-	dir := s.workspaceDir(claw.ID)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	root, err := s.workspaceRoot(claw.ID)
+	if err != nil {
 		return FileContent{}, err
 	}
-	path := filepath.Join(dir, name)
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	full, clean, _, err := resolveWorkspacePath(root, path, true)
+	if err != nil {
+		return FileContent{}, err
+	}
+	if _, err := os.Lstat(full); err == nil {
+		return FileContent{}, ErrEntryExists
+	} else if !os.IsNotExist(err) {
+		return FileContent{}, err
+	}
+	file, err := os.OpenFile(full, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		if os.IsExist(err) {
-			return FileContent{}, ErrFileExists
+			return FileContent{}, ErrEntryExists
 		}
 		return FileContent{}, err
 	}
 	if _, err := file.WriteString(content); err != nil {
 		_ = file.Close()
-		_ = os.Remove(path)
+		_ = os.Remove(full)
 		return FileContent{}, err
 	}
 	if err := file.Close(); err != nil {
-		_ = os.Remove(path)
+		_ = os.Remove(full)
 		return FileContent{}, err
 	}
-	return FileContent{Name: name, Content: content}, nil
+	return FileContent{Name: clean, Content: content}, nil
+}
+
+// CreateDir 新建目录（允许一次创建多级父目录）；已存在返回 ErrEntryExists。
+func (s *Service) CreateDir(id, path string) (model.ClawFile, error) {
+	claw, err := s.Get(id)
+	if err != nil {
+		return model.ClawFile{}, err
+	}
+	root, err := s.workspaceRoot(claw.ID)
+	if err != nil {
+		return model.ClawFile{}, err
+	}
+	full, clean, _, err := resolveWorkspacePath(root, path, true)
+	if err != nil {
+		return model.ClawFile{}, err
+	}
+	if err := os.Mkdir(full, 0o700); err != nil {
+		if os.IsExist(err) {
+			return model.ClawFile{}, ErrEntryExists
+		}
+		return model.ClawFile{}, err
+	}
+	info, err := os.Lstat(full)
+	if err != nil {
+		return model.ClawFile{}, err
+	}
+	return model.ClawFile{Path: clean, Name: baseWorkspaceName(clean), Kind: "dir",
+		UpdatedAt: info.ModTime().UnixMilli()}, nil
 }
 
 func (s *Service) WriteFile(id, name, content string) (FileContent, error) {
@@ -620,21 +754,26 @@ func (s *Service) WriteFile(id, name, content string) (FileContent, error) {
 	if err != nil {
 		return FileContent{}, err
 	}
-	if err := validFileName(name); err != nil {
-		return FileContent{}, err
-	}
 	if len([]byte(content)) > MaxFileBytes {
 		return FileContent{}, store.InvalidError("工作区文件超过 256 KiB")
 	}
-	dir := s.workspaceDir(claw.ID)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	root, err := s.workspaceRoot(claw.ID)
+	if err != nil {
 		return FileContent{}, err
 	}
-	path := filepath.Join(dir, name)
-	if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() {
-		return FileContent{}, store.InvalidError("工作区文件不是普通文件")
+	full, clean, _, err := resolveWorkspacePath(root, name, false)
+	if err != nil {
+		return FileContent{}, err
 	}
-	temp, err := os.CreateTemp(dir, ".claw-file-*")
+	if info, err := os.Lstat(full); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return FileContent{}, store.InvalidError("工作区路径不是普通文件")
+		}
+	} else if !os.IsNotExist(err) {
+		return FileContent{}, err
+	}
+	parent := filepath.Dir(full)
+	temp, err := os.CreateTemp(parent, ".claw-file-*")
 	if err != nil {
 		return FileContent{}, err
 	}
@@ -651,10 +790,88 @@ func (s *Service) WriteFile(id, name, content string) (FileContent, error) {
 	if err := temp.Close(); err != nil {
 		return FileContent{}, err
 	}
-	if err := os.Rename(tempName, path); err != nil {
+	if err := os.Rename(tempName, full); err != nil {
 		return FileContent{}, err
 	}
-	return FileContent{Name: name, Content: content}, nil
+	return FileContent{Name: clean, Content: content}, nil
+}
+
+// Rename 重命名或移动文件/目录；目标已存在时拒绝覆盖。
+func (s *Service) Rename(id, oldPath, newPath string) (string, error) {
+	claw, err := s.Get(id)
+	if err != nil {
+		return "", err
+	}
+	root, err := s.workspaceRoot(claw.ID)
+	if err != nil {
+		return "", err
+	}
+	oldFull, oldClean, _, err := resolveWorkspacePath(root, oldPath, false)
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Lstat(oldFull)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", store.ErrNotFound
+		}
+		return "", err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || (!info.Mode().IsRegular() && !info.IsDir()) {
+		return "", store.InvalidError("工作区路径不是普通文件或目录")
+	}
+	newFull, newClean, _, err := resolveWorkspacePath(root, newPath, false)
+	if err != nil {
+		return "", err
+	}
+	if oldClean == newClean {
+		return newClean, nil
+	}
+	if info.IsDir() && strings.HasPrefix(newClean, oldClean+"/") {
+		return "", store.InvalidError("不能把目录移动到自身内部")
+	}
+	if _, err := os.Lstat(newFull); err == nil {
+		return "", ErrEntryExists
+	} else if !os.IsNotExist(err) {
+		return "", err
+	}
+	if err := os.Rename(oldFull, newFull); err != nil {
+		return "", err
+	}
+	return newClean, nil
+}
+
+// DeletePath 删除工作区文件或目录；目录会连同内部内容一起删除。
+func (s *Service) DeletePath(id, path string) error {
+	claw, err := s.Get(id)
+	if err != nil {
+		return err
+	}
+	root, err := s.workspaceRoot(claw.ID)
+	if err != nil {
+		return err
+	}
+	full, _, _, err := resolveWorkspacePath(root, path, false)
+	if err != nil {
+		return err
+	}
+	info, err := os.Lstat(full)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return store.ErrNotFound
+		}
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return store.InvalidError("不能操作工作区中的符号链接")
+	}
+	if info.IsDir() {
+		return os.RemoveAll(full)
+	}
+	if !info.Mode().IsRegular() {
+		return store.InvalidError("工作区路径不是普通文件或目录")
+	}
+	return os.Remove(full)
 }
 
 func nextID() (string, error) {

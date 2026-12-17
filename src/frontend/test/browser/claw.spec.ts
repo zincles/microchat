@@ -29,10 +29,40 @@ test("Claw 可创建、对话、编辑工作区、保存设置并接收 webhook"
   await page.getByRole("button", { name: "保存", exact: true }).click();
   await expect(page.locator(".claw-file-pane-head")).not.toContainText("未保存");
 
-  await page.getByLabel("新文件名").fill("AGENTS.md");
-  await page.locator(".claw-new-file").getByRole("button", { name: "新建", exact: true }).click();
+  await page.getByRole("button", { name: "新建文件", exact: true }).click();
+  await page.getByLabel("新文件路径").fill("AGENTS.md");
+  await page.getByRole("button", { name: "创建", exact: true }).click();
   await expect(page.locator(".claw-file-list")).toContainText("已存在");
   await expect(page.getByLabel("文件内容")).toHaveValue("# 更新后的说明");
+  await page.locator(".claw-new-entry").getByRole("button", { name: "取消", exact: true }).click();
+
+  await page.getByRole("button", { name: "新建文件夹", exact: true }).click();
+  await page.getByLabel("新文件夹路径").fill("notes");
+  await page.getByRole("button", { name: "创建", exact: true }).click();
+  await expect(page.getByRole("button", { name: "notes", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "新建文件", exact: true }).click();
+  await page.getByLabel("新文件路径").fill("notes/todo.md");
+  await page.getByRole("button", { name: "创建", exact: true }).click();
+  await expect(page.locator(".claw-editor-path")).toHaveText("notes/todo.md");
+  await page.getByLabel("文件内容").fill("待办 1");
+  await page.getByLabel("文件内容").press("Control+s");
+  await expect(page.locator(".claw-file-pane-head")).toContainText("已保存");
+  await page.getByRole("button", { name: "重命名 notes/todo.md", exact: true }).click();
+  await page.getByLabel("重命名 notes/todo.md").fill("notes/done.md");
+  await page.locator(".claw-tree-row.editing").getByRole("button", { name: "保存", exact: true }).click();
+  await expect(page.getByRole("button", { name: "notes/done.md", exact: true })).toBeVisible();
+  await expect(page.locator(".claw-editor-path")).toHaveText("notes/done.md");
+  await expect(page.getByLabel("文件内容")).toHaveValue("待办 1");
+  await page.getByLabel("搜索工作区文件").fill("done");
+  await expect(page.getByRole("button", { name: "notes/done.md", exact: true })).toBeVisible();
+  await page.getByLabel("搜索工作区文件").fill("");
+  await page.getByRole("button", { name: "删除 notes/done.md", exact: true }).click();
+  await page.locator(".claw-tree-row.deleting").getByRole("button", { name: "确认删除", exact: true }).click();
+  await expect(page.getByRole("button", { name: "notes/done.md", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "notes", exact: true }).hover();
+  await page.getByRole("button", { name: "删除 notes", exact: true }).click();
+  await page.locator(".claw-tree-row.deleting").getByRole("button", { name: "确认删除", exact: true }).click();
+  await expect(page.getByRole("button", { name: "notes", exact: true })).toHaveCount(0);
 
   await page.locator(".claw-tabs").getByRole("button", { name: "设置", exact: true }).click();
   await page.getByLabel("名称").fill(renamed);

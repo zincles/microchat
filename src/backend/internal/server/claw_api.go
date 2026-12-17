@@ -40,6 +40,25 @@ type ClawFileWriteReq struct {
 	Content *string `json:"content"`
 }
 
+type ClawRenameReq struct {
+	Path    *string `json:"path"`
+	NewPath *string `json:"new_path"`
+}
+
+func writeClawWorkspaceError(w http.ResponseWriter, err error) {
+	var invalid store.InvalidError
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		writeError(w, http.StatusNotFound, "not_found", "工作区路径不存在")
+	case errors.Is(err, claw.ErrEntryExists):
+		writeError(w, http.StatusConflict, "conflict", "工作区已存在同名文件或文件夹")
+	case errors.As(err, &invalid):
+		writeError(w, http.StatusBadRequest, "invalid", invalid.Error())
+	default:
+		writeStoreError(w, err)
+	}
+}
+
 func (s *Server) requireClaw(w http.ResponseWriter, r *http.Request) (*model.Claw, bool) {
 	clawValue, err := s.claws.Get(r.PathValue("claw_id"))
 	if err != nil {
@@ -204,13 +223,9 @@ func (s *Server) readClawFile(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.requireClaw(w, r); !ok {
 		return
 	}
-	file, err := s.claws.ReadFile(r.PathValue("claw_id"), r.PathValue("name"))
+	file, err := s.claws.ReadFile(r.PathValue("claw_id"), r.PathValue("path"))
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeError(w, http.StatusNotFound, "not_found", "工作区文件不存在")
-			return
-		}
-		writeStoreError(w, err)
+		writeClawWorkspaceError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, file)
@@ -228,16 +243,59 @@ func (s *Server) createClawFile(w http.ResponseWriter, r *http.Request) {
 		missingField(w, "content")
 		return
 	}
-	file, err := s.claws.CreateFile(r.PathValue("claw_id"), r.PathValue("name"), *req.Content)
+	file, err := s.claws.CreateFile(r.PathValue("claw_id"), r.PathValue("path"), *req.Content)
 	if err != nil {
-		if errors.Is(err, claw.ErrFileExists) {
-			writeError(w, http.StatusConflict, "conflict", "工作区文件已存在")
-			return
-		}
-		writeStoreError(w, err)
+		writeClawWorkspaceError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, file)
+}
+
+func (s *Server) createClawDir(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireClaw(w, r); !ok {
+		return
+	}
+	entry, err := s.claws.CreateDir(r.PathValue("claw_id"), r.PathValue("path"))
+	if err != nil {
+		writeClawWorkspaceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, entry)
+}
+
+func (s *Server) deleteClawPath(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireClaw(w, r); !ok {
+		return
+	}
+	if err := s.claws.DeletePath(r.PathValue("claw_id"), r.PathValue("path")); err != nil {
+		writeClawWorkspaceError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) renameClawPath(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireClaw(w, r); !ok {
+		return
+	}
+	var req ClawRenameReq
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if req.Path == nil {
+		missingField(w, "path")
+		return
+	}
+	if req.NewPath == nil {
+		missingField(w, "new_path")
+		return
+	}
+	clean, err := s.claws.Rename(r.PathValue("claw_id"), *req.Path, *req.NewPath)
+	if err != nil {
+		writeClawWorkspaceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"path": clean})
 }
 
 func (s *Server) writeClawFile(w http.ResponseWriter, r *http.Request) {
@@ -252,9 +310,9 @@ func (s *Server) writeClawFile(w http.ResponseWriter, r *http.Request) {
 		missingField(w, "content")
 		return
 	}
-	file, err := s.claws.WriteFile(r.PathValue("claw_id"), r.PathValue("name"), *req.Content)
+	file, err := s.claws.WriteFile(r.PathValue("claw_id"), r.PathValue("path"), *req.Content)
 	if err != nil {
-		writeStoreError(w, err)
+		writeClawWorkspaceError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, file)

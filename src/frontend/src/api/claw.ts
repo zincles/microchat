@@ -28,7 +28,9 @@ export interface ClawRun {
 }
 
 export interface ClawWorkspaceFile {
+  path: string;
   name: string;
+  kind: "file" | "dir";
   size: number;
   updated_at: number;
 }

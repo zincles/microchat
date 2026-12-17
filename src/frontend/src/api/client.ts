@@ -322,6 +322,7 @@ export function createApi({ base, fetchFn = fetch }: CreateApiOptions) {
   }
 
   const enc = encodeURIComponent;
+  const encPath = (path: string) => path.split("/").map(enc).join("/");
   const runnerConversationPath = (runnerId: string) => `/runners/${enc(runnerId)}/conversation`;
   // Runner 列表、会话命令和服务器采样由调用方提供各自的时限。
   const callerDeadline = { timeout: null };
@@ -352,11 +353,17 @@ export function createApi({ base, fetchFn = fetch }: CreateApiOptions) {
     wakeClaw: (id: string, prompt?: string) => call<Accepted>("POST", `/claws/${enc(id)}/wake`, prompt ? { prompt } : {}),
     clawRuns: (id: string) => call<ClawRun[]>("GET", `/claws/${enc(id)}/runs`),
     clawWorkspace: (id: string) => call<ClawWorkspaceFile[]>("GET", `/claws/${enc(id)}/workspace`),
-    readClawFile: (id: string, name: string) => call<ClawFileContent>("GET", `/claws/${enc(id)}/workspace/${enc(name)}`),
-    createClawFile: (id: string, name: string, content = "") =>
-      call<ClawFileContent>("POST", `/claws/${enc(id)}/workspace/${enc(name)}`, { content }),
-    writeClawFile: (id: string, name: string, content: string) =>
-      call<ClawFileContent>("PUT", `/claws/${enc(id)}/workspace/${enc(name)}`, { content }),
+    readClawFile: (id: string, path: string) => call<ClawFileContent>("GET", `/claws/${enc(id)}/workspace/${encPath(path)}`),
+    createClawFile: (id: string, path: string, content = "") =>
+      call<ClawFileContent>("POST", `/claws/${enc(id)}/workspace/${encPath(path)}`, { content }),
+    writeClawFile: (id: string, path: string, content: string) =>
+      call<ClawFileContent>("PUT", `/claws/${enc(id)}/workspace/${encPath(path)}`, { content }),
+    deleteClawPath: (id: string, path: string) =>
+      call<null>("DELETE", `/claws/${enc(id)}/workspace/${encPath(path)}`),
+    createClawDir: (id: string, path: string) =>
+      call<ClawWorkspaceFile>("POST", `/claws/${enc(id)}/workspace-dirs/${encPath(path)}`, {}),
+    renameClawPath: (id: string, path: string, newPath: string) =>
+      call<{ path: string }>("POST", `/claws/${enc(id)}/workspace-rename`, { path, new_path: newPath }),
     listSessions: () => call<SessionView[]>("GET", "/sessions"),
     agentsSnapshot,
     liveHeartbeat: (clientId: string) =>

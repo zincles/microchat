@@ -31,9 +31,11 @@ type ClawRun struct {
 	CreatedAt int64  `json:"created_at"`
 }
 
-// ClawFile：Claw 工作区里的顶层文件元数据。
+// ClawFile：Claw 工作区里的文件或目录元数据；Path 是相对工作区根目录的 `/` 路径。
 type ClawFile struct {
+	Path      string `json:"path"`
 	Name      string `json:"name"`
+	Kind      string `json:"kind"`
 	Size      int64  `json:"size"`
 	UpdatedAt int64  `json:"updated_at"`
 }
