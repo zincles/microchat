@@ -86,7 +86,7 @@ func (s *Store) ListSessions() ([]model.Session, error) {
  s.mu.Lock()
  defer s.mu.Unlock()
  rows, err := s.db.Query("SELECT " + sessionColumns +
-  " FROM sessions ORDER BY favorite DESC, updated_at DESC, id DESC")
+  " FROM sessions WHERE id NOT IN (SELECT session_id FROM claws) ORDER BY favorite DESC, updated_at DESC, id DESC")
 	if err != nil {
 		return nil, err
 	}

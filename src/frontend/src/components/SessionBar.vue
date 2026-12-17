@@ -12,7 +12,7 @@ import { groupSessions } from "../utils/sessionGroups.ts";
 import { FEATURE_IDS, FEATURES, type FeatureId } from "../utils/features.ts";
 import { sessionTitle } from "../utils/format.ts";
 import { saveTheme, themePref, THEME_IDS } from "../utils/prefs.ts";
-import type { ImageJob, RunnerConversationTarget, RunnerConversationView, RunnerProjectAction, SessionView } from "../api/types.ts";
+import type { Claw, ImageJob, RunnerConversationTarget, RunnerConversationView, RunnerProjectAction, SessionView } from "../api/types.ts";
 
 const emit = defineEmits<{
   select: [id: string];
@@ -23,6 +23,9 @@ const emit = defineEmits<{
   new: [];
   "new-image": [];
   "select-image": [id: string];
+  "select-claw": [id: string];
+  "new-claw": [];
+  "retry-claws": [];
   "select-runner-session": [target: RunnerConversationTarget];
   "manage-runner-project": [task: RunnerProjectAction];
   "runner-project-created": [view: RunnerConversationView, task: RunnerProjectAction];
@@ -52,6 +55,10 @@ const props = withDefaults(defineProps<{
   brandIcon?: "spark" | "chat" | "bot" | "messagePlus";
   imageJobs?: readonly ImageJob[];
   activeImageId?: string;
+  claws?: Claw[];
+  activeClawId?: string;
+  clawsLoading?: boolean;
+  clawsError?: string;
   imagesReading?: boolean;
   imagesNextPage?: boolean;
   imagesError?: string;
@@ -67,6 +74,8 @@ const props = withDefaults(defineProps<{
   brandName: "MicroChat",
   onlineClients: null,
   imageJobs: () => [],
+  claws: () => [],
+  clawsError: "",
   runnersRevision: 0,
   features: () => [...FEATURE_IDS],
 });
@@ -95,6 +104,7 @@ function onNew(): void {
   if (mode.value === "chat") emit("new");
   else if (mode.value === "image") emit("new-image");
   else if (mode.value === "project") pickingWorkspace.value = true;
+  else if (mode.value === "claw") emit("new-claw");
 }
 function cycleTheme(): void {
   const at = THEME_IDS.indexOf(theme.value);
@@ -333,7 +343,7 @@ onUnmounted(() => {
            进入站点时出现/消失会把下面整列（新建、模式切换、列表）顶动一次。 -->
       <div v-if="refreshing" class="md-linear-progress" role="progressbar" aria-label="正在刷新会话列表"><span></span></div>
     </div>
-    <div v-if="mode !== 'claw'" class="session-actions">
+    <div class="session-actions">
       <button id="session-new" ref="newButton" type="button" :title="newTitle"
         :aria-haspopup="mode === 'project' ? 'dialog' : undefined" @click="onNew">
         <span class="plus" aria-hidden="true" v-html="ICONS.plus"></span>{{ newLabel }}
@@ -414,7 +424,22 @@ onUnmounted(() => {
     </div>
     </Transition>
     <Transition name="mode-pane">
-    <div v-show="mode === 'claw'" id="claw-list" class="sidebar-history" aria-label="Claw" :inert="mode !== 'claw'"></div>
+    <div v-show="mode === 'claw'" id="claw-list" class="sidebar-history" aria-label="Claw" :inert="mode !== 'claw'">
+      <div v-if="clawsError" class="empty" role="status">
+        Claw 列表读取失败
+        <VBtn type="button" size="small" variant="text" @click="emit('retry-claws')">重试</VBtn>
+      </div>
+      <div v-else-if="clawsLoading && !claws.length" class="empty" role="status">正在读取 Claw…</div>
+      <div v-else-if="!claws.length" class="empty">还没有 Claw<br /><span class="sub">点上面「＋ 新建 Claw」开始</span></div>
+      <template v-else>
+        <div v-for="claw in claws" :key="claw.id" class="session-item" :class="{ sel: claw.id === activeClawId }">
+          <button class="session-main" type="button" :title="claw.name" :aria-current="claw.id === activeClawId ? 'true' : undefined"
+            @click="emit('select-claw', claw.id)">
+            <SidebarTitle :text="claw.name" :moving="mode === 'claw' && !props.collapsed && claw.id === activeClawId" />
+          </button>
+        </div>
+      </template>
+    </div>
     </Transition>
     <ProjectRunners :active="mode === 'project'" :collapsed="props.collapsed"
       :revision="runnersRevision" :selected="activeRunnerSession" :picking="pickingWorkspace"

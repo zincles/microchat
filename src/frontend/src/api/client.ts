@@ -51,6 +51,7 @@ import type {
   UpdateSecurityRequest,
   UpdateSegmentRequest,
 } from "./config.ts";
+import type { Claw, ClawFileContent, ClawRun, ClawWorkspaceFile, CreateClawRequest, UpdateClawRequest } from "./claw.ts";
 import type { FlowGraph, FlowRunTrace, FlowTestResult } from "./flow.ts";
 import type { CreateImageRequest, ImageJob, ImagePage } from "./image.ts";
 import type {
@@ -342,6 +343,18 @@ export function createApi({ base, fetchFn = fetch }: CreateApiOptions) {
     getUpdateStatus: () => call<UpdateStatus>("GET", "/update"),
     pullUpdate: () => call<UpdatePullResult>("POST", "/update/pull"),
     rebaseUpdate: () => call<UpdatePullResult>("POST", "/update/rebase"),
+    listClaws: () => call<Claw[]>("GET", "/claws"),
+    createClaw: (body: CreateClawRequest) => call<Claw>("POST", "/claws", body),
+    updateClaw: (id: string, body: UpdateClawRequest) => call<Claw>("PATCH", `/claws/${enc(id)}`, body),
+    deleteClaw: (id: string) => call<null>("DELETE", `/claws/${enc(id)}`),
+    clawMessages: (id: string) => call<Message[]>("GET", `/claws/${enc(id)}/messages`),
+    sendClawMessage: (id: string, content: string) => call<Accepted>("POST", `/claws/${enc(id)}/messages`, { content }),
+    wakeClaw: (id: string, prompt?: string) => call<Accepted>("POST", `/claws/${enc(id)}/wake`, prompt ? { prompt } : {}),
+    clawRuns: (id: string) => call<ClawRun[]>("GET", `/claws/${enc(id)}/runs`),
+    clawWorkspace: (id: string) => call<ClawWorkspaceFile[]>("GET", `/claws/${enc(id)}/workspace`),
+    readClawFile: (id: string, name: string) => call<ClawFileContent>("GET", `/claws/${enc(id)}/workspace/${enc(name)}`),
+    writeClawFile: (id: string, name: string, content: string) =>
+      call<ClawFileContent>("PUT", `/claws/${enc(id)}/workspace/${enc(name)}`, { content }),
     listSessions: () => call<SessionView[]>("GET", "/sessions"),
     agentsSnapshot,
     liveHeartbeat: (clientId: string) =>

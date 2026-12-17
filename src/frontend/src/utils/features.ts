@@ -4,7 +4,7 @@ export const FEATURES = [
   { id: "chat", label: "对话", description: "对话与会话记录" },
   { id: "image", label: "生图", description: "生图任务与图库" },
   { id: "project", label: "项目", description: "Runner 设备、工作区与本机会话" },
-  { id: "claw", label: "Claw", description: "常驻执行体（暂为空面板）" },
+  { id: "claw", label: "Claw", description: "常驻助手：独立工作区、定时唤醒与外部入口" },
 ] as const;
 
 export type FeatureId = typeof FEATURES[number]["id"];

@@ -59,6 +59,10 @@ func (g *AccessGate) Handler(api, web http.Handler) http.Handler {
 			return
 		}
 		if state.RequiresLogin() {
+			if clawWebhookRequest(r) {
+				api.ServeHTTP(w, r)
+				return
+			}
 			if r.URL.EscapedPath() == settings.Entrance && (r.Method == http.MethodGet || r.Method == http.MethodPost || r.Method == http.MethodHead) {
 				g.login(w, r, settings, state.MultiUser)
 				return
@@ -95,6 +99,20 @@ func (g *AccessGate) Handler(api, web http.Handler) http.Handler {
 
 func safeMethod(method string) bool {
 	return method == http.MethodGet || method == http.MethodHead || method == http.MethodOptions
+}
+
+// clawWebhookRequest：外部消息入口自带每 Claw 的令牌，由 API handler 校验；
+// 允许它在开启站点登录时绕过 Cookie 闸门，但只限这一条 POST 路径。
+func clawWebhookRequest(r *http.Request) bool {
+	if r.Method != http.MethodPost {
+		return false
+	}
+	path := r.URL.Path
+	if !strings.HasPrefix(path, "/api/v1/claws/") || !strings.HasSuffix(path, "/webhook") {
+		return false
+	}
+	middle := strings.TrimSuffix(strings.TrimPrefix(path, "/api/v1/claws/"), "/webhook")
+	return middle != "" && !strings.Contains(middle, "/")
 }
 
 func localRequest(r *http.Request) bool {

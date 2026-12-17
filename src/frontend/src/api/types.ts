@@ -128,6 +128,14 @@ export type {
   UpdateProviderRequest,
 } from "./models.ts";
 export type {
+  Claw,
+  ClawFileContent,
+  ClawRun,
+  ClawWorkspaceFile,
+  CreateClawRequest,
+  UpdateClawRequest,
+} from "./claw.ts";
+export type {
   RunnerApproval,
   RunnerConversationJob,
   RunnerConversationRequest,

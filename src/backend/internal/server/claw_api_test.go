@@ -1,0 +1,197 @@
+package server
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"microchat/internal/config"
+	"microchat/internal/model"
+)
+
+func waitClawIdle(t *testing.T, server *Server, sessionID string) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if !server.chat.Status(sessionID).Phase.IsBusy() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("Claw 会话 %s 一直没结束", sessionID)
+}
+
+func TestClawLifecycleWorkspaceWakeAndWebhook(t *testing.T) {
+	st, paths := newTestStore(t)
+	if err := config.SaveJSON(paths.Config("providers.json"), mustJSON(t, `{"providers":[{"id":"dummy","vendor":"dummy"}]}`)); err != nil {
+		t.Fatal(err)
+	}
+	server := newTestServer(t, st, paths)
+
+	created := call(server, http.MethodPost, "/api/v1/claws", `{"name":"阿爪","description":"长期助手"}`)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("创建 Claw 失败：%d %s", created.Code, created.Body.String())
+	}
+	claw := decodeBody[model.Claw](t, created)
+	if claw.ID == "" || claw.SessionID == "" || claw.Name != "阿爪" || claw.WebhookToken == "" || claw.ScheduleMinutes != 60 {
+		t.Fatalf("Claw = %+v", claw)
+	}
+	if sessions := decodeBody[[]model.SessionView](t, call(server, http.MethodGet, "/api/v1/sessions", "")); len(sessions) != 0 {
+		t.Fatalf("Claw 的隐藏会话不该出现在普通会话列表：%+v", sessions)
+	}
+
+	// 默认工作区与文件读写。
+	files := decodeBody[[]model.ClawFile](t, call(server, http.MethodGet, "/api/v1/claws/"+claw.ID+"/workspace", ""))
+	if len(files) < 2 || files[0].Name != "AGENTS.md" || files[1].Name != "MEMORY.md" {
+		t.Fatalf("默认工作区文件 = %+v", files)
+	}
+	written := call(server, http.MethodPut, "/api/v1/claws/"+claw.ID+"/workspace/notes.md", `{"content":"记住这句话"}`)
+	if written.Code != http.StatusOK {
+		t.Fatalf("写工作区文件失败：%d %s", written.Code, written.Body.String())
+	}
+	read := decodeBody[map[string]string](t, call(server, http.MethodGet, "/api/v1/claws/"+claw.ID+"/workspace/notes.md", ""))
+	if read["content"] != "记住这句话" {
+		t.Fatalf("工作区读回 = %+v", read)
+	}
+	badName := call(server, http.MethodPut, "/api/v1/claws/"+claw.ID+"/workspace/bad%20name", `{"content":"x"}`)
+	if badName.Code != http.StatusBadRequest {
+		t.Fatalf("非法文件名应 400：%d %s", badName.Code, badName.Body.String())
+	}
+
+	// 改配置开启定时唤醒；下一次时间必须推进。
+	patched := call(server, http.MethodPatch, "/api/v1/claws/"+claw.ID,
+		`{"name":"阿爪二号","description":"已更新","schedule_enabled":true,"schedule_minutes":1,"wake_prompt":"检查待办"}`)
+	if patched.Code != http.StatusOK {
+		t.Fatalf("更新 Claw 失败：%d %s", patched.Code, patched.Body.String())
+	}
+	claw = decodeBody[model.Claw](t, patched)
+	if claw.Name != "阿爪二号" || !claw.ScheduleEnabled || claw.ScheduleMinutes != 1 || claw.NextWakeAt == 0 || claw.WakePrompt != "检查待办" {
+		t.Fatalf("更新后 Claw = %+v", claw)
+	}
+
+	// 定时调度：把时间推进到 NextWakeAt 之后，用 dummy 回话。
+	server.claws.Tick(context.Background(), time.UnixMilli(claw.NextWakeAt+1000))
+	waitClawIdle(t, server, claw.SessionID)
+	runs := decodeBody[[]model.ClawRun](t, call(server, http.MethodGet, "/api/v1/claws/"+claw.ID+"/runs", ""))
+	if len(runs) != 1 || runs[0].Source != "schedule" || runs[0].Status != "accepted" || runs[0].Prompt != "检查待办" {
+		t.Fatalf("定时唤醒记录 = %+v", runs)
+	}
+
+	// Webhook：令牌错误拒绝；正确令牌进入同一会话。
+	badWebhook := httptest.NewRequest(http.MethodPost, "/api/v1/claws/"+claw.ID+"/webhook", strings.NewReader(`{"message":"外部消息"}`))
+	badWebhook.Header.Set("Content-Type", "application/json")
+	badWebhook.Header.Set("X-Claw-Token", "wrong")
+	badRecorder := httptest.NewRecorder()
+	server.Handler().ServeHTTP(badRecorder, badWebhook)
+	if badRecorder.Code != http.StatusUnauthorized {
+		t.Fatalf("错误令牌应 401：%d %s", badRecorder.Code, badRecorder.Body.String())
+	}
+	goodWebhook := httptest.NewRequest(http.MethodPost, "/api/v1/claws/"+claw.ID+"/webhook", strings.NewReader(`{"message":"外部消息"}`))
+	goodWebhook.Header.Set("Content-Type", "application/json")
+	goodWebhook.Header.Set("X-Claw-Token", claw.WebhookToken)
+	goodRecorder := httptest.NewRecorder()
+	server.Handler().ServeHTTP(goodRecorder, goodWebhook)
+	if goodRecorder.Code != http.StatusAccepted {
+		t.Fatalf("正确令牌应 202：%d %s", goodRecorder.Code, goodRecorder.Body.String())
+	}
+	waitClawIdle(t, server, claw.SessionID)
+	runs = decodeBody[[]model.ClawRun](t, call(server, http.MethodGet, "/api/v1/claws/"+claw.ID+"/runs", ""))
+	if len(runs) != 2 || runs[0].Source != "webhook" || runs[0].Status != "accepted" {
+		t.Fatalf("Webhook 运行记录 = %+v", runs)
+	}
+
+	// 直接聊天也落到同一个隐藏会话。
+	sent := call(server, http.MethodPost, "/api/v1/claws/"+claw.ID+"/messages", `{"content":"你好"}`)
+	if sent.Code != http.StatusAccepted {
+		t.Fatalf("Claw 消息失败：%d %s", sent.Code, sent.Body.String())
+	}
+	waitClawIdle(t, server, claw.SessionID)
+	messages := decodeBody[[]model.Message](t, call(server, http.MethodGet, "/api/v1/claws/"+claw.ID+"/messages", ""))
+	found := false
+	for _, message := range messages {
+		if message.Role == model.RoleUser && message.Content == "你好" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("消息列表没找到直接聊天：%+v", messages)
+	}
+
+	// 删除 Claw 会删除隐藏会话与工作区，并回报 404。
+	removed := call(server, http.MethodDelete, "/api/v1/claws/"+claw.ID, "")
+	if removed.Code != http.StatusNoContent {
+		t.Fatalf("删除 Claw 失败：%d %s", removed.Code, removed.Body.String())
+	}
+	if session, err := st.GetSession(claw.SessionID); err != nil || session != nil {
+		t.Fatalf("隐藏会话应随 Claw 删除：session=%+v err=%v", session, err)
+	}
+	if _, err := os.Stat(filepath.Join(paths.DataDir, "claws", claw.ID)); !os.IsNotExist(err) {
+		t.Fatalf("工作区目录应随 Claw 删除：%v", err)
+	}
+	if code := call(server, http.MethodGet, "/api/v1/claws/"+claw.ID+"/messages", "").Code; code != http.StatusNotFound {
+		t.Fatalf("删除后应 404：%d", code)
+	}
+}
+
+func TestClawWorkspaceFilesReachSystemPrompt(t *testing.T) {
+	received := make(chan string, 1)
+	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		select {
+		case received <- string(body):
+		default:
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"))
+	}))
+	defer stub.Close()
+	st, paths := newTestStore(t)
+	if err := config.SaveJSON(paths.Config("config.json"), map[string]any{
+		"server":   map[string]any{"refresh_models_on_start": false},
+		"defaults": map[string]any{"provider": "stub", "model": "m", "agent": "default"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.SaveJSON(paths.Config("providers.json"), mustJSON(t,
+		`{"providers":[{"id":"stub","vendor":"custom","base_url":"`+stub.URL+`","identity":"bare"}]}`)); err != nil {
+		t.Fatal(err)
+	}
+	server := newTestServer(t, st, paths)
+	created := call(server, http.MethodPost, "/api/v1/claws", `{"name":"工作区测试"}`)
+	claw := decodeBody[model.Claw](t, created)
+	if got := call(server, http.MethodPut, "/api/v1/claws/"+claw.ID+"/workspace/AGENTS.md",
+		`{"content":"工作区专用指令：先检查清单"}`); got.Code != http.StatusOK {
+		t.Fatalf("写 AGENTS.md 失败：%d %s", got.Code, got.Body.String())
+	}
+	if got := call(server, http.MethodPost, "/api/v1/claws/"+claw.ID+"/messages", `{"content":"你好"}`); got.Code != http.StatusAccepted {
+		t.Fatalf("发消息失败：%d %s", got.Code, got.Body.String())
+	}
+	waitClawIdle(t, server, claw.SessionID)
+	select {
+	case body := <-received:
+		if !strings.Contains(body, "工作区专用指令：先检查清单") || !strings.Contains(body, "You are a helpful assistant.") {
+			t.Fatalf("系统提示词缺少原 Agent 内容或工作区文件：%s", body)
+		}
+	case <-time.After(3 * time.Second):
+		messages := decodeBody[[]model.Message](t, call(server, http.MethodGet, "/api/v1/claws/"+claw.ID+"/messages", ""))
+		t.Fatalf("上游没有收到请求；provider=%s model=%s status=%+v messages=%+v", claw.Provider, claw.Model, server.chat.Status(claw.SessionID), messages)
+	}
+}
+
+func TestClawWebhookIsTheOnlyExemptPath(t *testing.T) {
+	if !clawWebhookRequest(httptest.NewRequest(http.MethodPost, "/api/v1/claws/abc/webhook", nil)) {
+		t.Fatal("webhook POST 应被识别")
+	}
+	if clawWebhookRequest(httptest.NewRequest(http.MethodGet, "/api/v1/claws/abc/webhook", nil)) {
+		t.Fatal("webhook GET 不该绕过鉴权")
+	}
+	if clawWebhookRequest(httptest.NewRequest(http.MethodPost, "/api/v1/claws/abc/messages", nil)) {
+		t.Fatal("其他 Claw 路径不该绕过鉴权")
+	}
+}

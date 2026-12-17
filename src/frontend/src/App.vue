@@ -63,7 +63,7 @@ import { useSessionActions } from "./composables/useSessionActions.ts";
 import { useSessionIndex } from "./composables/useSessionIndex.ts";
 import { useHistoryActions } from "./composables/useHistoryActions.ts";
 import type {
-  CreateSessionRequest, FlowRunTrace, Message, TaskBoard,
+  Claw, CreateSessionRequest, FlowRunTrace, Message, TaskBoard,
   RunnerConversationTarget, RunnerConversationView, RunnerProjectAction, SessionStatus, SessionView, TurnStatus,
   Session, UpdateSessionRequest,
 } from "./api/types.ts";
@@ -75,6 +75,7 @@ import { loadWorkspace } from "./utils/loadWorkspace.ts";
 
 const ImageWorkspace = loadWorkspace("生图工作区", () => import("./components/ImageWorkspace.vue"));
 const RunnerConversation = loadWorkspace("项目工作区", () => import("./components/RunnerConversation.vue"));
+const ClawWorkspace = loadWorkspace("Claw 工作区", () => import("./components/ClawWorkspace.vue"));
 const ContextWorkspace = loadWorkspace("上下文工作区", () => import("./components/ContextWorkspace.vue"));
 const SettingsModal = loadWorkspace("设置", () => import("./components/SettingsModal.vue"));
 
@@ -191,6 +192,13 @@ const runnerTargetKey = computed(() => {
 });
 const imageOpened = shallowRef(false);
 const projectOpened = shallowRef(false);
+const clawOpened = shallowRef(false);
+const claws = shallowRef<Claw[]>([]);
+const clawsLoading = shallowRef(false);
+const clawsError = shallowRef("");
+const activeClawId = shallowRef("");
+const activeClaw = computed(() => claws.value.find((item) => item.id === activeClawId.value) ?? null);
+let clawsRequestSeq = 0;
 const mainWorkspaceVisible = computed(() => !settingsOpen.value && !accountOpen.value);
 const chatVisible = computed(() => mainWorkspaceVisible.value && sidebarMode.value === "chat");
 const projectVisible = computed(() => mainWorkspaceVisible.value && sidebarMode.value === "project");
@@ -217,6 +225,7 @@ function selectSidebarMode(mode: FeatureId): void {
   sidebarMode.value = mode;
   if (mode === "image") imageOpened.value = true;
   if (mode === "project") projectOpened.value = true;
+  if (mode === "claw") clawOpened.value = true;
   if (accountOpen.value || settingsOpen.value) {
     accountOpen.value = false;
     closeSettings();
@@ -240,6 +249,61 @@ function finishRunnerProject(view: RunnerConversationView, task: RunnerProjectAc
     title: view.title?.trim() || "未命名会话", runnerName: task.runnerName, agentName: task.agentName, workspaceName: task.workspaceName,
   }, view);
 }
+
+function selectClaw(id: string): void {
+  activeClawId.value = id;
+  selectSidebarMode("claw");
+  closeLeftDrawer();
+}
+
+async function refreshClaws(): Promise<void> {
+  const seq = ++clawsRequestSeq;
+  clawsLoading.value = true;
+  clawsError.value = "";
+  try {
+    const list = await api.listClaws();
+    if (seq !== clawsRequestSeq) return;
+    claws.value = list;
+    if (!list.some((item) => item.id === activeClawId.value)) activeClawId.value = list[0]?.id ?? "";
+  } catch (cause) {
+    if (seq === clawsRequestSeq) clawsError.value = errText(cause);
+  } finally {
+    if (seq === clawsRequestSeq) clawsLoading.value = false;
+  }
+}
+
+async function createClaw(): Promise<void> {
+  const names = new Set(claws.value.map((item) => item.name));
+  let number = claws.value.length + 1;
+  let name = `Claw ${number}`;
+  while (names.has(name)) name = `Claw ${++number}`;
+  try {
+    const created = await api.createClaw({ name });
+    activeClawId.value = created.id;
+    clawOpened.value = true;
+    selectSidebarMode("claw");
+    await refreshClaws();
+    closeLeftDrawer();
+  } catch (cause) {
+    toast(`新建 Claw 失败：${errText(cause)}`, "error");
+  }
+}
+
+function onClawUpdated(updated: Claw): void {
+  claws.value = claws.value.map((item) => (item.id === updated.id ? updated : item));
+}
+
+function onClawDeleted(id: string): void {
+  claws.value = claws.value.filter((item) => item.id !== id);
+  if (activeClawId.value === id) activeClawId.value = claws.value[0]?.id ?? "";
+  toast("已删除 Claw");
+}
+
+watch(clawVisible, (visible) => {
+  if (!visible) return;
+  clawOpened.value = true;
+  void refreshClaws();
+});
 
 function newImageDraft(): void {
   selectSidebarMode("image");
@@ -1598,6 +1662,10 @@ onUnmounted(() => {
         :images-reading="imagesReading"
         :images-next-page="!!imagesNextBefore"
         :images-error="imagesError"
+        :claws="claws"
+        :active-claw-id="activeClawId"
+        :claws-loading="clawsLoading"
+        :claws-error="clawsError"
         @update:mode="selectSidebarMode"
         @prefetch="prefetchSession"
         @toggle-left="toggleLeftFromButton"
@@ -1608,6 +1676,9 @@ onUnmounted(() => {
         @close="askDeleteSession"
         @new="newSession"
         @new-image="newImageDraft"
+        @select-claw="selectClaw"
+        @new-claw="createClaw"
+        @retry-claws="refreshClaws"
         @select-image="openImageJob"
         @select-runner-session="openRunnerSession"
         @manage-runner-project="runnerProjectTask = $event"
@@ -1654,9 +1725,13 @@ onUnmounted(() => {
       <RunnerProjectDialog v-if="projectVisible && runnerProjectTask" :task="runnerProjectTask"
         @close="runnerProjectTask = undefined" @done="finishRunnerProject" />
       <Transition name="mode-pane">
-      <div v-show="sidebarMode === 'claw'" class="workspace-mode claw-empty" :inert="!clawVisible">
-        <SidebarToggle v-if="clawVisible && (leftHidden || leftDrawerMode)" id="sidebar-open" @click="toggleLeftFromButton" />
-        <p>Claw 面板尚未接入。</p>
+      <div v-show="sidebarMode === 'claw'" class="workspace-mode claw-pane" :inert="!clawVisible">
+        <ClawWorkspace v-if="clawOpened" :claw="activeClaw" :active="clawVisible" :loading="clawsLoading" :error="clawsError"
+          @retry="refreshClaws" @updated="onClawUpdated" @deleted="onClawDeleted">
+          <template #sidebar-toggle>
+            <SidebarToggle v-if="clawVisible && (leftHidden || leftDrawerMode)" id="sidebar-open" @click="toggleLeftFromButton" />
+          </template>
+        </ClawWorkspace>
       </div>
       </Transition>
       <Transition name="mode-pane" @after-enter="liftOverlays">
@@ -1991,9 +2066,8 @@ onUnmounted(() => {
   padding-inline: calc(var(--chat-space) * 0.75);
   letter-spacing: normal;
 }
-.claw-empty { display: flex; align-items: center; justify-content: center; position: relative; color: var(--md-on-surface-variant); }
-.claw-empty > p { margin: 0; font-size: var(--md-type-body-medium); }
-.claw-empty > :deep(#sidebar-open) { position: absolute; top: calc(var(--chat-space) * 1.5); left: calc(var(--chat-space) * 2); }
+.claw-pane { display: flex; min-height: 0; overflow: hidden; position: relative; }
+.claw-pane :deep(#sidebar-open) { position: absolute; z-index: 4; top: calc(var(--chat-space) * 1.5); left: calc(var(--chat-space) * 2); }
 .draft-greeting-position {
   min-width: 4.5em;
   text-align: center;

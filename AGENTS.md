@@ -1,6 +1,6 @@
 # AGENTS.md — 工程约定
 
-MicroChat 是自托管聊天应用，采用 Go + SQLite 后端和 Vue Web 前端。左栏提供聊天、生图、项目和 Claw 四个功能入口，可在设置的功能列表中开关；Claw 目前只有空面板。登录模式由实例中的账号数决定。部署边界见 [部署与更新](docs/deployment.md)。
+MicroChat 是自托管聊天应用，采用 Go + SQLite 后端和 Vue Web 前端。左栏提供聊天、生图、项目和 Claw 四个功能入口，可在设置的功能列表中开关；Claw 是常驻助手，拥有隐藏会话、独立工作区、定时唤醒和 Webhook 外部入口。登录模式由实例中的账号数决定。部署边界见 [部署与更新](docs/deployment.md)。
 
 ## 文档分工
 
@@ -731,6 +731,26 @@ Mermaid chunk 在首次渲染时向已通过 Cookie 校验的网页入口请求�
 - Runner 开发期互信：启动只需服务器地址，没有单独鉴权、启用开关或反代标记。不要对不可信网络开放。`/api/v1/runners/{runner_id}/conversation` 的任务绑定在线登记且仅领取一次；原生 Agent 的工具审批不变。Linux 浏览默认从工作机用户主目录开始，可选 `-browse-root` 改范围；移除关联不删文件或会话。历史每页正文 ≤512 KiB，不向服务器同步全文。
 - 网页用 `POST /api/v1/runners/{runner_id}/conversation-requests/{request_id}` 取得本次登记的受理凭证，再将 `request_id` 和 `ticket` 带给 `POST .../conversation`。初始回执丢失时，`PUT .../conversation-requests/{request_id}?ticket=...` 返回同一任务 ID，或在同一锁下关闭尚未受理的请求。凭证失效或登记更换时只能报告无法确认。已受理任务仍走原来的读取、领取和审批接口。
 
+### Claw 常驻助手
+
+| 方法 | 路径 | 请求体 | 响应 | 说明 |
+|---|---|---|---|---|
+| GET | `/api/v1/claws` | — | `[Claw]` | 列出常驻助手；包含背后隐藏 `session_id`、渠道/模型、调度时间和 `webhook_token`。 |
+| POST | `/api/v1/claws` | `{name, description?}` | `Claw` · 201 | 创建隐藏会话（取 `config.json` 默认渠道/模型/Agent）与 `data/claws/<id>/` 工作区，默认写入 `AGENTS.md`、`MEMORY.md`。名称必填、最多 64 字。 |
+| PATCH | `/api/v1/claws/{claw_id}` | `{name?,description?,schedule_enabled?,schedule_minutes?,wake_prompt?}` | `Claw` | 名称/描述/唤醒配置；间隔 1–10080 分钟，开启或改间隔时重新计算下次醒来的时间。 |
+| DELETE | `/api/v1/claws/{claw_id}` | — | 204 | 同时删除 Claw、隐藏会话（消息与摘要级联）和工作区目录。 |
+| GET | `/api/v1/claws/{claw_id}/messages` | — | `[Message]` | 读隐藏会话的完整消息。 |
+| POST | `/api/v1/claws/{claw_id}/messages` | `{content}` | `TurnAccepted` · 202 | 从网页入口发消息，复用 `chat.Accept`；运行中 409。 |
+| POST | `/api/v1/claws/{claw_id}/wake` | `{prompt?}` | `TurnAccepted` · 202 | 立即唤醒一次；空 prompt 用 Claw 的唤醒指令或默认指令，并记录运行。 |
+| GET | `/api/v1/claws/{claw_id}/runs` | — | `[ClawRun]` | 最近 50 条定时/外部入口的派发记录（来源、状态、消息 ID、错误）。 |
+| GET | `/api/v1/claws/{claw_id}/workspace` | — | `[ClawFile]` | 列出工作区顶层普通文件（名称、字节数、更新时间）。 |
+| GET/PUT | `/api/v1/claws/{claw_id}/workspace/{name}` | PUT `{content}` | `ClawFileContent` | 读/写工作区文件；文件名仅字母数字与 `._-`，上限 256 KiB，原子替换写入。 |
+| POST | `/api/v1/claws/{claw_id}/webhook` | `{message}` | `TurnAccepted` · 202 | 外部渠道入口；请求头 `X-Claw-Token` 必须等于该 Claw 的令牌。开启站点登录时只对这条 POST 路径豁免 Cookie，由 API 自己校验令牌。 |
+
+- 后台调度器随服务进程启动，每 5 秒检查一次到点的 Claw；会话正在运行则跳过，成功派发会推进 `next_wake_at` 并写 `claw_runs`。派发失败不改历史正文。
+- Claw 的工作区文件只在 `data/claws/<claw_id>/` 下读写；普通会话列表用 `claw.session_id` 排除隐藏会话。删除 Claw 时连同隐藏会话与工作区一起清理。
+- 每次 `messages` / `wake` / Webhook / 定时唤醒调用前，`AGENTS.md` 与 `MEMORY.md` 的内容（各最多 12000 字）会附在本次系统提示词后的 `# Claw 工作区` 段，不写回 `sessions.system_prompt`。
+
 ### 会话与消息
 
 | 方法 | 路径 | 请求体 | 响应 | 说明 |
@@ -1150,7 +1170,7 @@ Flow 的 `judge` 节点吃左侧 `state` 输入，节点配置里填 `provider`/
 - 布局：左会话栏（**2026-11-06 起 Gemini 式**：顶部 **Brand Title「MicroChat」+ 星芒标**，
   其下「＋开启新对话」，再下面是**占满栏宽的功能切换**（`VBtnToggle`；默认「对话 / 生图 / 项目 / Claw」，按设置 → 功能列表的开关过滤）。
   「对话」显示会话列表。「生图」显示绘图任务列表，受理后按提示词显示任务，点一行打开「工作」中的对应任务或结果。「新绘图任务」先开草稿，提交后才新增列表行。「项目」显示可展开的在线 Runner 设备列表，标题取设备主机名。
-  「Claw」目前是空面板（主区也只有「尚未接入」占位）；Claw 模式下不显示新建按钮，主区保留移动端侧栏开关。
+  「Claw」显示常驻助手列表与「新建 Claw」；主区包含「对话 / 工作区 / 设置」页签、立即唤醒、工作区文件编辑、定时唤醒配置、Webhook 入口和唤醒记录。Claw 背后的会话不出现在普通会话列表。
   功能切换时，左栏列表与主工作区同步短滑并交叉淡入淡出。触屏切换模式时保持抽屉打开，点进会话或绘图任务时收起。回到列表保留滚动位置。系统要求减少动态效果时直接切换。
   设置 → 功能列表可以逐个开关四个功能；四项全关被拒绝（服务端 422、界面也会阻止），关闭的入口不再显示，当前模式被关闭时切到第一个开启的功能。
   **品牌右侧、收起键左侧**还有一颗三态主题键（太阳=亮色 / 月亮=暗色 / sun-moon=自动），无文字、**无背景**、按下立即切换；

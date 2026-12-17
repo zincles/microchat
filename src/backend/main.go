@@ -2,6 +2,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -110,6 +111,7 @@ func main() {
 	logx.Infof("microchat 起在 http://%s（数据 %s，配置 %s，user_version=%d）",
 		*addr, paths.DataDir, paths.ConfigDir, version)
 	webServer := server.New(st, paths, services.Chat, services.Compact, services.Reroll, services.Tasks, services.Queue)
+	go webServer.RunClawScheduler(context.Background())
 	api := webServer.Handler()
 	apiEntry := &http.Server{Handler: server.WithAllowedHosts(gate.Handler(api, nil)), DisableGeneralOptionsHandler: true}
 	go func() {

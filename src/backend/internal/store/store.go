@@ -138,7 +138,47 @@ func (s *Store) migrate() error {
 	if err := s.ensureSessionFavorite(); err != nil {
 		return err
 	}
+	if err := s.ensureClaws(); err != nil {
+		return err
+	}
 	return s.ensureTavernPresets()
+}
+
+// ensureClaws：老库补 Claw 表与运行记录（幂等）。
+func (s *Store) ensureClaws() error {
+	if _, err := s.db.Exec(`CREATE TABLE IF NOT EXISTS claws (
+		id               TEXT PRIMARY KEY,
+		name             TEXT NOT NULL,
+		description      TEXT NOT NULL DEFAULT '',
+		session_id       TEXT NOT NULL UNIQUE REFERENCES sessions(id) ON DELETE CASCADE,
+		provider         TEXT NOT NULL,
+		model            TEXT NOT NULL,
+		agent_id         TEXT NOT NULL,
+		schedule_enabled INTEGER NOT NULL DEFAULT 0,
+		schedule_minutes INTEGER NOT NULL DEFAULT 60,
+		wake_prompt      TEXT NOT NULL DEFAULT '',
+		next_wake_at     INTEGER NOT NULL DEFAULT 0,
+		last_wake_at     INTEGER NOT NULL DEFAULT 0,
+		webhook_token    TEXT NOT NULL UNIQUE,
+		created_at       INTEGER NOT NULL,
+		updated_at       INTEGER NOT NULL
+	)`); err != nil {
+		return err
+	}
+	if _, err := s.db.Exec(`CREATE TABLE IF NOT EXISTS claw_runs (
+		id         TEXT PRIMARY KEY,
+		claw_id    TEXT NOT NULL REFERENCES claws(id) ON DELETE CASCADE,
+		source     TEXT NOT NULL,
+		prompt     TEXT NOT NULL DEFAULT '',
+		status     TEXT NOT NULL,
+		error      TEXT NOT NULL DEFAULT '',
+		message_id TEXT NOT NULL DEFAULT '',
+		created_at INTEGER NOT NULL
+	)`); err != nil {
+		return err
+	}
+	_, err := s.db.Exec("CREATE INDEX IF NOT EXISTS claw_runs_by_claw ON claw_runs(claw_id, created_at)")
+	return err
 }
 
 // ensureSessionNativeTools：老库补 `native_tools_disabled` 列（幂等；默认 []）。

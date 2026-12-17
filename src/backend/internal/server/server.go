@@ -16,6 +16,7 @@ import (
 
 	"microchat/internal/abilities"
 	"microchat/internal/chat"
+	"microchat/internal/claw"
 	"microchat/internal/compact"
 	"microchat/internal/config"
 	"microchat/internal/imagegen"
@@ -40,6 +41,7 @@ type Server struct {
 	queues  *queue.Service // 队列任务（2026-11-01）：串行、一步失败即整体结束、可取消
 	images  *imagegen.Service
 	live    *live.Hub
+	claws   *claw.Service
 	runners runnerConnections
 	mux     *http.ServeMux
 }
@@ -55,6 +57,19 @@ func New(st *store.Store, paths config.Paths, chatService *chat.Service,
 	s := &Server{store: st, paths: paths, chat: chatService, compact: compactService,
 		rerolls: rerollService, tasks: tasks, queues: queues, live: hub, mux: http.NewServeMux()}
 	s.images = imagegen.New(st, tasks)
+	s.claws = claw.New(st, paths, chatService)
+	s.mux.HandleFunc("GET /api/v1/claws", s.listClaws)
+	s.mux.HandleFunc("POST /api/v1/claws", s.createClaw)
+	s.mux.HandleFunc("PATCH /api/v1/claws/{claw_id}", s.updateClaw)
+	s.mux.HandleFunc("DELETE /api/v1/claws/{claw_id}", s.deleteClaw)
+	s.mux.HandleFunc("GET /api/v1/claws/{claw_id}/messages", s.listClawMessages)
+	s.mux.HandleFunc("POST /api/v1/claws/{claw_id}/messages", s.sendClawMessage)
+	s.mux.HandleFunc("POST /api/v1/claws/{claw_id}/wake", s.wakeClaw)
+	s.mux.HandleFunc("GET /api/v1/claws/{claw_id}/runs", s.listClawRuns)
+	s.mux.HandleFunc("GET /api/v1/claws/{claw_id}/workspace", s.listClawWorkspace)
+	s.mux.HandleFunc("GET /api/v1/claws/{claw_id}/workspace/{name}", s.readClawFile)
+	s.mux.HandleFunc("PUT /api/v1/claws/{claw_id}/workspace/{name}", s.writeClawFile)
+	s.mux.HandleFunc("POST /api/v1/claws/{claw_id}/webhook", s.clawWebhook)
 	s.mux.HandleFunc("POST /api/v1/live/heartbeat", s.liveHeartbeat)
 	s.mux.HandleFunc("GET /api/v1/live/events", s.live.ServeEvents)
 	s.mux.HandleFunc("GET /api/v1/runners", s.listRunners)
