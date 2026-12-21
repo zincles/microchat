@@ -2,7 +2,7 @@
 // Provider 编辑器（设置视图 Provider tab 内的二级页，列表 ⇄ 详情就地切换）：新建 / 改 vendor/protocol/端点/key。
 // 无渠道快照时新建。编辑时单独读取已保存的密钥，保存只发改动字段。
 // 内置刷新模型列表 + 刷路由（编辑时直接点，不用退回一级）。
-import { VBtn, VSwitch, VTextField, VSelect, VTable, VTab, VTabs, VTabsWindow, VTabsWindowItem } from "vuetify/components";
+import { VBtn, VCombobox, VSwitch, VTextField, VSelect, VTable, VTab, VTabs, VTabsWindow, VTabsWindowItem } from "vuetify/components";
 import { ref, shallowRef, computed, watch, onMounted, onUnmounted, useId, useTemplateRef } from "vue";
 import { sharedApi } from "../utils/prefs.ts";
 import { formatTokens, providerIdForNextVendor } from "../utils/format.ts";
@@ -15,12 +15,15 @@ import SettingsBack from "./SettingsBack.vue";
 import type { ConfirmOptions } from "../types/app.ts";
 import type {
   CreateProviderRequest,
+  ModelListItem,
   ModelRule,
   ModelView,
   PresetInfo,
   ProtocolOption,
   ProviderGroup,
   ProviderView,
+  ProviderStrategy,
+  StrategyCandidate,
   TestProviderRequest,
   UpdateProviderRequest,
 } from "../api/types.ts";
@@ -67,6 +70,73 @@ const baseFilter = ref("");
 // 接口的标签与兼容选项取自后端预设。
 // 模型列表：能看见"这次刷新导入了什么"，点每行可编辑该模型的用户列。
 const models = ref<ModelView[]>([]);
+// 策略组：一个虚拟模型 + 按优先级排列的真实候选。
+const isStrategy = computed(() => vendor.value === "strategy");
+const strategyModel = ref("");
+const strategyCandidates = ref<StrategyCandidate[]>([]);
+const strategyProviders = shallowRef<ProviderView[]>([]);
+const strategyModels = shallowRef<ModelListItem[]>([]);
+const baseStrategy = ref("");
+
+const strategyProviderOptions = computed(() => strategyProviders.value
+  .filter((p) => p.id !== pid.value.trim() && p.vendor !== "strategy" && p.vendor !== "dummy")
+  .map((p) => ({
+    value: p.id,
+    title: (p.alias || p.name || p.vendor_name || p.id) + (p.disabled ? "（已停用）" : "") + ` (${p.id})`,
+  })));
+
+function strategyModelOptions(provider: string): Array<{ title: string; value: string }> {
+  return strategyModels.value
+    .filter((m) => m.provider === provider && !m.image_family)
+    .map((m) => ({ title: m.name || m.upstream_id, value: m.upstream_id }));
+}
+
+async function loadStrategyChoices(): Promise<void> {
+  try {
+    const [providers, allModels] = await Promise.all([api.providers(), api.models()]);
+    if (!active) return;
+    strategyProviders.value = providers ?? [];
+    strategyModels.value = allModels ?? [];
+  } catch (e: unknown) {
+    if (active) status.value = `读取候选渠道失败：${e instanceof Error ? e.message : String(e)}`;
+  }
+}
+
+function addStrategyCandidate(): void {
+  const provider = strategyProviderOptions.value[0]?.value ?? "";
+  const model = strategyModelOptions(provider)[0]?.value ?? "";
+  strategyCandidates.value.push({ provider, model });
+}
+
+function removeStrategyCandidate(index: number): void {
+  strategyCandidates.value.splice(index, 1);
+}
+
+function moveStrategyCandidate(index: number, delta: number): void {
+  const target = index + delta;
+  if (target < 0 || target >= strategyCandidates.value.length) return;
+  const [item] = strategyCandidates.value.splice(index, 1);
+  strategyCandidates.value.splice(target, 0, item);
+}
+
+function setStrategyCandidateProvider(index: number, value: unknown): void {
+  const candidate = strategyCandidates.value[index];
+  if (!candidate) return;
+  candidate.provider = String(value ?? "");
+  const options = strategyModelOptions(candidate.provider);
+  if (!options.some((item) => item.value === candidate.model)) candidate.model = options[0]?.value ?? "";
+}
+
+function strategyPayload(): ProviderStrategy | null {
+  if (!isStrategy.value) return null;
+  return {
+    model: strategyModel.value.trim(),
+    candidates: strategyCandidates.value.map((candidate) => ({
+      provider: candidate.provider.trim(),
+      model: candidate.model.trim(),
+    })),
+  };
+}
 const editingModel = ref<ModelView | null>(null);
 watch(() => props.visible, (visible) => {
   if (!visible) editingModel.value = null;
@@ -156,6 +226,7 @@ function modelContext(m: ModelView): string {
 const vendorHint = computed(() => {
   const preset = curPreset.value;
   if (!preset) return "";
+  if (preset.vendor === "strategy") return "策略组把多个渠道 + 模型映射成一个虚拟模型；按候选顺序尝试，失败自动回退。";
   const bits: string[] = [];
   if (preset.base_url) bits.push(`默认地址：${preset.base_url}`);
   if (presetProtocol.value) bits.push(`接口类型：${presetProtocol.value.label}`);
@@ -171,6 +242,7 @@ const autoId = ref("");
 function pickVendor(next: string): void {
   if (isNew && vendor.value !== next) key.value = "";
   vendor.value = next;
+  if (next === "strategy") void loadStrategyChoices();
   if (!isNew) return;
   const nextId = providerIdForNextVendor(pid.value, autoId.value, next);
   if (nextId !== pid.value.trim()) {
@@ -232,6 +304,10 @@ function fillForm(pres: PresetInfo[]): void {
   models.value = p.models ?? [];
   customRules.value = p.model_define_rules ?? [];
   baseCustomRules.value = JSON.stringify(customRules.value);
+  strategyModel.value = p.strategy?.model ?? "";
+  strategyCandidates.value = (p.strategy?.candidates ?? []).map((candidate) => ({ ...candidate }));
+  baseStrategy.value = JSON.stringify(p.strategy ?? null);
+  if (p.vendor === "strategy") void loadStrategyChoices();
 }
 
 async function save(source: "save" | "apply-rules" = "save"): Promise<void> {
@@ -245,6 +321,15 @@ async function save(source: "save" | "apply-rules" = "save"): Promise<void> {
     ))) return;
     statusTab.value = source === "apply-rules" ? "models" : "upstream";
     const wanted = filter.value.trim();
+    if (isStrategy.value) {
+      if (!strategyModel.value.trim()) { status.value = "策略组需要虚拟模型 ID"; return; }
+      if (!strategyCandidates.value.length) { status.value = "策略组至少需要一个候选渠道"; return; }
+      if (strategyCandidates.value.some((candidate) => !candidate.provider.trim() || !candidate.model.trim())) {
+        status.value = "候选渠道和模型都不能为空";
+        return;
+      }
+    }
+    const strategy = strategyPayload();
     let savedID: string;
     if (isNew) {
       const id = pid.value.trim();
@@ -261,6 +346,7 @@ async function save(source: "save" | "apply-rules" = "save"): Promise<void> {
         ...(wanted ? { model_filter: wanted } : {}),
         ...(Number(maxConcurrency.value) > 0 ? { max_concurrency: Number(maxConcurrency.value) } : {}),
         ...(customRules.value.length ? { model_define_rules: customRules.value } : {}),
+        ...(strategy ? { strategy } : {}),
       };
       await api.createProvider(body);
       savedID = id;
@@ -285,6 +371,9 @@ async function save(source: "save" | "apply-rules" = "save"): Promise<void> {
       if (JSON.stringify(customRules.value) !== baseCustomRules.value) {
         body.model_define_rules = customRules.value;
       }
+      if (strategy && JSON.stringify(strategy) !== baseStrategy.value) {
+        body.strategy = strategy;
+      }
       const updated = Object.keys(body).length ? await api.patchProvider(p.id, body) : p;
       savedProvider = updated;
       savedKey.value = key.value;
@@ -292,6 +381,7 @@ async function save(source: "save" | "apply-rules" = "save"): Promise<void> {
     }
     baseFilter.value = wanted;
     baseCustomRules.value = JSON.stringify(customRules.value);
+    baseStrategy.value = JSON.stringify(strategy ?? null);
     savedDisabled.value = disabled;
     if (disabled) {
       models.value = [];
@@ -438,24 +528,53 @@ function onCustomRulesSaved(rules: ModelRule[]): void {
       <span class="provider-field-label"><label :for="`${fieldId}-alias`">显示别名</label><HelpTip label="显示别名说明" text="只影响渠道列表和模型选择器的显示，可以留空。" /></span>
       <VTextField :id="`${fieldId}-alias`" v-model="alias" density="compact" variant="outlined" hide-details :readonly="blocked" placeholder="可选" />
     </div>
-    <template v-if="!presetProtocol">
+    <template v-if="isStrategy">
+      <h3>策略组</h3>
       <div class="field provider-field">
-        <span class="provider-field-label"><label :for="`${fieldId}-protocol`">接口类型</label><HelpTip label="接口类型说明" :text="protocolHint" /></span>
-        <VSelect :id="`${fieldId}-protocol`" v-model="protocol" :items="protocolSelectOptions" :disabled="blocked" item-title="label" item-value="value" density="compact" variant="outlined" hide-details />
+        <span class="provider-field-label"><label :for="`${fieldId}-strategy-model`">虚拟模型 ID</label><HelpTip label="虚拟模型说明" text="用户在模型选择器里看到的模型 ID。调用它时，后端按候选顺序选择真实渠道；不会把这个 ID 直接发给上游。" /></span>
+        <VTextField :id="`${fieldId}-strategy-model`" v-model="strategyModel" density="compact" variant="outlined" hide-details :readonly="blocked" placeholder="例如 gpt-6.3" />
       </div>
-      <div class="field provider-field">
-        <span class="provider-field-label"><label :for="`${fieldId}-url`">接口地址</label><HelpTip label="接口地址说明" :text="`实际请求地址：${effectiveBase}`" /></span>
-        <VTextField :id="`${fieldId}-url`" v-model="baseUrl" density="compact" variant="outlined" hide-details :readonly="blocked" :placeholder="effectiveBase" />
+      <div class="strategy-candidates">
+        <div class="strategy-candidate-label">
+          <span>候选渠道（从上到下尝试）</span>
+          <HelpTip label="策略组候选说明" text="前一个候选失败（鉴权、限流、网络、服务端错误或空回复）时自动尝试下一个；全部失败才向用户报错。候选必须使用同一种接口协议。" />
+        </div>
+        <div v-for="(candidate, index) in strategyCandidates" :key="index" class="strategy-candidate">
+          <VSelect :model-value="candidate.provider" :items="strategyProviderOptions" item-title="title" item-value="value"
+            :disabled="blocked" density="compact" variant="outlined" hide-details label="渠道"
+            @update:model-value="setStrategyCandidateProvider(index, $event)" />
+          <VCombobox v-model="candidate.model" :items="strategyModelOptions(candidate.provider)" item-title="title" item-value="value"
+            :disabled="blocked" density="compact" variant="outlined" hide-details label="模型" placeholder="可输入模型 ID" />
+          <div class="strategy-candidate-ops">
+            <VBtn variant="text" size="small" :disabled="blocked || index === 0" @click="moveStrategyCandidate(index, -1)">上移</VBtn>
+            <VBtn variant="text" size="small" :disabled="blocked || index === strategyCandidates.length - 1" @click="moveStrategyCandidate(index, 1)">下移</VBtn>
+            <VBtn variant="text" size="small" color="error" :disabled="blocked" @click="removeStrategyCandidate(index)">移除</VBtn>
+          </div>
+        </div>
+        <VBtn variant="tonal" size="small" :disabled="blocked" @click="addStrategyCandidate">添加候选渠道</VBtn>
       </div>
     </template>
-    <div class="field provider-field">
-      <span class="provider-field-label"><label :for="`${fieldId}-key`">API Key</label><HelpTip label="API Key 说明" :text="savedKey ? '可以直接复制。清空后保存会移除已配置的密钥。' : curPreset?.key_env ? `也可以在服务器上配置环境变量 ${curPreset.key_env}。` : '服务商无需密钥时可以留空。'" /></span>
-      <VTextField :id="`${fieldId}-key`" v-model="key" density="compact" variant="outlined" hide-details :readonly="blocked" type="text" autocomplete="off" autocapitalize="none" :spellcheck="false" />
-    </div>
+    <template v-else>
+      <template v-if="!presetProtocol">
+        <div class="field provider-field">
+          <span class="provider-field-label"><label :for="`${fieldId}-protocol`">接口类型</label><HelpTip label="接口类型说明" :text="protocolHint" /></span>
+          <VSelect :id="`${fieldId}-protocol`" v-model="protocol" :items="protocolSelectOptions" :disabled="blocked" item-title="label" item-value="value" density="compact" variant="outlined" hide-details />
+        </div>
+        <div class="field provider-field">
+          <span class="provider-field-label"><label :for="`${fieldId}-url`">接口地址</label><HelpTip label="接口地址说明" :text="`实际请求地址：${effectiveBase}`" /></span>
+          <VTextField :id="`${fieldId}-url`" v-model="baseUrl" density="compact" variant="outlined" hide-details :readonly="blocked" :placeholder="effectiveBase" />
+        </div>
+      </template>
+      <div class="field provider-field">
+        <span class="provider-field-label"><label :for="`${fieldId}-key`">API Key</label><HelpTip label="API Key 说明" :text="savedKey ? '可以直接复制。清空后保存会移除已配置的密钥。' : curPreset?.key_env ? `也可以在服务器上配置环境变量 ${curPreset.key_env}。` : '服务商无需密钥时可以留空。'" /></span>
+        <VTextField :id="`${fieldId}-key`" v-model="key" density="compact" variant="outlined" hide-details :readonly="blocked" type="text" autocomplete="off" autocapitalize="none" :spellcheck="false" />
+      </div>
+    </template>
     <div class="field provider-field provider-switch-field" :class="{ disabled: blocked }" @click="onSwitchRowClick">
       <span class="provider-field-label"><label :for="`${fieldId}-enabled`">启用渠道</label><HelpTip label="启用渠道说明" text="保存停用后会删除已导入的模型及其覆盖，并跳过后续刷新。渠道配置和密钥保留，重新启用后会重新导入模型。" /></span>
       <VSwitch :id="`${fieldId}-enabled`" v-model="enabled" color="primary" density="compact" hide-details :disabled="blocked" />
     </div>
+    <template v-if="!isStrategy">
     <h3>模型导入与并发</h3>
     <div class="field provider-field">
       <span class="provider-field-label"><label :for="`${fieldId}-filter`">模型筛选</label><HelpTip label="模型筛选说明" text="用半角逗号分隔关键词。模型 ID 包含任意一个就会导入，不区分大小写。不支持通配符 *。留空时导入全部模型。" /></span>
@@ -465,11 +584,13 @@ function onCustomRulesSaved(rules: ModelRule[]): void {
       <span class="provider-field-label"><label :for="`${fieldId}-concurrency`">最大并发</label><HelpTip label="最大并发说明" text="同一渠道同时运行的请求数上限，0 表示不限。高级压缩还受作业自身的并发设置约束。" /></span>
       <VTextField :id="`${fieldId}-concurrency`" v-model="maxConcurrency" density="compact" variant="outlined" hide-details :readonly="blocked" type="number" min="0" />
     </div>
+    </template>
     <div class="row">
-      <VBtn color="primary" variant="flat" size="small" type="button" :loading="action === 'save'" :disabled="blocked" @click="save()">{{ enabled ? "保存并刷新" : "保存并停用" }}</VBtn>
-      <VBtn variant="text" size="small" type="button" :loading="action === 'test'" :disabled="blocked || !enabled || savedDisabled" @click="testConnection">测试连通性</VBtn>
-      <HelpTip label="保存与测试说明" text="保存已启用的渠道会重新拉取模型。测试只读取一次模型列表，不会保存配置或改动已导入的模型。" />
-      <VBtn color="error" variant="text" size="small" v-if="!isNew && (savedKey || key)" type="button" :loading="action === 'clear-key'" :disabled="blocked" @click="clearKey">清密钥</VBtn>
+      <VBtn color="primary" variant="flat" size="small" type="button" :loading="action === 'save'" :disabled="blocked" @click="save()">{{ isStrategy ? "保存策略组" : enabled ? "保存并刷新" : "保存并停用" }}</VBtn>
+      <VBtn v-if="!isStrategy" variant="text" size="small" type="button" :loading="action === 'test'" :disabled="blocked || !enabled || savedDisabled" @click="testConnection">测试连通性</VBtn>
+      <HelpTip v-if="!isStrategy" label="保存与测试说明" text="保存已启用的渠道会重新拉取模型。测试只读取一次模型列表，不会保存配置或改动已导入的模型。" />
+      <HelpTip v-else label="策略组保存说明" text="保存后会生成一个虚拟模型；模型选择器里选它，调用时按候选顺序回退。" />
+      <VBtn color="error" variant="text" size="small" v-if="!isStrategy && !isNew && (savedKey || key)" type="button" :loading="action === 'clear-key'" :disabled="blocked" @click="clearKey">清密钥</VBtn>
       <span v-if="statusTab === 'upstream'" class="status" role="status">{{ status }}</span>
     </div>
     </VTabsWindowItem>
@@ -521,6 +642,10 @@ function onCustomRulesSaved(rules: ModelRule[]): void {
 .provider-field > :deep(.v-input) {
   min-width: 0;
 }
+.strategy-candidates { display: flex; flex-direction: column; gap: 0.7em; }
+.strategy-candidate-label { display: flex; align-items: center; gap: 0.4em; font-weight: 500; }
+.strategy-candidate { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0.6em; align-items: center; }
+.strategy-candidate-ops { grid-column: 1 / -1; display: flex; gap: 0.2em; justify-content: flex-end; }
 .provider-switch-field { cursor: pointer; }
 .provider-switch-field.disabled { cursor: default; }
 .provider-switch-field > :deep(.v-input) { justify-self: start; width: auto; }

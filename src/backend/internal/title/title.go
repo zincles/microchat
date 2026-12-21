@@ -278,7 +278,11 @@ func (s *Service) generate(ctx context.Context, session model.Session, stop cont
 	template := abilities.AssemblePrompt(setting, abilities.Title, agents)
 	renderedTemplate := abilities.RenderPrompt(template, abilities.Title, values,
 		abilities.PlaceholderValues{SystemTime: time.Now().Format(time.RFC3339)})
-	wire := providers.ForModel(backend.Provider, modelID, s.Store.ModelRoute)
+	wire, err := providers.ForModelInGroup(backend.Provider, modelID, providersConfig, s.Store.ModelRoute)
+	if err != nil {
+		guard.Fail(err.Error())
+		return Result{}, invalid("%s", err.Error())
+	}
 	completion, err := providers.NewClient(wire).WithCallLog(string(task.KindTitle), s.Store.RecordCallLog).Complete(ctx, wire, providers.Request{
 		Model: modelID,
 		Messages: []providers.ChatMessage{
@@ -363,7 +367,6 @@ func agentLabel(agent config.Agent) string {
 	}
 	return agent.Name
 }
-
 
 func shortID(id string) string {
 	if len(id) > 8 {

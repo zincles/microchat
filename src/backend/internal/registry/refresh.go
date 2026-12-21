@@ -153,6 +153,14 @@ func Probe(provider config.Provider) (ProbeResult, error) {
 	if provider.Disabled {
 		return ProbeResult{}, ErrProviderDisabled
 	}
+	if providers.Vendor(provider.Vendor) == providers.VendorStrategy {
+		if provider.Strategy == nil || strings.TrimSpace(provider.Strategy.Model) == "" {
+			return ProbeResult{}, errors.New("策略组缺少虚拟模型 id")
+		}
+		return ProbeResult{Models: []store.Discovered{{
+			UpstreamID: strings.TrimSpace(provider.Strategy.Model),
+		}}}, nil
+	}
 	// 先验筛选器，**再**拉网络：坏筛选器（`*` 那类）必须在动任何数据之前拦下 ——
 	// 否则"筛完是空"会顺着 `RefreshDiscovered` 的"没见到就删行"把整个渠道的模型表清空。
 	if err := ValidateModelFilter(provider.ModelFilter); err != nil {

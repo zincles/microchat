@@ -119,6 +119,17 @@ export interface ProviderGroup {
   name: string;
 }
 
+export interface StrategyCandidate {
+  provider: string;
+  model: string;
+}
+
+export interface ProviderStrategy {
+  model: string;
+  candidates: StrategyCandidate[];
+  mode?: string;
+}
+
 export interface ProviderView {
   id: string;
   group?: ProviderGroup;
@@ -140,6 +151,7 @@ export interface ProviderView {
   identity: string;
   last_refresh_at: number | null;
   models: ModelView[];
+  strategy?: ProviderStrategy;
   image_families?: ImageFamily[];
   image_models?: ModelView[];
   // 当前渠道自己的覆盖规则（应用在全局规则之后，优先）。
@@ -183,6 +195,7 @@ export interface CreateProviderRequest {
   model_filter?: string;
   max_concurrency?: number;
   model_define_rules?: ModelRule[];
+  strategy?: ProviderStrategy;
 }
 
 export interface UpdateProviderRequest {
@@ -199,6 +212,7 @@ export interface UpdateProviderRequest {
   model_filter?: string;
   max_concurrency?: number;
   model_define_rules?: ModelRule[];
+  strategy?: ProviderStrategy;
 }
 
 export interface TestProviderRequest {

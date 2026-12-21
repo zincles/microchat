@@ -72,6 +72,9 @@ func ValidateConfig(cfg config.ProvidersConfig) error {
 		if err := FromConfig(provider).Normalize().Validate(); err != nil {
 			return fmt.Errorf("providers.json[%s]：%w", provider.ID, err)
 		}
+		if err := ValidateStrategyReferences(provider, cfg); err != nil {
+			return err
+		}
 	}
 	return nil
 }

@@ -912,3 +912,57 @@ func TestProviderDisableDiscardsInFlightDiscovery(t *testing.T) {
 		t.Fatalf("恢复后未重新发现模型：%d %+v", res.Code, view)
 	}
 }
+
+func TestStrategyProviderCreatesVirtualModelAndValidatesCandidates(t *testing.T) {
+	server, st := newProvidersServer(t, `{"providers":[{"id":"a","vendor":"custom","base_url":"http://127.0.0.1:1/v1"},{"id":"b","vendor":"custom","base_url":"http://127.0.0.1:2/v1"}]}`)
+	created := call(server, "POST", "/api/v1/providers", `{"id":"pool","name":"GPT-6.3 策略组","vendor":"strategy","strategy":{"model":"gpt-6.3","candidates":[{"provider":"a","model":"m1"},{"provider":"b","model":"m2"}]}}`)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("创建策略组失败：%d %s", created.Code, created.Body.String())
+	}
+	var view ProviderView
+	if err := json.Unmarshal(created.Body.Bytes(), &view); err != nil {
+		t.Fatal(err)
+	}
+	if view.Vendor != "strategy" || view.Strategy == nil || view.Strategy.Model != "gpt-6.3" || len(view.Strategy.Candidates) != 2 {
+		t.Fatalf("策略组视图不对：%+v", view)
+	}
+	models := decodeBody[[]ModelListItem](t, call(server, "GET", "/api/v1/models", ""))
+	found := false
+	for _, item := range models {
+		if item.Provider == "pool" && item.UpstreamID == "gpt-6.3" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("虚拟模型没有进 /models：%+v", models)
+	}
+	if refused := call(server, "DELETE", "/api/v1/providers/a", ""); refused.Code != http.StatusConflict {
+		t.Fatalf("仍被策略组引用的渠道应拒绝删除：%d %s", refused.Code, refused.Body.String())
+	}
+	if renamed := call(server, "PATCH", "/api/v1/providers/a", `{"new_id":"a-renamed"}`); renamed.Code != http.StatusOK {
+		t.Fatalf("改名候选渠道失败：%d %s", renamed.Code, renamed.Body.String())
+	}
+	providers := decodeBody[[]ProviderView](t, call(server, "GET", "/api/v1/providers", ""))
+	for _, provider := range providers {
+		if provider.ID == "pool" {
+			if provider.Strategy == nil || provider.Strategy.Candidates[0].Provider != "a-renamed" {
+				t.Fatalf("改名后策略组候选引用没跟着搬：%+v", provider.Strategy)
+			}
+		}
+	}
+	bad := call(server, "PATCH", "/api/v1/providers/pool", `{"strategy":{"model":"gpt-6.3","candidates":[{"provider":"missing","model":"x"}]}}`)
+	if bad.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("不存在的候选应 422：%d %s", bad.Code, bad.Body.String())
+	}
+	updated := call(server, "PATCH", "/api/v1/providers/pool", `{"strategy":{"model":"gpt-6.3-next","candidates":[{"provider":"a-renamed","model":"m1"},{"provider":"b","model":"m2"}]}}`)
+	if updated.Code != http.StatusOK {
+		t.Fatalf("更新策略组失败：%d %s", updated.Code, updated.Body.String())
+	}
+	rows, err := st.ListModels("pool")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].UpstreamID != "gpt-6.3-next" {
+		t.Fatalf("更新虚拟模型后旧行应被替换：%+v", rows)
+	}
+}

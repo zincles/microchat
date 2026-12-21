@@ -836,6 +836,8 @@ Mermaid chunk 在首次渲染时向已通过 Cookie 校验的网页入口请求�
 
 渠道组为单层显示目录。`providers.json` 的 `groups` 保存 `{id,name}`，每条渠道用可选 `group_id` 指向一个组。移动、重命名或解散分组只修改此文件。模型、会话、路由、端点和密钥仍按实际渠道保存。组可以为空，解散后成员回到列表顶层。
 
+**策略组**（2026-12-21）是本地虚拟渠道：`vendor: "strategy"`，`strategy: { model, candidates: [{provider, model}] }`。`model` 是模型选择器里看到的虚拟模型 ID；候选按数组顺序尝试（当前只有优先级模式），候选必须是已存在、未嵌套的**真实渠道**，不能是 `dummy`，且必须使用同一种接口协议。保存时会生成一行虚拟模型；调用它时由后端逐候选转发，只有全部候选失败才向用户报错。流式调用一旦已经吐出正文/思考/工具事件就不再切换候选（不会把半截回答换掉）。预演与上下文估算按第一优先级候选展示。改名真实渠道会同步更新策略组里的候选引用；仍被策略组引用的渠道不能删除（409）。模型选择器、Claw、标题、压缩和 Flow 的 LLM 节点都走同一个 `ForModelInGroup` 解析。
+
 | 方法 | 路径 | 请求体 | 响应 | 说明 |
 |---|---|---|---|---|
 | GET | `/providers` | — | `[ProviderView]` | `has_key` 表示密钥是否已配置。`base_url` 是生效地址，`alias` 是显示别名。支持生图的渠道返回 `image_families` 和可选的 `image_models`，从发现结果与随版本提供的官方型号派生。|
@@ -845,9 +847,9 @@ Mermaid chunk 在首次渲染时向已通过 Cookie 校验的网页入口请求�
 | DELETE | `/provider-groups/{group_id}` | — | 204 | 解散该组，成员渠道及模型保留。 |
 | GET | `/providers/presets` | — | `[PresetInfo]` | **内建预设清单**（kind / 端点 / 密钥环境变量 / 会话头 / 可选身份）—— 界面靠它生成"选一个内置 provider"的下拉 |
 | GET | `/providers/{provider_id}/api-key` | — | `{"api_key":"…"}` | 编辑器按渠道读取已保存的密钥。浏览器须同源，响应不缓存。未配置时为空串，运行时使用的环境变量不回传，渠道不存在返回 404。 |
-| POST | `/providers` | `CreateProviderReq` | `ProviderView` · 201 | `api_key` 写进 `providers.json`。可用 `group_id` 在既有组内创建。渠道标识重名返回 409。 |
+| POST | `/providers` | `CreateProviderReq` | `ProviderView` · 201 | `api_key` 写进 `providers.json`。可用 `group_id` 在既有组内创建。渠道标识重名返回 409。`vendor: "strategy"` 时带 `strategy: {model, candidates}`（候选引用的渠道必须已存在）。 |
 | PATCH | `/providers/{provider_id}` | `UpdateProviderReq` | `ProviderView` | `api_key`：`None` = 不动，`""` = 清除。`model_filter` 同三态（`""` = 不筛）；**改了要再 `POST …/refresh` 才生效**。`alias` 同三态（`""` = 清别名）且**只改显示、不改 id**。**`new_id` = 改渠道标识**（2026-11-05）：配置与库里的引用（`sessions.provider` / `models` / `model_route` / `provider_state` / `summaries.provider`）**一起搬**；撞已有渠道或在库里有同名数据 ⇒ **409**（**不合并**）；空 / 纯空白 ⇒ 422。先写配置、再搬库，库失败会把配置改回去 |
-| DELETE | `/providers/{provider_id}` | — | 204 | 密钥随记录一起没 |
+| DELETE | `/providers/{provider_id}` | — | 204 | 密钥随记录一起没。仍被某个策略组作为候选引用 ⇒ **409**（先移除候选；不会留下悬空引用）。 |
 | POST | `/providers/{provider_id}/refresh` | — | `ProviderView` | **POST**（会写发现态）：拉 `/models` 并落库 |
 | POST | `/providers/refresh` | — | `[{provider,models,removed,skipped?,error?}]` | 逐个刷新已启用、可发现模型的渠道；一个失败不影响其余渠道。|
 | POST | `/providers/{provider_id}/test` | 可选 `{vendor,protocol,base_url,api_key,model_filter}` | `{ok,models,filtered,note?,error?}` | **测试连通性**（2026-11-02）：只拉一次 `/models`，**不落库、不保存**；请求体可带编辑器里尚未保存的值（api_key 空 = 用已存的）。返回 200 + `ok:false` 表示"连不上"（不是接口 500）；dummy 直接回 ok+note |

@@ -22,6 +22,12 @@ import (
 
 // Build 在 SDK 完成序列化和请求头装配后截获请求。预演与真发共用参数和传输入口。
 func Build(p Provider, r Request) (*http.Request, error) {
+	// 预演策略组时按第一优先级候选展示真实请求；真正生成时才逐个回退。
+	if p.Strategy != nil && len(p.Strategy.Candidates) > 0 {
+		candidate := p.Strategy.Candidates[0]
+		p = candidate.Provider
+		r.Model = candidate.Model
+	}
 	var built *http.Request
 	captured := errors.New("请求预演完成")
 	_, err := invokeSDK(context.Background(), nil, p, r, nil, func(req *http.Request) error {
@@ -51,6 +57,9 @@ func Build(p Provider, r Request) (*http.Request, error) {
 func Preview(p Provider, r Request, sources map[int]MessageAnnotation) (LastPayload, error) {
 	var annotations []MessageAnnotation
 	inputKey := p.EffectiveProtocol().MessageInputKey()
+	if p.Strategy != nil && len(p.Strategy.Candidates) > 0 {
+		inputKey = p.Strategy.Candidates[0].Provider.EffectiveProtocol().MessageInputKey()
+	}
 	if _, replaced := r.Override[inputKey]; !replaced && len(sources) != 0 {
 		r.previewItem = func(messageIndex, itemIndex int) {
 			if source, ok := sources[messageIndex]; ok {
@@ -69,15 +78,21 @@ func Preview(p Provider, r Request, sources map[int]MessageAnnotation) (LastPayl
 }
 
 func (c *Client) Chat(ctx context.Context, p Provider, r Request, localReply string, emit func(Delta)) (Result, error) {
-	if p.Stream != nil && !*p.Stream {
+	if p.Strategy == nil && p.Stream != nil && !*p.Stream {
 		return Result{}, errors.New("providers: 渠道设置了 stream:false，一轮对话需要流式输出")
 	}
 	r.Stream = true
+	if p.Strategy != nil {
+		return c.generateStrategy(ctx, p, r, localReply, emit)
+	}
 	return c.generate(ctx, p, r, localReply, emit)
 }
 
 func (c *Client) Complete(ctx context.Context, p Provider, r Request, localReply string) (Result, error) {
 	r.Stream = false
+	if p.Strategy != nil {
+		return c.generateStrategy(ctx, p, r, localReply, nil)
+	}
 	return c.generate(ctx, p, r, localReply, nil)
 }
 

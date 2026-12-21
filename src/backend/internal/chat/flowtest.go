@@ -564,7 +564,10 @@ func (s *Service) flowLLMCall(ctx context.Context, node flowNode, edges []flowEd
 	if strings.TrimSpace(sessionID) == "" {
 		sessionID = uuid.NewString()
 	}
-	wire := providers.ForModel(chosen.Provider, modelID, s.Store.ModelRoute)
+	wire, err := providers.ForModelInGroup(chosen.Provider, modelID, providersConfig, s.Store.ModelRoute)
+	if err != nil {
+		return providers.Result{}, nil, err
+	}
 	request := providers.Request{Model: modelID, Messages: messages, SessionID: sessionID}
 	var payload *providers.LastPayload
 	if built, buildErr := providers.Build(wire, request); buildErr == nil {

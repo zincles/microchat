@@ -559,7 +559,10 @@ func (s *Service) prepareChat(session model.Session, outgoing []state.Outgoing, 
 	if chosen.Provider.Disabled {
 		return preparedChat{}, store.InvalidError("当前渠道已停用，请切换模型或重新启用渠道")
 	}
-	wire := providers.ForModel(chosen.Provider, session.Model, s.Store.ModelRoute)
+	wire, err := providers.ForModelInGroup(chosen.Provider, session.Model, files.providers, s.Store.ModelRoute)
+	if err != nil {
+		return preparedChat{}, store.InvalidError(err.Error())
+	}
 	tools, err := toolsFor(session, chosen, wire.EffectiveProtocol(), files)
 	if err != nil {
 		return preparedChat{}, err

@@ -216,6 +216,7 @@ DELETE 体里带回 `last_deleted_message_id` ✓，服务端核对它仍是最�
 | `agent_id`（会话上） | 一个 **Agent** | **不透明字符串**（新的是 UUIDv7 ✓；历史手写 id 照收 ✓） | 软引用：找不到就回落内置默认那句，不回空 ✓ |
 | `upstream_id`（模型上） | **上游自己**的模型名 | 上游的字符串（**不是 UUID** ✗，可能带斜杠 ✓） | 模型身份 = `(provider, upstream_id)` ✓ |
 | `provider`（渠道 / 模型上） | 一个渠道 | 用户起的 slug（`opencode-go` ✓，不是 UUID ✓） | — |
+| **策略组**（provider 的 `vendor: "strategy"`） | 一个本地虚拟渠道：把多个真实「渠道 + 模型」映射成一个虚拟模型 | `strategy.model` + 有序 `strategy.candidates` | 调用按候选顺序回退；模型身份仍是 `(strategy-provider, 虚拟模型 id)`；不直接发上游 |
 | `source_ids`（摘要上） | 它吃掉的**消息或摘要** | UUIDv7 —— **但一次只吃同一种** ✓ | 到底是哪种由 `source_kind` 说明 ✓（`message` / `summary`） |
 | **`idx`（消息的序号）** | 这条消息在**这条会话里排第几条**（**不是 id** ✗） | 整数，**1-based** ✓；**`0` = 合成的系统提示词**（它不是消息 ✗） | `/messages` 每一条上；`/outgoing` 每一项上（`system` ⇒ 0 ✓、`message` ⇒ 自己那条 ✓、`summary` ⇒ 它替代的范围 `from_idx`/`to_idx` ✓） |
 

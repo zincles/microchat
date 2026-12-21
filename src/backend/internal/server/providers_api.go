@@ -17,10 +17,10 @@ import (
 
 // ProviderView：`GET /providers` 的一项。**绝不含密钥内容**（只回 `has_key`）。
 type ProviderView struct {
-	LocalToolProvider string `json:"local_tool_provider,omitempty"`
-	ID                string `json:"id"`
+	LocalToolProvider string                `json:"local_tool_provider,omitempty"`
+	ID                string                `json:"id"`
 	Group             *config.ProviderGroup `json:"group,omitempty"`
-	Disabled          bool   `json:"disabled"`
+	Disabled          bool                  `json:"disabled"`
 	// Alias：界面显示用的别名（空 = 沿用 name / id 的旧回退）。`id` 永远是唯一标识。
 	Alias    string  `json:"alias"`
 	Name     *string `json:"name"`
@@ -49,6 +49,8 @@ type ProviderView struct {
 	ImageModels   []ModelView `json:"image_models,omitempty"`
 	// ModelDefineRules：这条渠道自己的覆盖规则（全局规则不在这一格；前端模型配置页要能编辑它）。
 	ModelDefineRules []config.ModelDefineRule `json:"model_define_rules,omitempty"`
+	// Strategy：策略组定义（只有 vendor=strategy 时非空）。
+	Strategy *config.ProviderStrategy `json:"strategy,omitempty"`
 }
 
 // ModelView：一个模型的全貌（发现列 + 用户列；`name` 已是三级回退后的结果）。
@@ -64,20 +66,20 @@ type ModelView struct {
 	Params          json.RawMessage `json:"params"`
 	UpstreamParams  json.RawMessage `json:"upstream_params"`
 	// 规则派生的模型画像，不落库。matched_rules 用来解释画像来源。
-	Brand          string   `json:"brand,omitempty"`
-	Icon           string   `json:"icon,omitempty"`
-	ImageFamily    string   `json:"image_family,omitempty"`
-	ThinkingLevels []string `json:"thinking_levels,omitempty"`
-	ServerTools    []string `json:"server_tools,omitempty"`
-	LocalTools     []string `json:"local_tools,omitempty"`
-	MatchedRules   []string `json:"matched_rules,omitempty"`
-	ReplayReasoning bool `json:"replay_reasoning"`
+	Brand           string   `json:"brand,omitempty"`
+	Icon            string   `json:"icon,omitempty"`
+	ImageFamily     string   `json:"image_family,omitempty"`
+	ThinkingLevels  []string `json:"thinking_levels,omitempty"`
+	ServerTools     []string `json:"server_tools,omitempty"`
+	LocalTools      []string `json:"local_tools,omitempty"`
+	MatchedRules    []string `json:"matched_rules,omitempty"`
+	ReplayReasoning bool     `json:"replay_reasoning"`
 }
 
 // ModelListItem：`GET /models` 的一项，模型身份仍由渠道与上游 ID 确定。
 type ModelListItem struct {
-	Provider     string  `json:"provider"`
-	ProviderName *string `json:"provider_name"`
+	Provider     string                `json:"provider"`
+	ProviderName *string               `json:"provider_name"`
 	Group        *config.ProviderGroup `json:"group,omitempty"`
 	// Alias：渠道别名（空 = 没有别名）。模型选择器的组头用它优先显示。
 	Alias       string  `json:"alias"`
@@ -88,27 +90,28 @@ type ModelListItem struct {
 	// ThinkingLevels：这个模型能安全收到的统一档位（UI 只摆这些；空 = 不显示思考选择器）。
 	ThinkingLevels []string `json:"thinking_levels"`
 	// model_define_rules 的派生结果（不落库）。
-	Brand        string   `json:"brand,omitempty"`
-	Icon         string   `json:"icon,omitempty"`
-	ImageFamily  string   `json:"image_family,omitempty"`
-	ServerTools  []string `json:"server_tools,omitempty"`
-	LocalTools   []string `json:"local_tools,omitempty"`
-	ReplayReasoning bool `json:"replay_reasoning"`
-	MatchedRules []string `json:"matched_rules,omitempty"`
+	Brand           string   `json:"brand,omitempty"`
+	Icon            string   `json:"icon,omitempty"`
+	ImageFamily     string   `json:"image_family,omitempty"`
+	ServerTools     []string `json:"server_tools,omitempty"`
+	LocalTools      []string `json:"local_tools,omitempty"`
+	ReplayReasoning bool     `json:"replay_reasoning"`
+	MatchedRules    []string `json:"matched_rules,omitempty"`
 }
 
 type CreateProviderReq struct {
-	LocalToolProvider string            `json:"local_tool_provider,omitempty"`
-	ID                string            `json:"id"`
-	GroupID           string            `json:"group_id"`
-	Disabled          bool              `json:"disabled"`
-	Name              *string           `json:"name"`
-	Alias             *string           `json:"alias"` // 显示别名（省略 / 空 = 没有别名）
-	Vendor            *string           `json:"vendor"`
-	Protocol          *string           `json:"protocol"`
-	BaseURL           *string           `json:"base_url"`
-	Headers           map[string]string `json:"headers"`
-	APIKey            *string           `json:"api_key"`
+	LocalToolProvider string                   `json:"local_tool_provider,omitempty"`
+	ID                string                   `json:"id"`
+	Strategy          *config.ProviderStrategy `json:"strategy,omitempty"`
+	GroupID           string                   `json:"group_id"`
+	Disabled          bool                     `json:"disabled"`
+	Name              *string                  `json:"name"`
+	Alias             *string                  `json:"alias"` // 显示别名（省略 / 空 = 没有别名）
+	Vendor            *string                  `json:"vendor"`
+	Protocol          *string                  `json:"protocol"`
+	BaseURL           *string                  `json:"base_url"`
+	Headers           map[string]string        `json:"headers"`
+	APIKey            *string                  `json:"api_key"`
 	// ModelFilter：模型筛选器（省略 / 空 = 不筛）。校验在 ValidateModelFilter（坏写法 ⇒ 422）。
 	ModelFilter    *string `json:"model_filter"`
 	MaxConcurrency *int    `json:"max_concurrency"`
@@ -119,6 +122,8 @@ type CreateProviderReq struct {
 type UpdateProviderReq struct {
 	LocalToolProvider *string `json:"local_tool_provider,omitempty"`
 	Disabled          *bool   `json:"disabled"`
+	// Strategy：nil = 不动；只有策略组渠道有义。
+	Strategy *config.ProviderStrategy `json:"strategy,omitempty"`
 	// NewID：改**渠道标识**（2026-11-05 用户定「渠道标识要能改」）。None = 不动。
 	// 改名会一并搬库里的引用（会话 / 模型 / 路由 / 上次刷新 / 摘要审计列）——
 	// 只改 `providers.json` 会让会话指向一个不存在的渠道，发消息静默回落 fallback。
@@ -221,6 +226,15 @@ func (s *Server) getProviderAPIKey(w http.ResponseWriter, r *http.Request) {
 	}{APIKey: provider.APIKey})
 }
 
+func configsWith(configs config.ProvidersConfig, index int, provider config.Provider) config.ProvidersConfig {
+	out := configs
+	out.Providers = slices.Clone(configs.Providers)
+	if index >= 0 && index < len(out.Providers) {
+		out.Providers[index] = provider
+	}
+	return out
+}
+
 func (s *Server) createProvider(w http.ResponseWriter, r *http.Request) {
 	var req CreateProviderReq
 	if !decodeJSON(w, r, &req) {
@@ -244,7 +258,7 @@ func (s *Server) createProvider(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	provider := config.Provider{ID: req.ID, Disabled: req.Disabled, LocalToolProvider: strings.TrimSpace(req.LocalToolProvider), Headers: req.Headers,
-		APIKey: deref(req.APIKey), ModelFilter: deref(req.ModelFilter), ModelDefineRules: req.ModelDefineRules}
+		APIKey: deref(req.APIKey), ModelFilter: deref(req.ModelFilter), ModelDefineRules: req.ModelDefineRules, Strategy: req.Strategy}
 	provider.GroupID = req.GroupID
 	group := configs.ProviderGroup(provider.GroupID)
 	if provider.GroupID != "" && group == nil {
@@ -271,6 +285,9 @@ func (s *Server) createProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	provider.Vendor = *req.Vendor
+	if providers.Vendor(provider.Vendor) != providers.VendorStrategy {
+		provider.Strategy = nil
+	}
 	if req.Protocol != nil {
 		provider.Protocol = *req.Protocol
 	}
@@ -292,6 +309,10 @@ func (s *Server) createProvider(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, "invalid", err.Error())
 		return
 	}
+	if err := providers.ValidateStrategyReferences(provider, configs); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, "invalid", err.Error())
+		return
+	}
 	if provider.Disabled {
 		if err := s.store.DeleteProviderData(provider.ID); err != nil {
 			writeStoreError(w, err)
@@ -303,9 +324,21 @@ func (s *Server) createProvider(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
+	s.syncStrategyModels(provider)
 	view := providerView(provider)
 	view.Group = group
 	writeJSON(w, http.StatusCreated, view)
+}
+
+// syncStrategyModels：策略组没有上游 /models，但模型选择器仍需要一行虚拟模型。
+// 走普通刷新链的 Probe 特例，保持"只有一份刷新实现"。
+func (s *Server) syncStrategyModels(provider config.Provider) {
+	if provider.Disabled || providers.Vendor(provider.Vendor) != providers.VendorStrategy {
+		return
+	}
+	if _, err := registry.RefreshOne(provider, s.store); err != nil {
+		logx.Warnf("策略组 %q 同步虚拟模型失败：%v", provider.ID, err)
+	}
 }
 
 func (s *Server) updateProvider(w http.ResponseWriter, r *http.Request) {
@@ -373,6 +406,12 @@ func (s *Server) updateProvider(w http.ResponseWriter, r *http.Request) {
 	if req.ModelDefineRules != nil { // None = 不动；[] = 清空
 		provider.ModelDefineRules = *req.ModelDefineRules
 	}
+	if req.Strategy != nil {
+		provider.Strategy = req.Strategy
+	}
+	if providers.Vendor(provider.Vendor) != providers.VendorStrategy {
+		provider.Strategy = nil
+	}
 	// 筛选器坏了在写入时就拦（createProvider 那边同一个口径）
 	if err := registry.ValidateModelFilter(provider.ModelFilter); err != nil {
 		writeError(w, http.StatusUnprocessableEntity, "invalid", err.Error())
@@ -406,6 +445,10 @@ func (s *Server) updateProvider(w http.ResponseWriter, r *http.Request) {
 			renamed = true
 		}
 	}
+	if err := providers.ValidateStrategyReferences(provider, configsWith(configs, index, provider)); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, "invalid", err.Error())
+		return
+	}
 	original := configs
 	original.Providers = slices.Clone(configs.Providers)
 	configs.Providers[index] = provider
@@ -413,6 +456,13 @@ func (s *Server) updateProvider(w http.ResponseWriter, r *http.Request) {
 		for i := range configs.Providers {
 			if configs.Providers[i].LocalToolProvider == oldID {
 				configs.Providers[i].LocalToolProvider = provider.ID
+			}
+			if configs.Providers[i].Strategy != nil {
+				for j := range configs.Providers[i].Strategy.Candidates {
+					if configs.Providers[i].Strategy.Candidates[j].Provider == oldID {
+						configs.Providers[i].Strategy.Candidates[j].Provider = provider.ID
+					}
+				}
 			}
 		}
 		provider = configs.Providers[index]
@@ -441,6 +491,7 @@ func (s *Server) updateProvider(w http.ResponseWriter, r *http.Request) {
 	if renamed || provider.Disabled {
 		registry.InvalidateDiscovery(s.paths, oldID)
 	}
+	s.syncStrategyModels(provider)
 	view := providerView(provider)
 	view.Group = configs.ProviderGroup(provider.GroupID)
 	writeJSON(w, http.StatusOK, view)
@@ -471,6 +522,17 @@ func (s *Server) deleteProvider(w http.ResponseWriter, r *http.Request) {
 	}
 	kept := make([]config.Provider, 0, len(configs.Providers))
 	found := false
+	for _, other := range configs.Providers {
+		if other.ID == id || providers.Vendor(other.Vendor) != providers.VendorStrategy || other.Strategy == nil {
+			continue
+		}
+		for _, candidate := range other.Strategy.Candidates {
+			if candidate.Provider == id {
+				writeError(w, http.StatusConflict, "conflict", "渠道仍被策略组「"+other.ID+"」使用，请先移除该候选")
+				return
+			}
+		}
+	}
 	for _, provider := range configs.Providers {
 		if provider.ID == id {
 			found = true
@@ -728,19 +790,19 @@ func (s *Server) listModels(w http.ResponseWriter, r *http.Request) {
 		view := modelView(cfg, row, protocols[row.Provider], rulesByProvider[row.Provider])
 		items = append(items, ModelListItem{
 			Provider: row.Provider, ProviderName: names[row.Provider], Alias: aliases[row.Provider],
-			Group:          groups[row.Provider],
-			UpstreamID:     view.UpstreamID,
-			Name:           view.Name,
-			DisplayName:    view.DisplayName,
-			OwnedBy:        view.OwnedBy,
-			ThinkingLevels: view.ThinkingLevels,
-			Brand:          view.Brand,
-			Icon:           view.Icon,
-			ImageFamily:    view.ImageFamily,
-			ServerTools:    view.ServerTools,
-			LocalTools:     view.LocalTools,
+			Group:           groups[row.Provider],
+			UpstreamID:      view.UpstreamID,
+			Name:            view.Name,
+			DisplayName:     view.DisplayName,
+			OwnedBy:         view.OwnedBy,
+			ThinkingLevels:  view.ThinkingLevels,
+			Brand:           view.Brand,
+			Icon:            view.Icon,
+			ImageFamily:     view.ImageFamily,
+			ServerTools:     view.ServerTools,
+			LocalTools:      view.LocalTools,
 			ReplayReasoning: view.ReplayReasoning,
-			MatchedRules:   view.MatchedRules,
+			MatchedRules:    view.MatchedRules,
 		})
 	}
 	writeJSON(w, http.StatusOK, items)
@@ -823,15 +885,16 @@ func providerView(provider config.Provider) ProviderView {
 	return ProviderView{
 		ID: provider.ID, Alias: strings.TrimSpace(provider.Alias), Name: name,
 		Disabled: provider.Disabled,
-		Vendor: string(effective.EffectiveVendor()), Protocol: string(effective.EffectiveProtocol()),
+		Vendor:   string(effective.EffectiveVendor()), Protocol: string(effective.EffectiveProtocol()),
 		VendorName: effective.EffectiveVendor().VendorName(), ProtocolName: providers.ProtocolLabel(effective.EffectiveProtocol()),
 		ProtocolOptions: providers.ProtocolOptionsFor(effective),
 		BaseURL:         effective.BaseURL, Headers: provider.Headers,
 		HasKey: provider.APIKey != "", ModelFilter: provider.ModelFilter,
 		MaxConcurrency: provider.MaxConcurrency,
 		Identity:       string(effective.Identity), Models: []ModelView{},
-		ImageFamilies: imageFamilies,
+		ImageFamilies:    imageFamilies,
 		ModelDefineRules: provider.ModelDefineRules, LocalToolProvider: provider.LocalToolProvider,
+		Strategy: provider.Strategy,
 	}
 }
 

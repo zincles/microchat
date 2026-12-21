@@ -127,10 +127,10 @@ type ChangeNotifier interface {
 
 // Service：压缩的唯一实现处。
 type Service struct {
-	Store *store.Store
-	Paths config.Paths
-	Turns *turn.Registry
-	Tasks *task.Registry
+	Store    *store.Store
+	Paths    config.Paths
+	Turns    *turn.Registry
+	Tasks    *task.Registry
 	Notifier ChangeNotifier
 
 	advMu        sync.Mutex
@@ -407,14 +407,14 @@ func (s *Service) loadCompactConfig(session model.Session) (compactConfig, error
 }
 
 type generationSettings struct {
-	channel          providers.Provider
-	model            string
-	promptVersion    int64
-	template         string
-	systemTime       string
-	local            string
-	macros           map[string]string
-	tokenizerRatio   float64
+	channel        providers.Provider
+	model          string
+	promptVersion  int64
+	template       string
+	systemTime     string
+	local          string
+	macros         map[string]string
+	tokenizerRatio float64
 }
 
 func (s *Service) prepareGeneration(session model.Session, loaded compactConfig) (*generationSettings, error) {
@@ -446,15 +446,19 @@ func (s *Service) prepareGeneration(session model.Session, loaded compactConfig)
 	if row, err := s.Store.GetModel(backend.Provider.ID, modelID); err == nil && row != nil {
 		ratio = state.TokenizerRatio(row.Tokenizer)
 	}
+	channel, err := providers.ForModelInGroup(backend.Provider, modelID, loaded.providers, s.Store.ModelRoute)
+	if err != nil {
+		return nil, invalid("%s", err.Error())
+	}
 	return &generationSettings{
-		channel:          providers.ForModel(backend.Provider, modelID, s.Store.ModelRoute),
-		model:            modelID,
-		promptVersion:    abilities.PromptVersion(template),
-		template:         template,
-		systemTime:       time.Now().Format(time.RFC3339),
-		local:            local,
-		macros:           values,
-		tokenizerRatio:   ratio,
+		channel:        channel,
+		model:          modelID,
+		promptVersion:  abilities.PromptVersion(template),
+		template:       template,
+		systemTime:     time.Now().Format(time.RFC3339),
+		local:          local,
+		macros:         values,
+		tokenizerRatio: ratio,
 	}, nil
 }
 

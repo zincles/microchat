@@ -503,6 +503,22 @@ func (c AgentsConfig) Resolve(id string) (Agent, bool) {
 	}
 }
 
+// ProviderStrategy：把多个真实「渠道 + 模型」映射成一个虚拟模型。
+//
+// 当前只有优先级模式：candidates 按数组顺序尝试，前一个失败才用下一个。
+// provider 字段指向 providers.json 里的真实渠道；不允许再指向另一个策略组。
+type ProviderStrategy struct {
+	Model      string              `json:"model"`
+	Candidates []StrategyCandidate `json:"candidates"`
+	// Mode：保留字段；空 / priority = 按顺序回退。
+	Mode string `json:"mode,omitempty"`
+}
+
+type StrategyCandidate struct {
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
+}
+
 // Provider：一个渠道（密钥就写在这一条里；接口只回 has_key）。
 //
 // `Vendor`（找谁）× `Protocol`（说什么话）。
@@ -562,6 +578,9 @@ type Provider struct {
 	// Endpoints：预设专用（protocol → 整条 URL 的端点表）；只透传，校验在 providers 侧 ——
 	// 配置里写了会被忽略+log（不断老配置）。
 	Endpoints map[string]string `json:"endpoints,omitempty"`
+	// Strategy：非空 = 这是一条**策略组**（vendor=strategy）。
+	// 它不直接发请求，而是按 candidates 的顺序把调用转给真实渠道。
+	Strategy *ProviderStrategy `json:"strategy,omitempty"`
 	// ModelDefineRules：**这条渠道自己的**模型定义规则（可选）。
 	//
 	// 应用顺序：全局 config.model_define_rules 先，渠道的这张表后；后者只负责覆盖前者，

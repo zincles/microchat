@@ -42,6 +42,7 @@ const (
 	VendorXAI        Vendor = "xai"         // xAI（api.x.ai/v1，OpenAI 兼容）
 	VendorOpenCodeGo Vendor = "opencode-go" // OpenCode Go（网关按客户端身份放行）
 	VendorOpenCode   Vendor = "opencode"    // OpenCode（同上，非 Go 套餐）
+	VendorStrategy   Vendor = "strategy"    // 策略组：把调用按顺序转给多个真实渠道
 	VendorOllama     Vendor = "ollama"      // 本地
 	VendorLMStudio   Vendor = "lmstudio"    // 本地
 	VendorTypesafe   Vendor = "typesafe"    // Typesafe（SystemOne 协议）
@@ -121,6 +122,10 @@ type Provider struct {
 	Timeouts       *Timeouts `json:"timeouts"`
 	Stream         *bool     `json:"stream"`
 	StoreReasoning *bool     `json:"store_reasoning"`
+	// StrategyConfig：配置里那条策略组定义（只有 vendor=strategy 才有）。
+	StrategyConfig *config.ProviderStrategy `json:"-"`
+	// Strategy：运行时展开的候选渠道；由 ForModelInGroup 填。它不参与 JSON / 上游请求。
+	Strategy *Strategy `json:"-"`
 	// Endpoints：protocol → 整条 URL（verbatim，原样 POST）。**预设专用**：配置里写了忽略+log；
 	// 缺省 = 老路（base_url + 后缀）。聚合站（opencode 系/openrouter）才带这张表。
 	Endpoints map[Protocol]string `json:"endpoints,omitempty"`
@@ -227,6 +232,7 @@ var presets = map[Vendor]preset{
 	VendorXAI:        {baseURL: "https://api.x.ai/v1", apiKeyEnvs: []string{"XAI_API_KEY"}, supportsUsage: true, reasoningField: "reasoning_content"},
 	VendorOpenCodeGo: {baseURL: "https://opencode.ai/zen/go/v1", apiKeyEnvs: []string{"OPENCODE_API_KEY"}, supportsUsage: true, maxTokensOld: true, sessionHeader: "x-opencode-session", reasoningField: "reasoning_content", responsesPath: "/responses"},
 	VendorOpenCode:   {baseURL: "https://opencode.ai/zen/v1", apiKeyEnvs: []string{"OPENCODE_API_KEY"}, supportsUsage: true, maxTokensOld: true, sessionHeader: "x-opencode-session", reasoningField: "reasoning_content", responsesPath: "/responses"},
+	VendorStrategy:   {},
 	VendorOllama:     {baseURL: "http://127.0.0.1:11434/v1", supportsUsage: false},
 	VendorLMStudio:   {baseURL: "http://127.0.0.1:1234/v1", supportsUsage: false},
 	VendorTypesafe:   {baseURL: "https://api.typesafe.ai/v1/systemone", apiKeyEnvs: []string{"TYPESAFE_API_KEY", "JEV_API_KEY"}},
@@ -306,6 +312,12 @@ func (p Provider) Normalize() Provider {
 func (p Provider) Validate() error {
 	vendor := p.EffectiveVendor()
 	protocol := p.EffectiveProtocol()
+	if vendor == VendorStrategy {
+		return validateStrategyConfig(p)
+	}
+	if p.StrategyConfig != nil {
+		return fmt.Errorf("providers: 只有 vendor=strategy 的渠道可以配置 strategy")
+	}
 	switch protocol {
 	case ProtocolAnthropic, ProtocolGemini:
 		if vendor != VendorCustom && (vendor != VendorAnthropic || protocol != ProtocolAnthropic) && (vendor != VendorGoogle || protocol != ProtocolGemini) {
@@ -829,6 +841,7 @@ func FromConfig(c config.Provider) Provider {
 	}
 	return Provider{
 		ID: c.ID, Disabled: c.Disabled, Name: c.Name, Vendor: Vendor(c.Vendor),
+		StrategyConfig: c.Strategy,
 		Protocol: Protocol(c.Protocol), BaseURL: c.BaseURL,
 		Headers: c.Headers, APIKey: c.APIKey, Identity: Identity(c.Identity),
 		ClientUAOverride: c.ClientUAOverride, MaxConcurrency: c.MaxConcurrency,
@@ -921,6 +934,8 @@ func vendorProtocols(vendor Vendor) []Protocol {
 		return []Protocol{ProtocolGemini}
 	case VendorCustom:
 		return []Protocol{ProtocolChatCompletion, ProtocolOpenAIResponse, ProtocolAnthropic, ProtocolGemini, ProtocolSystemOne}
+	case VendorStrategy:
+		return []Protocol{ProtocolChatCompletion, ProtocolOpenAIResponse}
 	case VendorOpenRouter:
 		return []Protocol{ProtocolChatCompletion, ProtocolOpenAIResponse, ProtocolSystemOne}
 	case VendorOpenAI, VendorOpenCodeGo, VendorOpenCode, VendorXAI:
@@ -971,6 +986,7 @@ var presetNames = map[Vendor]string{
 	VendorXAI:        "xAI（Grok）",
 	VendorOpenCodeGo: "OpenCode Go",
 	VendorOpenCode:   "OpenCode (Zen)",
+	VendorStrategy:   "策略组",
 	VendorOllama:     "Ollama（本地）",
 	VendorLMStudio:   "LM Studio（本地）",
 	VendorTypesafe:   "Typesafe (SystemOne)",
@@ -979,7 +995,7 @@ var presetNames = map[Vendor]string{
 // Presets：全部内建预设（顺序固定 ⇒ 界面上的下拉稳定）。
 func Presets() []PresetInfo {
 	// 三种主选在前，其余便利预设殿后
-	order := []Vendor{VendorDummy, VendorCustom, VendorOpenCodeGo, VendorOpenRouter, VendorDeepseek, VendorXAI, VendorOpenCode, VendorOpenAI, VendorAnthropic, VendorGoogle, VendorOllama, VendorLMStudio, VendorTypesafe}
+	order := []Vendor{VendorDummy, VendorCustom, VendorOpenCodeGo, VendorStrategy, VendorOpenRouter, VendorDeepseek, VendorXAI, VendorOpenCode, VendorOpenAI, VendorAnthropic, VendorGoogle, VendorOllama, VendorLMStudio, VendorTypesafe}
 	list := make([]PresetInfo, 0, len(order))
 	for _, vendor := range order {
 		preset := presets[vendor]
