@@ -103,9 +103,22 @@ async function loadStrategyChoices(): Promise<void> {
   }
 }
 
+// VCombobox 在选到对象项时可能把整个项交给 v-model（而不是 item-value）。
+// 策略组只认字符串，统一在这里收口，避免保存时报 model.trim is not a function。
+function choiceText(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (typeof value === "number") return String(value);
+  if (value && typeof value === "object") {
+    const item = value as Record<string, unknown>;
+    const raw = item.value ?? item.title;
+    if (typeof raw === "string") return raw;
+  }
+  return "";
+}
+
 function addStrategyCandidate(): void {
-  const provider = strategyProviderOptions.value[0]?.value ?? "";
-  const model = strategyModelOptions(provider)[0]?.value ?? "";
+  const provider = choiceText(strategyProviderOptions.value[0]?.value);
+  const model = choiceText(strategyModelOptions(provider)[0]?.value);
   strategyCandidates.value.push({ provider, model });
 }
 
@@ -123,9 +136,14 @@ function moveStrategyCandidate(index: number, delta: number): void {
 function setStrategyCandidateProvider(index: number, value: unknown): void {
   const candidate = strategyCandidates.value[index];
   if (!candidate) return;
-  candidate.provider = String(value ?? "");
+  candidate.provider = choiceText(value);
   const options = strategyModelOptions(candidate.provider);
   if (!options.some((item) => item.value === candidate.model)) candidate.model = options[0]?.value ?? "";
+}
+
+function setStrategyCandidateModel(index: number, value: unknown): void {
+  const candidate = strategyCandidates.value[index];
+  if (candidate) candidate.model = choiceText(value);
 }
 
 function strategyPayload(): ProviderStrategy | null {
@@ -133,8 +151,8 @@ function strategyPayload(): ProviderStrategy | null {
   return {
     model: strategyModel.value.trim(),
     candidates: strategyCandidates.value.map((candidate) => ({
-      provider: candidate.provider.trim(),
-      model: candidate.model.trim(),
+      provider: choiceText(candidate.provider).trim(),
+      model: choiceText(candidate.model).trim(),
     })),
   };
 }
@@ -307,7 +325,10 @@ function fillForm(pres: PresetInfo[]): void {
   customRules.value = p.model_define_rules ?? [];
   baseCustomRules.value = JSON.stringify(customRules.value);
   strategyModel.value = p.strategy?.model ?? "";
-  strategyCandidates.value = (p.strategy?.candidates ?? []).map((candidate) => ({ ...candidate }));
+  strategyCandidates.value = (p.strategy?.candidates ?? []).map((candidate) => ({
+    provider: choiceText(candidate.provider),
+    model: choiceText(candidate.model),
+  }));
   baseStrategy.value = JSON.stringify(p.strategy ?? null);
   if (p.vendor === "strategy") void loadStrategyChoices();
 }
@@ -326,7 +347,7 @@ async function save(source: "save" | "apply-rules" = "save"): Promise<void> {
     if (isStrategy.value) {
       if (!strategyModel.value.trim()) { status.value = "策略组需要虚拟模型 ID"; return; }
       if (!strategyCandidates.value.length) { status.value = "策略组至少需要一个候选渠道"; return; }
-      if (strategyCandidates.value.some((candidate) => !candidate.provider.trim() || !candidate.model.trim())) {
+      if (strategyCandidates.value.some((candidate) => !choiceText(candidate.provider).trim() || !choiceText(candidate.model).trim())) {
         status.value = "候选渠道和模型都不能为空";
         return;
       }
@@ -549,8 +570,9 @@ function onCustomRulesSaved(rules: ModelRule[]): void {
           <VSelect :model-value="candidate.provider" :items="strategyProviderOptions" item-title="title" item-value="value"
             :disabled="blocked" density="compact" variant="outlined" hide-details label="渠道"
             @update:model-value="setStrategyCandidateProvider(index, $event)" />
-          <VCombobox v-model="candidate.model" :items="strategyModelOptions(candidate.provider)" item-title="title" item-value="value"
-            :disabled="blocked" density="compact" variant="outlined" hide-details label="模型" placeholder="可输入模型 ID" />
+          <VCombobox :model-value="candidate.model" :items="strategyModelOptions(candidate.provider)" item-title="title" item-value="value"
+            :disabled="blocked" density="compact" variant="outlined" hide-details label="模型" placeholder="可输入模型 ID"
+            @update:model-value="setStrategyCandidateModel(index, $event)" />
           <div class="strategy-candidate-ops">
             <VBtn variant="text" size="small" :disabled="blocked || index === 0" @click="moveStrategyCandidate(index, -1)">上移</VBtn>
             <VBtn variant="text" size="small" :disabled="blocked || index === strategyCandidates.length - 1" @click="moveStrategyCandidate(index, 1)">下移</VBtn>

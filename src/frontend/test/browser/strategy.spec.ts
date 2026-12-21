@@ -8,7 +8,12 @@ test("策略组可配置候选并在首个渠道失败时回退", async ({ page,
   const goodID = `strategy-good-${suffix}`;
   const poolID = `strategy-pool-${suffix}`;
   const virtualModel = `mixed-${suffix}`;
-  const good = createServer((_, response) => {
+  const good = createServer((request, response) => {
+    if (request.method === "GET") {
+      response.writeHead(200, { "Content-Type": "application/json" });
+      response.end(JSON.stringify({ data: [{ id: "backup" }] }));
+      return;
+    }
     response.writeHead(200, { "Content-Type": "text/event-stream" });
     response.end("data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"回退成功\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n");
   }).listen(0, "127.0.0.1");
@@ -24,6 +29,10 @@ test("策略组可配置候选并在首个渠道失败时回退", async ({ page,
       data: { id: goodID, vendor: "custom", base_url: `http://127.0.0.1:${address.port}/v1` },
     });
     expect(goodProvider.status()).toBe(201);
+    const refreshed = await request.post(`/api/v1/providers/${goodID}/refresh`);
+    expect(refreshed.status()).toBe(200);
+    const goodView = await refreshed.json() as { models?: Array<{ upstream_id: string }> };
+    expect(goodView.models?.some((model) => model.upstream_id === "backup")).toBeTruthy();
     const created = await request.post("/api/v1/providers", {
       data: {
         id: poolID, name: `策略组 ${suffix}`, vendor: "strategy", hidden_in_picker: true,
@@ -60,6 +69,9 @@ test("策略组可配置候选并在首个渠道失败时回退", async ({ page,
     await expect(page.locator(".provider-switch-field").filter({ hasText: "在模型选择器中隐藏" }).locator("input")).toBeChecked();
     await expect(page.locator(".strategy-candidates")).toContainText("候选渠道（从上到下尝试）");
     await expect(page.locator(".strategy-candidate")).toHaveCount(2);
+    const backupRow = page.locator(".strategy-candidate").nth(1);
+    await backupRow.getByRole("combobox", { name: "模型", exact: true }).press("ArrowDown");
+    await page.getByRole("option", { name: /backup/i }).click();
     await page.getByRole("button", { name: "保存策略组", exact: true }).click();
     await expect(page.getByText(/已保存并刷新/)).toBeVisible({ timeout: 8000 });
   } finally {
