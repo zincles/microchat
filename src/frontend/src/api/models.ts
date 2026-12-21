@@ -151,6 +151,7 @@ export interface ProviderView {
   identity: string;
   last_refresh_at: number | null;
   models: ModelView[];
+  hidden_in_picker?: boolean;
   strategy?: ProviderStrategy;
   image_families?: ImageFamily[];
   image_models?: ModelView[];
@@ -195,6 +196,7 @@ export interface CreateProviderRequest {
   model_filter?: string;
   max_concurrency?: number;
   model_define_rules?: ModelRule[];
+  hidden_in_picker?: boolean;
   strategy?: ProviderStrategy;
 }
 
@@ -212,6 +214,7 @@ export interface UpdateProviderRequest {
   model_filter?: string;
   max_concurrency?: number;
   model_define_rules?: ModelRule[];
+  hidden_in_picker?: boolean;
   strategy?: ProviderStrategy;
 }
 

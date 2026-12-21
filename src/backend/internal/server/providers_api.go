@@ -49,6 +49,8 @@ type ProviderView struct {
 	ImageModels   []ModelView `json:"image_models,omitempty"`
 	// ModelDefineRules：这条渠道自己的覆盖规则（全局规则不在这一格；前端模型配置页要能编辑它）。
 	ModelDefineRules []config.ModelDefineRule `json:"model_define_rules,omitempty"`
+	// HiddenInPicker：这条渠道的模型不出现在模型选择器（GET /models 默认不返回）。
+	HiddenInPicker bool `json:"hidden_in_picker"`
 	// Strategy：策略组定义（只有 vendor=strategy 时非空）。
 	Strategy *config.ProviderStrategy `json:"strategy,omitempty"`
 }
@@ -102,6 +104,7 @@ type ModelListItem struct {
 type CreateProviderReq struct {
 	LocalToolProvider string                   `json:"local_tool_provider,omitempty"`
 	ID                string                   `json:"id"`
+	HiddenInPicker    *bool                    `json:"hidden_in_picker,omitempty"`
 	Strategy          *config.ProviderStrategy `json:"strategy,omitempty"`
 	GroupID           string                   `json:"group_id"`
 	Disabled          bool                     `json:"disabled"`
@@ -124,6 +127,8 @@ type UpdateProviderReq struct {
 	Disabled          *bool   `json:"disabled"`
 	// Strategy：nil = 不动；只有策略组渠道有义。
 	Strategy *config.ProviderStrategy `json:"strategy,omitempty"`
+	// HiddenInPicker：nil = 不动；true / false 设置。
+	HiddenInPicker *bool `json:"hidden_in_picker,omitempty"`
 	// NewID：改**渠道标识**（2026-11-05 用户定「渠道标识要能改」）。None = 不动。
 	// 改名会一并搬库里的引用（会话 / 模型 / 路由 / 上次刷新 / 摘要审计列）——
 	// 只改 `providers.json` 会让会话指向一个不存在的渠道，发消息静默回落 fallback。
@@ -258,7 +263,8 @@ func (s *Server) createProvider(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	provider := config.Provider{ID: req.ID, Disabled: req.Disabled, LocalToolProvider: strings.TrimSpace(req.LocalToolProvider), Headers: req.Headers,
-		APIKey: deref(req.APIKey), ModelFilter: deref(req.ModelFilter), ModelDefineRules: req.ModelDefineRules, Strategy: req.Strategy}
+		APIKey: deref(req.APIKey), ModelFilter: deref(req.ModelFilter), ModelDefineRules: req.ModelDefineRules,
+		Strategy: req.Strategy, HiddenInPicker: req.HiddenInPicker != nil && *req.HiddenInPicker}
 	provider.GroupID = req.GroupID
 	group := configs.ProviderGroup(provider.GroupID)
 	if provider.GroupID != "" && group == nil {
@@ -408,6 +414,9 @@ func (s *Server) updateProvider(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Strategy != nil {
 		provider.Strategy = req.Strategy
+	}
+	if req.HiddenInPicker != nil {
+		provider.HiddenInPicker = *req.HiddenInPicker
 	}
 	if providers.Vendor(provider.Vendor) != providers.VendorStrategy {
 		provider.Strategy = nil
@@ -763,6 +772,8 @@ func (s *Server) listModels(w http.ResponseWriter, r *http.Request) {
 	protocols := map[string]string{}
 	rulesByProvider := map[string][]config.ModelDefineRule{}
 	disabled := make(map[string]bool)
+	hidden := make(map[string]bool)
+	includeHidden := r.URL.Query().Get("include_hidden") == "1"
 	for _, provider := range configs.Providers {
 		if provider.Disabled {
 			disabled[provider.ID] = true
@@ -776,6 +787,7 @@ func (s *Server) listModels(w http.ResponseWriter, r *http.Request) {
 		}
 		protocols[provider.ID] = view.Protocol
 		rulesByProvider[provider.ID] = provider.ModelDefineRules
+		hidden[provider.ID] = provider.HiddenInPicker
 	}
 	rows, err := s.store.ListModels("")
 	if err != nil {
@@ -784,7 +796,7 @@ func (s *Server) listModels(w http.ResponseWriter, r *http.Request) {
 	}
 	items := make([]ModelListItem, 0, len(rows))
 	for _, row := range rows {
-		if disabled[row.Provider] {
+		if disabled[row.Provider] || (hidden[row.Provider] && !includeHidden) {
 			continue
 		}
 		view := modelView(cfg, row, protocols[row.Provider], rulesByProvider[row.Provider])
@@ -894,7 +906,8 @@ func providerView(provider config.Provider) ProviderView {
 		Identity:       string(effective.Identity), Models: []ModelView{},
 		ImageFamilies:    imageFamilies,
 		ModelDefineRules: provider.ModelDefineRules, LocalToolProvider: provider.LocalToolProvider,
-		Strategy: provider.Strategy,
+		Strategy:       provider.Strategy,
+		HiddenInPicker: provider.HiddenInPicker,
 	}
 }
 

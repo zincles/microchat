@@ -281,6 +281,7 @@ delete(AA)           # 删除
   （每条渠道可选 `"model_define_rules": [ … ]` = 该渠道自己的覆盖列表，应用在全局之后、优先；
   见上面 `config.json` 的规则口径。`vendor` 是**唯一必填**；`protocol` 缺省 `openai-chat-completion`；`max_concurrency` = 该 endpoint 同时最多几个请求，0/缺 = 不限；
   可选 `"alias"` = **显示别名**（2026-11-09）：渠道列表 / 模型选择器 / 默认值下拉优先显示它，空 = 沿用 `name` → `id` 的旧回退；它**只管显示**，会话 / 模型 / 路由引用的永远是 `id`）
+  可选 **`hidden_in_picker`**（2026-12-21）：`true` ⇒ 这条渠道的所有模型默认不出现在 `GET /models`（模型选择器）；`GET /providers` 仍返回渠道与模型，生成时也照常可用。设置里的策略组候选读取 `GET /models?include_hidden=1`，所以隐藏渠道仍能被策略组引用。适合把已收进策略组的重复渠道藏起来。
   可选 `local_tool_provider` 填执行本地搜索的 DeepSeek 渠道 ID。给其他模型接搜索时，同时在模型规则的 `local_tools` 选择 `web_search` 或 `web_fetch`。
   **密钥就写在这一条里**（空串 = 没配）。渠道编辑器单独读取已保存的密钥，默认明文显示，便于复制。渠道列表仍只回 `has_key`，调试快照继续脱敏，配置文件写回权限为 0600。
   **模型筛选器 `model_filter`（2026-10-22 用户定）** = **只有 id 命中任意一条规则的模型才导入**
@@ -847,15 +848,15 @@ Mermaid chunk 在首次渲染时向已通过 Cookie 校验的网页入口请求�
 | DELETE | `/provider-groups/{group_id}` | — | 204 | 解散该组，成员渠道及模型保留。 |
 | GET | `/providers/presets` | — | `[PresetInfo]` | **内建预设清单**（kind / 端点 / 密钥环境变量 / 会话头 / 可选身份）—— 界面靠它生成"选一个内置 provider"的下拉 |
 | GET | `/providers/{provider_id}/api-key` | — | `{"api_key":"…"}` | 编辑器按渠道读取已保存的密钥。浏览器须同源，响应不缓存。未配置时为空串，运行时使用的环境变量不回传，渠道不存在返回 404。 |
-| POST | `/providers` | `CreateProviderReq` | `ProviderView` · 201 | `api_key` 写进 `providers.json`。可用 `group_id` 在既有组内创建。渠道标识重名返回 409。`vendor: "strategy"` 时带 `strategy: {model, candidates}`（候选引用的渠道必须已存在）。 |
-| PATCH | `/providers/{provider_id}` | `UpdateProviderReq` | `ProviderView` | `api_key`：`None` = 不动，`""` = 清除。`model_filter` 同三态（`""` = 不筛）；**改了要再 `POST …/refresh` 才生效**。`alias` 同三态（`""` = 清别名）且**只改显示、不改 id**。**`new_id` = 改渠道标识**（2026-11-05）：配置与库里的引用（`sessions.provider` / `models` / `model_route` / `provider_state` / `summaries.provider`）**一起搬**；撞已有渠道或在库里有同名数据 ⇒ **409**（**不合并**）；空 / 纯空白 ⇒ 422。先写配置、再搬库，库失败会把配置改回去 |
+| POST | `/providers` | `CreateProviderReq` | `ProviderView` · 201 | `api_key` 写进 `providers.json`。可用 `group_id` 在既有组内创建。渠道标识重名返回 409。`vendor: "strategy"` 时带 `strategy: {model, candidates}`（候选引用的渠道必须已存在）。可选 `hidden_in_picker: true` 隐藏该渠道的全部模型。 |
+| PATCH | `/providers/{provider_id}` | `UpdateProviderReq` | `ProviderView` | `api_key`：`None` = 不动，`""` = 清除。`model_filter` 同三态（`""` = 不筛）；**改了要再 `POST …/refresh` 才生效**。`alias` 同三态（`""` = 清别名）且**只改显示、不改 id**。`hidden_in_picker` 同三态：省略 = 不动，true/false 设置。**`new_id` = 改渠道标识**（2026-11-05）：配置与库里的引用（`sessions.provider` / `models` / `model_route` / `provider_state` / `summaries.provider`）**一起搬**；撞已有渠道或在库里有同名数据 ⇒ **409**（**不合并**）；空 / 纯空白 ⇒ 422。先写配置、再搬库，库失败会把配置改回去|
 | DELETE | `/providers/{provider_id}` | — | 204 | 密钥随记录一起没。仍被某个策略组作为候选引用 ⇒ **409**（先移除候选；不会留下悬空引用）。 |
 | POST | `/providers/{provider_id}/refresh` | — | `ProviderView` | **POST**（会写发现态）：拉 `/models` 并落库 |
 | POST | `/providers/refresh` | — | `[{provider,models,removed,skipped?,error?}]` | 逐个刷新已启用、可发现模型的渠道；一个失败不影响其余渠道。|
 | POST | `/providers/{provider_id}/test` | 可选 `{vendor,protocol,base_url,api_key,model_filter}` | `{ok,models,filtered,note?,error?}` | **测试连通性**（2026-11-02）：只拉一次 `/models`，**不落库、不保存**；请求体可带编辑器里尚未保存的值（api_key 空 = 用已存的）。返回 200 + `ok:false` 表示"连不上"（不是接口 500）；dummy 直接回 ok+note |
 | POST | `/providers/{provider_id}/refresh-routes` | — | `{provider, models}` | 只刷路由表：拉 models.dev 快照 ⇒ `model_route` 落库（只认聚合站；**启动时不跑**，一周手跑一次）|
 | GET | `/providers/{provider_id}/usage` | — | `ProviderUsageView` | **套餐余量**（只读）：**只对 `vendor = opencode-go` 的渠道有义** ⇒ 别的 vendor **400**（`invalid`）、没配 key 也 **400**；上游错原样传（`upstream`）。形状 = `plan` / `windows[].label/percent/resets_at` + `provider_id`（`-debug usage` 就是它；web 界面还没入口） |
-| GET | `/models` | — | `[ModelListItem]` | 跨渠道拍平，身份是 `(provider, upstream_id)`。`owned_by` 是上游归属。品牌、`image_family` 与合法思考档来自后端画像，工具候选在发请求前继续经过能力校验。|
+| GET | `/models` | — | `[ModelListItem]` | 跨渠道拍平，身份是 `(provider, upstream_id)`。`owned_by` 是上游归属。品牌、`image_family` 与合法思考档来自后端画像，工具候选在发请求前继续经过能力校验。**默认不返回 `hidden_in_picker` 渠道的模型**；设置侧需要看全量时传 `?include_hidden=1`（策略组候选编辑器用它）。|
 | PATCH | `/models` | `{provider, upstream_id, context_override, display_name, params}` | `ModelView` | 设/清模型的用户列（上下文覆盖 `null` = 清；显示名；采样参数）。**刷新永不覆盖用户列**；模型行被刷新删掉时这些覆盖也会没（规则不受影响） |
 | GET | `/config/model-rules` | — | `{model_define_rules:[…], builtin_model_rules:[{…,builtin:true,disabled}], disabled_builtin_model_rules:[…]}` | 用户规则 + 系统内置规则（含只读/停用标记） |
 | PUT | `/config/model-rules` | `{model_define_rules:[…], disabled_builtin_model_rules?:[…]}` | 同 GET | 用户规则**整份替换**（空数组 = 清空）；停用列表**省略 = 不改**、`[]` = 全部启用。用户规则复用内置 id / 未知停用 id ⇒ 422；先校验后落盘。写成功后 `GET /models` 立刻按新规则派生 |
@@ -1587,6 +1588,7 @@ Flow 的 `judge` 节点吃左侧 `state` 输入，节点配置里填 `provider`/
   编辑器按钮从「保存 / 刷新模型 / 刷路由」收成 **「保存并刷新」+「测试连通性」**：
   保存后总是重拉一次模型；测试走 `POST /providers/{id}/test`，只拉 `/models`、不落库、可带未保存的表单值
   （API Key 留空 = 用已存的），返回 200 + `ok:false` 表示连不上（不是接口挂了）。「清密钥」保留为小号文字按钮。
+  编辑器另有 **「在模型选择器中隐藏」** 开关（`hidden_in_picker`）：隐藏后模型不再进 `/models`，但设置里的渠道/模型表和策略组候选仍可见；策略组候选编辑器用 `/models?include_hidden=1` 读取隐藏模型。
 - **开机回到上次的会话**（2026-10-11 用户定）：刷新 / 被安卓丢弃后重载 ⇒ **进回"上次在看的那条会话"**（`mc_last_session`，住 localStorage —— 纯本地偏好，与 cookie / 服务端无关），不再是一张空草稿；取不到（删了 / 换人登录 / 别的设备）⇒ 回落草稿（不猜、不串人）。人在草稿 ⇒ 该键清空，开机也回草稿。
 - **背景图**：自定义图片由服务器存入 `data/prefs/background.bin`，偏好登记在 `prefs.json`；改图即时上传和生效，随服务器数据备份，不在浏览器 `localStorage` 保存图片副本。
 - 交互照 Pi：CJK 宽度对齐 / markdown 渲染（marked + KaTeX）。**渲染口径**（`utils/markdown.ts`，2026-10-11）：

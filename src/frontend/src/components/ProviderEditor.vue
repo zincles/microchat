@@ -55,6 +55,7 @@ const savedDisabled = shallowRef(false);
 const vendor = ref("");
 const protocol = ref("");
 const baseUrl = ref("");
+const hiddenInPicker = ref(false);
 const key = ref("");
 const savedKey = shallowRef("");
 // filter：模型筛选器（只导入 id 命中任意一条规则的模型；空 = 不筛）。
@@ -93,7 +94,7 @@ function strategyModelOptions(provider: string): Array<{ title: string; value: s
 
 async function loadStrategyChoices(): Promise<void> {
   try {
-    const [providers, allModels] = await Promise.all([api.providers(), api.models()]);
+    const [providers, allModels] = await Promise.all([api.providers(), api.models(true)]);
     if (!active) return;
     strategyProviders.value = providers ?? [];
     strategyModels.value = allModels ?? [];
@@ -298,6 +299,7 @@ function fillForm(pres: PresetInfo[]): void {
   vendor.value = p.vendor ?? "";
   protocol.value = p.protocol ?? "";
   baseUrl.value = p.base_url ?? "";
+  hiddenInPicker.value = !!p.hidden_in_picker;
   filter.value = p.model_filter ?? "";
   maxConcurrency.value = p.max_concurrency ?? 0;
   baseFilter.value = filter.value;
@@ -346,6 +348,7 @@ async function save(source: "save" | "apply-rules" = "save"): Promise<void> {
         ...(wanted ? { model_filter: wanted } : {}),
         ...(Number(maxConcurrency.value) > 0 ? { max_concurrency: Number(maxConcurrency.value) } : {}),
         ...(customRules.value.length ? { model_define_rules: customRules.value } : {}),
+        hidden_in_picker: hiddenInPicker.value,
         ...(strategy ? { strategy } : {}),
       };
       await api.createProvider(body);
@@ -373,6 +376,9 @@ async function save(source: "save" | "apply-rules" = "save"): Promise<void> {
       }
       if (strategy && JSON.stringify(strategy) !== baseStrategy.value) {
         body.strategy = strategy;
+      }
+      if (hiddenInPicker.value !== !!p.hidden_in_picker) {
+        body.hidden_in_picker = hiddenInPicker.value;
       }
       const updated = Object.keys(body).length ? await api.patchProvider(p.id, body) : p;
       savedProvider = updated;
@@ -573,6 +579,10 @@ function onCustomRulesSaved(rules: ModelRule[]): void {
     <div class="field provider-field provider-switch-field" :class="{ disabled: blocked }" @click="onSwitchRowClick">
       <span class="provider-field-label"><label :for="`${fieldId}-enabled`">启用渠道</label><HelpTip label="启用渠道说明" text="保存停用后会删除已导入的模型及其覆盖，并跳过后续刷新。渠道配置和密钥保留，重新启用后会重新导入模型。" /></span>
       <VSwitch :id="`${fieldId}-enabled`" v-model="enabled" color="primary" density="compact" hide-details :disabled="blocked" />
+    </div>
+    <div class="field provider-field provider-switch-field" :class="{ disabled: blocked }">
+      <span class="provider-field-label"><label :for="`${fieldId}-hidden-picker`">在模型选择器中隐藏</label><HelpTip label="隐藏说明" text="只影响模型选择器（GET /models）；设置里的渠道与模型仍然可见，策略组也仍可引用这些模型。适合把已经收进策略组的重复渠道藏起来。" /></span>
+      <VSwitch :id="`${fieldId}-hidden-picker`" v-model="hiddenInPicker" color="primary" density="compact" hide-details :disabled="blocked" />
     </div>
     <template v-if="!isStrategy">
     <h3>模型导入与并发</h3>

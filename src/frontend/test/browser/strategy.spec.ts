@@ -26,7 +26,7 @@ test("策略组可配置候选并在首个渠道失败时回退", async ({ page,
     expect(goodProvider.status()).toBe(201);
     const created = await request.post("/api/v1/providers", {
       data: {
-        id: poolID, name: `策略组 ${suffix}`, vendor: "strategy",
+        id: poolID, name: `策略组 ${suffix}`, vendor: "strategy", hidden_in_picker: true,
         strategy: { model: virtualModel, candidates: [
           { provider: badID, model: "unreachable" },
           { provider: goodID, model: "backup" },
@@ -57,6 +57,7 @@ test("策略组可配置候选并在首个渠道失败时回退", async ({ page,
     await page.getByRole("button", { name: "查看渠道列表", exact: true }).click();
     await page.getByRole("button", { name: new RegExp(`策略组 ${suffix}.*${poolID}`) }).click();
     await expect(page.getByLabel("虚拟模型 ID")).toHaveValue(virtualModel);
+    await expect(page.locator(".provider-switch-field").filter({ hasText: "在模型选择器中隐藏" }).locator("input")).toBeChecked();
     await expect(page.locator(".strategy-candidates")).toContainText("候选渠道（从上到下尝试）");
     await expect(page.locator(".strategy-candidate")).toHaveCount(2);
     await page.getByRole("button", { name: "保存策略组", exact: true }).click();

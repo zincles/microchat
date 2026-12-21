@@ -66,7 +66,7 @@ func TestProviderViewShape(t *testing.T) {
 		`"vendor_name":"OpenCode Go","protocol_name":"对话补全",` +
 		`"protocol_options":[{"protocol":"openai-chat-completion","label":"对话补全","hint":"最常用，绝大多数服务商都支持"},` +
 		`{"protocol":"openai-response","label":"应答接口","hint":"另一种接口格式；部分服务商支持"}],` +
-		`"base_url":"https://opencode.ai/zen/go/v1","headers":{"X-Extra":"1"},"has_key":false,"model_filter":"","max_concurrency":0,"identity":"pi","last_refresh_at":null,"models":[]}]`
+		`"base_url":"https://opencode.ai/zen/go/v1","headers":{"X-Extra":"1"},"has_key":false,"model_filter":"","max_concurrency":0,"identity":"pi","last_refresh_at":null,"models":[],"hidden_in_picker":false}]`
 	if got := recorder.Body.String(); got != want {
 		t.Fatalf("形状变了：\n得到 %s\n想要 %s", got, want)
 	}
@@ -964,5 +964,38 @@ func TestStrategyProviderCreatesVirtualModelAndValidatesCandidates(t *testing.T)
 	}
 	if len(rows) != 1 || rows[0].UpstreamID != "gpt-6.3-next" {
 		t.Fatalf("更新虚拟模型后旧行应被替换：%+v", rows)
+	}
+}
+
+func TestModelPickerHidesProviderButKeepsItInSettings(t *testing.T) {
+	server, _ := newProvidersServer(t, `{"providers":[{"id":"a","vendor":"custom","base_url":"http://127.0.0.1:1/v1"},{"id":"b","vendor":"custom","base_url":"http://127.0.0.1:2/v1"}]}`)
+	created := call(server, "POST", "/api/v1/providers", `{"id":"pool","name":"隐藏策略组","vendor":"strategy","hidden_in_picker":true,"strategy":{"model":"hidden-model","candidates":[{"provider":"a","model":"m1"},{"provider":"b","model":"m2"}]}}`)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("创建隐藏策略组失败：%d %s", created.Code, created.Body.String())
+	}
+	visible := decodeBody[[]ModelListItem](t, call(server, "GET", "/api/v1/models", ""))
+	for _, item := range visible {
+		if item.Provider == "pool" {
+			t.Fatalf("隐藏渠道的模型不应出现在模型选择器：%+v", item)
+		}
+	}
+	all := decodeBody[[]ModelListItem](t, call(server, "GET", "/api/v1/models?include_hidden=1", ""))
+	found := false
+	for _, item := range all {
+		if item.Provider == "pool" && item.UpstreamID == "hidden-model" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("设置侧读取时应能拿到隐藏渠道的模型")
+	}
+	providers := decodeBody[[]ProviderView](t, call(server, "GET", "/api/v1/providers", ""))
+	for _, provider := range providers {
+		if provider.ID == "pool" {
+			if !provider.HiddenInPicker || len(provider.Models) != 1 || provider.Models[0].UpstreamID != "hidden-model" {
+				t.Fatalf("设置视图应保留隐藏渠道及其模型：%+v", provider)
+			}
+		}
 	}
 }

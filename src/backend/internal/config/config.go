@@ -578,6 +578,9 @@ type Provider struct {
 	// Endpoints：预设专用（protocol → 整条 URL 的端点表）；只透传，校验在 providers 侧 ——
 	// 配置里写了会被忽略+log（不断老配置）。
 	Endpoints map[string]string `json:"endpoints,omitempty"`
+	// HiddenInPicker：勾选后这条渠道的所有模型不出现在 `GET /models`（模型选择器）。
+	// 设置里的渠道与模型仍在 `GET /providers` 里可见；策略组候选也仍可引用它们。
+	HiddenInPicker bool `json:"hidden_in_picker,omitempty"`
 	// Strategy：非空 = 这是一条**策略组**（vendor=strategy）。
 	// 它不直接发请求，而是按 candidates 的顺序把调用转给真实渠道。
 	Strategy *ProviderStrategy `json:"strategy,omitempty"`

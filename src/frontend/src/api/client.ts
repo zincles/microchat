@@ -556,7 +556,7 @@ export function createApi({ base, fetchFn = fetch }: CreateApiOptions) {
       if (res.status !== 204) throw new Error(`服务器返回了意外状态（HTTP ${res.status}）`);
     }),
     // models：跨 provider 拍平（`{provider, upstream_id, name}` —— 下拉选项就打它）。
-    models: () => call<ModelListItem[]>("GET", "/models"),
+    models: (includeHidden = false) => call<ModelListItem[]>("GET", includeHidden ? "/models?include_hidden=1" : "/models"),
     // 模型用户列（显示名 / 上下文覆盖 / 参数）。刷新模型时后端永不动这三格。
     setModel: (body: SetModelRequest) => call<ModelView>("PATCH", "/models", body),
     // 模型定义规则（全局）：读/整份写。规则只覆写展示与思考档位，不执行代码。
