@@ -180,6 +180,13 @@ function onSwitchRowClick(event: MouseEvent): void {
   if (target instanceof Element && target.closest("button, input, label, .v-input")) return;
   enabled.value = !enabled.value;
 }
+
+function onHiddenRowClick(event: MouseEvent): void {
+  if (blocked.value) return;
+  const target = event.target;
+  if (target instanceof Element && target.closest("button, input, label, .v-input")) return;
+  hiddenInPicker.value = !hiddenInPicker.value;
+}
 let active = true;
 
 const selectablePresets = computed(() => presets.value.filter((p) => p.vendor !== "dummy" || props.provider?.vendor === "dummy"));
@@ -602,7 +609,7 @@ function onCustomRulesSaved(rules: ModelRule[]): void {
       <span class="provider-field-label"><label :for="`${fieldId}-enabled`">启用渠道</label><HelpTip label="启用渠道说明" text="保存停用后会删除已导入的模型及其覆盖，并跳过后续刷新。渠道配置和密钥保留，重新启用后会重新导入模型。" /></span>
       <VSwitch :id="`${fieldId}-enabled`" v-model="enabled" color="primary" density="compact" hide-details :disabled="blocked" />
     </div>
-    <div class="field provider-field provider-switch-field" :class="{ disabled: blocked }">
+    <div class="field provider-field provider-switch-field" :class="{ disabled: blocked }" @click="onHiddenRowClick">
       <span class="provider-field-label"><label :for="`${fieldId}-hidden-picker`">在模型选择器中隐藏</label><HelpTip label="隐藏说明" text="只影响模型选择器（GET /models）；设置里的渠道与模型仍然可见，策略组也仍可引用这些模型。适合把已经收进策略组的重复渠道藏起来。" /></span>
       <VSwitch :id="`${fieldId}-hidden-picker`" v-model="hiddenInPicker" color="primary" density="compact" hide-details :disabled="blocked" />
     </div>

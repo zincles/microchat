@@ -164,8 +164,8 @@ func TestRefreshAllSkipsAndIsolatesFailures(t *testing.T) {
 	clearKeyEnv(t)
 	list := []config.Provider{
 		{ID: "dummy", Vendor: "dummy"},
-		{ID: "cloud", Vendor: "opencode-go"},                                     // 没配 key ⇒ 跳过
-		{ID: "local", Vendor: "openai", BaseURL: "http://127.0.0.1:1/v1"},        // 本机 ⇒ 刷
+		{ID: "cloud", Vendor: "opencode-go"},                              // 没配 key ⇒ 跳过
+		{ID: "local", Vendor: "openai", BaseURL: "http://127.0.0.1:1/v1"}, // 本机 ⇒ 刷
 		{ID: "broken", Vendor: "custom", BaseURL: "http://10.0.0.2:1/v1"}, // 内网 ⇒ 刷（这趟失败）
 	}
 	called := []string{}
@@ -195,5 +195,36 @@ func TestRefreshAllSkipsAndIsolatesFailures(t *testing.T) {
 	}
 	if outcomes[3].Error != "上游不给" || outcomes[3].Models != 0 {
 		t.Fatalf("失败要照实记：%+v", outcomes[3])
+	}
+}
+
+func TestStrategyDiscoveryUsesSafestCandidateLimits(t *testing.T) {
+	st := openStore(t)
+	ctxA, maxA := int64(200000), int64(10000)
+	ctxB, maxB := int64(100000), int64(8192)
+	if _, _, _, err := st.RefreshDiscovered("a", []store.Discovered{{UpstreamID: "m1", ContextLength: &ctxA, MaxOutput: &maxA}}, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := st.RefreshDiscovered("b", []store.Discovered{{UpstreamID: "m2", ContextLength: &ctxB, MaxOutput: &maxB}}, 1); err != nil {
+		t.Fatal(err)
+	}
+	provider := config.Provider{
+		ID: "pool", Name: "策略组", Vendor: "strategy",
+		Strategy: &config.ProviderStrategy{Model: "virt", Candidates: []config.StrategyCandidate{
+			{Provider: "a", Model: "m1"}, {Provider: "b", Model: "m2"},
+		}},
+	}
+	if _, err := RefreshOne(provider, st); err != nil {
+		t.Fatal(err)
+	}
+	row, err := st.GetModel("pool", "virt")
+	if err != nil || row == nil {
+		t.Fatalf("策略组虚拟模型没落库：%v %v", row, err)
+	}
+	if row.ContextLength == nil || *row.ContextLength != 100000 || row.MaxOutput == nil || *row.MaxOutput != 8192 {
+		t.Fatalf("应取候选里最保守的上下文/输出上限：%+v", row)
+	}
+	if row.UpstreamName == nil || *row.UpstreamName != "策略组" {
+		t.Fatalf("虚拟模型应显示渠道名称：%+v", row.UpstreamName)
 	}
 }

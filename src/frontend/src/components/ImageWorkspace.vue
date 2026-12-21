@@ -83,7 +83,7 @@ let variantRequest = 0;
 const previewError = shallowRef(false);
 let providerRefresh = 0;
 
-const availableProviders = computed(() => providers.value.filter((provider) => !provider.disabled && provider.image_families?.length));
+const availableProviders = computed(() => providers.value.filter((provider) => !provider.disabled && !provider.hidden_in_picker && provider.image_families?.length));
 const providerOptions = computed(() => availableProviders.value.map((provider) => ({
   title: providerDisplayName(provider),
   value: provider.id,

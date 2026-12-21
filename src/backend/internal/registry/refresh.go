@@ -125,6 +125,7 @@ func refreshOne(provider config.Provider, st *store.Store, check func() error) (
 	if err != nil {
 		return outcome, err
 	}
+	enrichStrategyDiscovery(provider, st, &result)
 	if check != nil {
 		config.ProviderWrites.Lock()
 		defer config.ProviderWrites.Unlock()
@@ -142,6 +143,43 @@ func refreshOne(provider config.Provider, st *store.Store, check func() error) (
 	outcome.Filtered = result.Filtered
 	outcome.Removed = removed
 	return outcome, nil
+}
+
+// enrichStrategyDiscovery：策略组没有上游模型元数据，用候选模型里**最保守**的上下文/输出上限。
+// 候选缺元数据时不猜；用户在虚拟模型上的覆盖仍由 RefreshDiscovered 保留。
+func enrichStrategyDiscovery(provider config.Provider, st *store.Store, result *ProbeResult) {
+	if providers.Vendor(provider.Vendor) != providers.VendorStrategy || provider.Strategy == nil || len(result.Models) == 0 {
+		return
+	}
+	var minCtx, minMax *int64
+	for _, candidate := range provider.Strategy.Candidates {
+		row, err := st.GetModel(strings.TrimSpace(candidate.Provider), strings.TrimSpace(candidate.Model))
+		if err != nil || row == nil {
+			continue
+		}
+		ctx := row.ContextLength
+		if row.ContextOverride != nil {
+			ctx = row.ContextOverride
+		}
+		if ctx != nil && *ctx > 0 && (minCtx == nil || *ctx < *minCtx) {
+			value := *ctx
+			minCtx = &value
+		}
+		if row.MaxOutput != nil && *row.MaxOutput >= 0 && (minMax == nil || *row.MaxOutput < *minMax) {
+			value := *row.MaxOutput
+			minMax = &value
+		}
+	}
+	item := &result.Models[0]
+	if minCtx != nil {
+		item.ContextLength = minCtx
+	}
+	if minMax != nil {
+		item.MaxOutput = minMax
+	}
+	if provider.Name != "" && item.UpstreamName == nil {
+		item.UpstreamName = new(provider.Name)
+	}
 }
 
 // Probe：拉一次 `/models`（**不落库**）。网络只有 `providers` 碰得到 —— 这里只要一份列表。
