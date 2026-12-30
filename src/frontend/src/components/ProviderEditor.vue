@@ -615,9 +615,9 @@ function onCustomRulesSaved(rules: ModelRule[]): void {
       <section v-for="group in presetGroups" :key="group.title">
         <h3>{{ group.title }}</h3>
         <div class="preset-grid">
-          <VBtn v-for="preset in group.items" :key="preset.vendor" variant="tonal" class="preset-choice" @click="choosePreset(preset.vendor)">
-            <ModelIcon :icon="vendorIcons[preset.vendor] || preset.vendor" :brand="preset.name" />
-            {{ preset.name }}
+          <VBtn v-for="preset in group.items" :key="preset.vendor" variant="outlined" class="preset-choice" @click="choosePreset(preset.vendor)">
+            <span class="preset-icon"><ModelIcon :icon="vendorIcons[preset.vendor] || preset.vendor" :brand="preset.name" /></span>
+            <span>{{ preset.name }}</span>
           </VBtn>
         </div>
       </section>
@@ -800,9 +800,25 @@ function onCustomRulesSaved(rules: ModelRule[]): void {
 .discovered-row code { color: var(--md-on-surface-variant); overflow-wrap: anywhere; }
 .model-filters { display: grid; grid-template-columns: minmax(0, 1fr) 10em; gap: var(--chat-space); margin-block: var(--chat-space); }
 @media (max-width: 480px) { .model-filters { grid-template-columns: minmax(0, 1fr); } }
-.preset-picker { display: grid; gap: calc(2 * var(--chat-space)); }
-.preset-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(14em, 100%), 1fr)); gap: var(--chat-space); margin-top: var(--chat-space); }
-#settings-view .preset-grid .preset-choice.v-btn { justify-content: start; min-height: 4em; height: auto; padding-block: var(--chat-space); border-radius: var(--r-card); text-transform: none; letter-spacing: normal; }
+.preset-picker { display: grid; gap: 1.5em; container-type: inline-size; }
+.preset-picker section h3 { margin: 0 0 .65em; }
+.preset-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .6em; }
+#settings-view .preset-grid .preset-choice.v-btn {
+  justify-content: start;
+  min-height: 3.6em;
+  height: auto;
+  padding: .65em .8em;
+  text-align: start;
+  text-transform: none;
+  letter-spacing: normal;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--r-card);
+  background: var(--md-surface-container-low);
+  color: var(--md-on-surface);
+}
+.preset-icon { display: grid; place-items: center; flex: none; width: 2em; height: 2em; }
+@container (max-width: 45em) { .preset-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@container (max-width: 30em) { .preset-grid { grid-template-columns: minmax(0, 1fr); } }
 .preset-choice :deep(.v-btn__content), .preset-summary { display: flex; align-items: center; gap: var(--chat-space); white-space: normal; overflow-wrap: anywhere; }
 .preset-summary { padding-block: var(--chat-space); }
 .preset-summary > div { flex: 1; min-width: 0; }
