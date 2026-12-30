@@ -448,13 +448,13 @@ async function openRequestedProvider(): Promise<void> {
   if (!request) return;
   quickProviderMissing.value = false;
   providerTab.value = "list";
+  editProvider.value = null;
+  await readProviderList();
+  if (props.only !== "provider" || props.quickProvider !== request || reads.providers.error) return;
   if (request.kind === "new") {
     startProviderEdit("new");
     return;
   }
-  editProvider.value = null;
-  await readProviderList();
-  if (props.only !== "provider" || props.quickProvider !== request) return;
   const target = providers.value.find((p) => p.id === request.id);
   if (target) startProviderEdit(target);
   else quickProviderMissing.value = reads.providers.ready && !reads.providers.error;

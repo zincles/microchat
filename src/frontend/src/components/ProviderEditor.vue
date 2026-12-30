@@ -15,6 +15,7 @@ import SettingsBack from "./SettingsBack.vue";
 import type { ConfirmOptions } from "../types/app.ts";
 import type {
   CreateProviderRequest,
+  DiscoveredProviderModel,
   ModelListItem,
   ModelRule,
   ModelView,
@@ -76,7 +77,28 @@ const baseFilter = ref("");
 // 接口的标签与兼容选项取自后端预设。
 // 模型列表：能看见"这次刷新导入了什么"，点每行可编辑该模型的用户列。
 const models = ref<ModelView[]>([]);
-const discoveredModels = ref<Array<{ id: string; name: string; owned_by?: string }>>([]);
+const discoveredModels = shallowRef<DiscoveredProviderModel[] | null>(null);
+const previewGroups = computed(() => {
+  if (!discoveredModels.value) return [];
+  const incoming = new Map<string, DiscoveredProviderModel>();
+  for (const model of discoveredModels.value) incoming.set(model.id, model);
+  const kept: DiscoveredProviderModel[] = [];
+  const removed: DiscoveredProviderModel[] = [];
+  for (const model of models.value) {
+    const match = incoming.get(model.upstream_id);
+    if (match) {
+      kept.push(model.display_name ? { ...match, name: model.display_name } : match);
+      incoming.delete(model.upstream_id);
+    } else {
+      removed.push({ id: model.upstream_id, name: model.name, owned_by: model.owned_by ?? undefined });
+    }
+  }
+  return [
+    { title: "预计移除", rows: removed, open: true, note: "这些模型已设置的显示名、上下文和参数也会随刷新移除。" },
+    { title: "预计新增", rows: [...incoming.values()], open: true },
+    { title: "保留", rows: kept, open: !removed.length && !incoming.size },
+  ].filter(group => group.rows.length);
+});
 // 策略组：一个虚拟模型 + 按优先级排列的真实候选。
 const isStrategy = computed(() => vendor.value === "strategy");
 const strategyModel = ref("");
@@ -248,6 +270,11 @@ const presetProtocol = computed(() => {
 const connectionProtocol = computed(() => presetProtocol.value?.protocol ?? protocol.value);
 const connectionBaseUrl = computed(() => presetProtocol.value ? "" : baseUrl.value.trim());
 
+watch([pid, vendor, connectionProtocol, connectionBaseUrl, key, filter, enabled], () => {
+  discoveredModels.value = null;
+  status.value = "";
+}, { flush: "sync" });
+
 // protocolChoices：这条渠道能换成哪些协议（带中文名）。
 //
 // 两处来源合并：① 当前 vendor 的 `protocol_options`（后端按兼容矩阵给）；
@@ -377,6 +404,14 @@ function fillForm(pres: PresetInfo[]): void {
   if (p.vendor === "strategy") void loadStrategyChoices();
 }
 
+function formProviderID(): string {
+  const id = pid.value.trim();
+  if (id && (!isNew || !props.providers.some(provider => provider.id === id))) return id;
+  advanced.value = true;
+  status.value = id ? "渠道标识已存在，请更换标识" : "渠道标识不能为空";
+  return "";
+}
+
 async function save(source: "save" | "apply-rules" = "save"): Promise<void> {
   if (blocked.value) return;
   action.value = source;
@@ -388,6 +423,8 @@ async function save(source: "save" | "apply-rules" = "save"): Promise<void> {
     ))) return;
     statusTab.value = source === "apply-rules" ? "models" : "upstream";
     const wanted = filter.value.trim();
+    const nextID = formProviderID();
+    if (!nextID) return;
     if (isStrategy.value) {
       if (!strategyModel.value.trim()) { status.value = "策略组需要虚拟模型 ID"; return; }
       if (!strategyCandidates.value.length) { status.value = "策略组至少需要一个候选渠道"; return; }
@@ -399,14 +436,8 @@ async function save(source: "save" | "apply-rules" = "save"): Promise<void> {
     const strategy = strategyPayload();
     let savedID: string;
     if (isNew) {
-      const id = pid.value.trim();
-      if (!id || props.providers.some(p => p.id === id)) {
-        advanced.value = true;
-        status.value = id ? "渠道标识已存在，请更换标识" : "渠道标识不能为空";
-        return;
-      }
       const body: CreateProviderRequest = {
-        id,
+        id: nextID,
         ...(props.newGroup ? { group_id: props.newGroup.id } : {}),
         ...(disabled ? { disabled } : {}),
         ...(alias.value.trim() ? { alias: alias.value.trim() } : {}),
@@ -421,11 +452,9 @@ async function save(source: "save" | "apply-rules" = "save"): Promise<void> {
         ...(strategy ? { strategy } : {}),
       };
       await api.createProvider(body);
-      savedID = id;
+      savedID = nextID;
     } else {
       const p = savedProvider!;
-      const nextID = pid.value.trim();
-      if (!nextID) { status.value = "渠道标识不能为空"; return; }
       const body: UpdateProviderRequest = {};
       if (disabled !== savedDisabled.value) body.disabled = disabled;
       // 改名（2026-11-05 用户定）：只发改过的格 —— 没动就不带 new_id，
@@ -454,6 +483,7 @@ async function save(source: "save" | "apply-rules" = "save"): Promise<void> {
       savedKey.value = key.value;
       savedID = updated.id;
     }
+    discoveredModels.value = null;
     baseFilter.value = wanted;
     baseCustomRules.value = JSON.stringify(customRules.value);
     baseStrategy.value = JSON.stringify(strategy ?? null);
@@ -494,41 +524,16 @@ async function reloadModels(id: string): Promise<void> {
   }
 }
 
-// testConnection：只拉一次 /models，**不保存、不落库**。测的是表单里此刻的值，
-// 所以新建/改到一半也能先测；后端给 15 秒短上限。
-async function fetchModelList(): Promise<void> {
-  if (blocked.value) return;
-  const id = pid.value.trim();
-  if (!id) { status.value = "先完成供应商信息再获取模型列表"; return; }
-  action.value = "discover";
-  statusTab.value = "models";
-  status.value = "正在获取上游模型…";
-  discoveredModels.value = [];
-  try {
-    const body: TestProviderRequest = {
-      vendor: vendor.value,
-      protocol: connectionProtocol.value,
-      base_url: connectionBaseUrl.value,
-      model_filter: filter.value.trim(),
-    };
-    if (key.value && key.value !== savedKey.value) body.api_key = key.value;
-    const result = await api.testProvider(id, body);
-    if (!active) return;
-    if (!result?.ok) { status.value = `获取模型失败：${result?.error || "未知原因"}`; return; }
-    discoveredModels.value = result.discovered ?? [];
-    status.value = `已获取 ${result.models} 个模型` + (result.filtered ? `（当前筛选隐藏 ${result.filtered} 个）` : "");
-  } catch (e: unknown) {
-    if (active) status.value = `获取模型失败：${e instanceof Error ? e.message : String(e)}`;
-  } finally { action.value = null; }
-}
-
-async function testConnection(): Promise<void> {
+async function probeProvider(mode: "discover" | "test"): Promise<void> {
   if (blocked.value) return;
   statusTab.value = "upstream";
-  const id = pid.value.trim();
-  if (!id) { status.value = "先填渠道 id 再测"; return; }
-  action.value = "test";
-  status.value = "测试中…（最多 15 秒）";
+  discoveredModels.value = null;
+  const id = formProviderID();
+  if (!id) return;
+  action.value = mode;
+  const discovering = mode === "discover";
+  const failure = discovering ? "获取模型失败" : "连接失败";
+  status.value = discovering ? "正在获取上游模型…" : "测试中…（最多 15 秒）";
   try {
     const body: TestProviderRequest = {
       vendor: vendor.value,
@@ -537,16 +542,28 @@ async function testConnection(): Promise<void> {
       model_filter: filter.value.trim(),
     };
     if (key.value && key.value !== savedKey.value) body.api_key = key.value;
-    const out = await api.testProvider(id, body);
-    if (out?.ok) {
-      status.value = `连接成功：${out.models} 个模型` +
-        (out.filtered ? `（筛掉 ${out.filtered} 个）` : "") +
-        (out.note ? ` · ${out.note}` : "");
-    } else {
-      status.value = `连接失败：${out?.error || "未知原因"}`;
+    // 改名尚未保存时，用原标识读取该渠道的凭据和连接配置。
+    const result = await api.testProvider(savedProvider?.id ?? id, body);
+    if (!active) return;
+    if (!result.ok) {
+      status.value = `${failure}：${result.error || "未知原因"}`;
+      return;
+    }
+    if (result.note) {
+      status.value = result.note;
+      return;
+    }
+    status.value = (discovering ? "已获取 " : "连接成功：") + `${result.models} 个模型` +
+      (result.filtered ? `（筛掉 ${result.filtered} 个）` : "");
+    if (discovering) {
+      if (result.models > 0 && !result.discovered) {
+        status.value += "，服务器未提供模型明细";
+        return;
+      }
+      discoveredModels.value = result.discovered ?? [];
     }
   } catch (e: unknown) {
-    status.value = `测试失败：${e instanceof Error ? e.message : String(e)}`;
+    if (active) status.value = `${failure}：${e instanceof Error ? e.message : String(e)}`;
   } finally {
     action.value = null;
   }
@@ -720,14 +737,29 @@ function onCustomRulesSaved(rules: ModelRule[]): void {
     </template>
     </template>
     <div class="row">
-      <VBtn v-if="!isStrategy" variant="tonal" size="small" type="button" :loading="action === 'discover'" :disabled="blocked || !enabled || savedDisabled" @click="fetchModelList">获取模型列表</VBtn>
+      <VBtn v-if="!isStrategy" variant="tonal" size="small" type="button" :loading="action === 'discover'" :disabled="blocked || !enabled || savedDisabled" @click="probeProvider('discover')">获取模型列表</VBtn>
       <VBtn color="primary" variant="flat" size="small" type="button" :loading="action === 'save'" :disabled="blocked" @click="save()">{{ isStrategy ? "保存策略组" : !enabled ? "保存并停用" : isNew ? "添加并获取模型" : "保存并刷新" }}</VBtn>
-      <VBtn v-if="!isStrategy" variant="text" size="small" type="button" :loading="action === 'test'" :disabled="blocked || !enabled || savedDisabled" @click="testConnection">测试连通性</VBtn>
+      <VBtn v-if="!isStrategy" variant="text" size="small" type="button" :loading="action === 'test'" :disabled="blocked || !enabled || savedDisabled" @click="probeProvider('test')">测试连通性</VBtn>
       <HelpTip v-if="!isStrategy" label="保存与测试说明" text="保存已启用的渠道会重新拉取模型。测试只读取一次模型列表，不会保存配置或改动已导入的模型。" />
       <HelpTip v-else label="策略组保存说明" text="保存后会生成一个虚拟模型；模型选择器里选它，调用时按候选顺序回退。" />
       <VBtn color="error" variant="text" size="small" v-if="!isStrategy && !isNew && (savedKey || key)" type="button" :loading="action === 'clear-key'" :disabled="blocked" @click="clearKey">清密钥</VBtn>
       <span v-if="statusTab === 'upstream'" class="status" role="status">{{ status }}</span>
     </div>
+    <section v-if="discoveredModels" class="discovered-preview" aria-label="上游发现的模型">
+      <h3>模型导入预览</h3>
+      <p class="hint">只读预览，尚未写入。保存时会重新获取模型列表。</p>
+      <details v-for="group in previewGroups" :key="group.title" :open="group.open">
+        <summary>{{ group.title }}（{{ group.rows.length }}）</summary>
+        <p v-if="group.note" class="hint">{{ group.note }}</p>
+        <div class="discovered-rows">
+          <div v-for="model in group.rows" :key="model.id" class="discovered-row">
+            <span><strong>{{ model.name || model.id }}</strong><code>{{ model.id }}</code></span>
+            <span v-if="model.owned_by" class="hint">{{ model.owned_by }}</span>
+          </div>
+        </div>
+      </details>
+      <p v-if="!previewGroups.length" class="manage-empty">当前没有待导入或移除的模型</p>
+    </section>
     </VTabsWindowItem>
     <VTabsWindowItem v-if="!isNew" value="models">
     <!-- 模型列表（2026-11-02 用户定）：渠道详情里要看得见「这个渠道导入了哪些模型」。
@@ -782,16 +814,6 @@ function onCustomRulesSaved(rules: ModelRule[]): void {
         </div>
       </div>
     </section>
-    <section v-if="discoveredModels.length" class="discovered-preview" aria-label="上游发现的模型">
-      <h3>获取到的模型（{{ discoveredModels.length }}）</h3>
-      <p class="hint">只读预览，尚未写入。保存渠道后才会添加到模型选择器。</p>
-      <div class="discovered-rows">
-        <div v-for="model in discoveredModels" :key="model.id" class="discovered-row">
-          <span><strong>{{ model.name || model.id }}</strong><code>{{ model.id }}</code></span>
-          <span class="hint">{{ model.owned_by }}</span>
-        </div>
-      </div>
-    </section>
     </template>
   </div>
 </template>
@@ -799,9 +821,10 @@ function onCustomRulesSaved(rules: ModelRule[]): void {
 <style scoped>
 .discovered-preview, .imported-model-preview { margin-block-start: calc(2 * var(--chat-space)); }
 .discovered-rows { max-height: 24em; overflow-y: auto; overscroll-behavior: contain; }
-.discovered-row { display: flex; align-items: baseline; justify-content: space-between; gap: var(--chat-space); padding: 0.55em 0.25em; border-top: 1px solid var(--md-outline-variant); }
+.discovered-row { display: flex; align-items: baseline; justify-content: space-between; gap: var(--chat-space); padding: 0.55em 0.25em; border-top: 1px solid var(--md-outline-variant); overflow-wrap: anywhere; }
 .discovered-row > span:first-child { display: grid; min-width: 0; gap: 0.15em; }
-.discovered-row code { color: var(--md-on-surface-variant); overflow-wrap: anywhere; }
+.discovered-row code { color: var(--md-on-surface-variant); }
+.discovered-preview summary { cursor: pointer; padding-block: var(--chat-space); font-weight: 500; }
 .model-filters { display: grid; grid-template-columns: minmax(0, 1fr) 10em; gap: var(--chat-space); margin-block: var(--chat-space); }
 @media (max-width: 480px) { .model-filters { grid-template-columns: minmax(0, 1fr); } }
 .panel-head.preset-heading { display: grid; grid-template-columns: minmax(0, 1fr) minmax(12em, 40%); gap: .75em 1em; align-items: center; padding-block: .75em 1.25em; }
