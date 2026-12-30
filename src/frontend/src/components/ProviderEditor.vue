@@ -837,7 +837,13 @@ function onCustomRulesSaved(rules: ModelRule[]): void {
 .strategy-candidate-label { display: flex; align-items: center; gap: 0.4em; font-weight: 500; }
 .strategy-candidate { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0.6em; align-items: center; }
 .strategy-candidate-ops { grid-column: 1 / -1; display: flex; gap: 0.2em; justify-content: flex-end; }
-.provider-switch-field { cursor: pointer; }
+.field.provider-switch-field {
+  grid-template-columns: minmax(0, 1fr) max-content;
+  align-items: center;
+  column-gap: var(--chat-space);
+  cursor: pointer;
+}
+.provider-switch-field .provider-field-label { min-width: 0; white-space: normal; }
 .provider-switch-field.disabled { cursor: default; }
-.provider-switch-field > :deep(.v-input) { justify-self: start; width: auto; }
+.provider-switch-field > :deep(.v-input) { justify-self: end; width: auto; }
 </style>
