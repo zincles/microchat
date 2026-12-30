@@ -601,9 +601,13 @@ function onCustomRulesSaved(rules: ModelRule[]): void {
 <template>
   <!-- 二级页（2026-10-10 起不再是弹窗）：嵌在设置视图的 Provider tab 里，列表 ⇄ 详情就地切换。 -->
   <div class="detail-pane">
-    <div class="panel-head">
+    <div class="panel-head" :class="{ 'preset-heading': ready && choosing }">
       <SettingsBack :disabled="!!action" @back="requestBack" />
-      <span class="status">{{ editorTitle }}</span>
+      <template v-if="ready && choosing">
+        <h2>{{ editorTitle }}</h2>
+        <VTextField v-model="presetSearch" label="搜索服务商" clearable hide-details density="compact" variant="outlined" />
+      </template>
+      <span v-else class="status">{{ editorTitle }}</span>
     </div>
     <RequestLoading v-if="loading" label="正在读取渠道设置…" />
     <div v-else-if="loadError" class="row">
@@ -611,13 +615,13 @@ function onCustomRulesSaved(rules: ModelRule[]): void {
       <VBtn variant="text" size="small" type="button" @click="load">重新载入</VBtn>
     </div>
     <div v-else-if="ready && choosing" class="preset-picker">
-      <VTextField v-model="presetSearch" label="搜索服务商" clearable hide-details density="compact" variant="outlined" />
       <section v-for="group in presetGroups" :key="group.title">
         <h3>{{ group.title }}</h3>
         <div class="preset-grid">
           <VBtn v-for="preset in group.items" :key="preset.vendor" variant="outlined" class="preset-choice" @click="choosePreset(preset.vendor)">
             <span class="preset-icon"><ModelIcon :icon="vendorIcons[preset.vendor] || preset.vendor" :brand="preset.name" /></span>
             <span>{{ preset.name }}</span>
+            <span class="preset-arrow" aria-hidden="true">›</span>
           </VBtn>
         </div>
       </section>
@@ -800,27 +804,33 @@ function onCustomRulesSaved(rules: ModelRule[]): void {
 .discovered-row code { color: var(--md-on-surface-variant); overflow-wrap: anywhere; }
 .model-filters { display: grid; grid-template-columns: minmax(0, 1fr) 10em; gap: var(--chat-space); margin-block: var(--chat-space); }
 @media (max-width: 480px) { .model-filters { grid-template-columns: minmax(0, 1fr); } }
-.preset-picker { display: grid; gap: 1.5em; container-type: inline-size; }
-.preset-picker section h3 { margin: 0 0 .65em; }
-.preset-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .6em; }
+.panel-head.preset-heading { display: grid; grid-template-columns: minmax(0, 1fr) minmax(12em, 40%); gap: .75em 1em; align-items: center; padding-block: .75em 1.25em; }
+.preset-heading > :first-child { grid-column: 1 / -1; justify-self: start; }
+.preset-heading h2 { margin: 0; font-size: 1.5em; line-height: 1.25; }
+.preset-picker { container-type: inline-size; }
+.preset-picker section { display: grid; grid-template-columns: 9em minmax(0, 1fr); gap: 1em; padding-block: 1em; border-top: 1px solid var(--md-outline-variant); }
+.preset-picker section h3 { margin: .85em 0 0; align-self: start; font-size: .95em; color: var(--md-on-surface-variant); }
+.preset-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 1em; }
 #settings-view .preset-grid .preset-choice.v-btn {
-  justify-content: start;
-  min-height: 3.6em;
+  justify-content: stretch;
+  min-height: 3.4em;
   height: auto;
-  padding: .65em .8em;
+  padding: .6em;
   text-align: start;
   text-transform: none;
   letter-spacing: normal;
-  border: 1px solid var(--md-outline-variant);
-  border-radius: var(--r-card);
-  background: var(--md-surface-container-low);
+  border: 0;
+  border-radius: var(--r-btn);
+  background: transparent;
   color: var(--md-on-surface);
 }
-.preset-icon { display: grid; place-items: center; flex: none; width: 2em; height: 2em; }
-@container (max-width: 45em) { .preset-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@container (max-width: 30em) { .preset-grid { grid-template-columns: minmax(0, 1fr); } }
-.preset-choice :deep(.v-btn__content), .preset-summary { display: flex; align-items: center; gap: var(--chat-space); white-space: normal; overflow-wrap: anywhere; }
-.preset-summary { padding-block: var(--chat-space); }
+.preset-choice :deep(.v-btn__content) { display: grid; grid-template-columns: 2em minmax(0, 1fr) auto; align-items: center; gap: .65em; white-space: normal; overflow-wrap: anywhere; }
+.preset-icon { display: grid; place-items: center; }
+.preset-arrow { color: var(--md-on-surface-variant); font-size: 1.25em; }
+.preset-summary { display: flex; align-items: center; gap: var(--chat-space); overflow-wrap: anywhere; padding-block: var(--chat-space); }
+@container (max-width: 40em) { .preset-picker section { grid-template-columns: 1fr; gap: .5em; } }
+@container (max-width: 30em) { .preset-grid { grid-template-columns: 1fr; } }
+@media (max-width: 600px) { .panel-head.preset-heading { grid-template-columns: 1fr; } }
 .preset-summary > div { flex: 1; min-width: 0; }
 .field.provider-field {
   grid-template-columns: 7em minmax(0, 1fr);
