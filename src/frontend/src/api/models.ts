@@ -159,10 +159,17 @@ export interface ProviderView {
   model_define_rules?: ModelRule[];
 }
 
+export interface DiscoveredProviderModel {
+  id: string;
+  name: string;
+  owned_by?: string;
+}
+
 export interface TestProviderResult {
   ok: boolean;
   models: number;
   filtered: number;
+  discovered?: DiscoveredProviderModel[];
   note?: string;
   error?: string;
 }

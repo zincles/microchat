@@ -656,12 +656,19 @@ type TestProviderResult struct {
 	OK       bool   `json:"ok"`
 	Models   int    `json:"models"`
 	Filtered int    `json:"filtered"`
+	Discovered []DiscoveredProviderModel `json:"discovered,omitempty"`
 	Note     string `json:"note,omitempty"`
 	Error    string `json:"error,omitempty"`
 }
 
+type DiscoveredProviderModel struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	OwnedBy string `json:"owned_by,omitempty"`
+}
+
 // testProvider：拉一次 `/models` 验证端点/密钥/协议是否通，**不落库、不保存配置**。
-// 与 refresh 的分工：refresh 会写模型表；test 只回答"这条渠道现在通不通"。
+// 与 refresh 的分工：refresh 会写模型表；test 只返回发现模型预览，不改配置或模型表。
 func (s *Server) testProvider(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("provider_id")
 	var req TestProviderReq
@@ -714,8 +721,17 @@ func (s *Server) testProvider(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, TestProviderResult{OK: false, Error: err.Error()})
 		return
 	}
+	discovered := make([]DiscoveredProviderModel, 0, len(result.Models))
+	for _, model := range result.Models {
+		name := registry.DisplayName(nil, model.UpstreamName, model.UpstreamID)
+		ownedBy := ""
+		if model.OwnedBy != nil {
+			ownedBy = *model.OwnedBy
+		}
+		discovered = append(discovered, DiscoveredProviderModel{ID: model.UpstreamID, Name: name, OwnedBy: ownedBy})
+	}
 	writeJSON(w, http.StatusOK, TestProviderResult{
-		OK: true, Models: len(result.Models), Filtered: result.Filtered,
+		OK: true, Models: len(result.Models), Filtered: result.Filtered, Discovered: discovered,
 	})
 }
 

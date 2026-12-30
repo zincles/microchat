@@ -76,6 +76,7 @@ const baseFilter = ref("");
 // 接口的标签与兼容选项取自后端预设。
 // 模型列表：能看见"这次刷新导入了什么"，点每行可编辑该模型的用户列。
 const models = ref<ModelView[]>([]);
+const discoveredModels = ref<Array<{ id: string; name: string; owned_by?: string }>>([]);
 // 策略组：一个虚拟模型 + 按优先级排列的真实候选。
 const isStrategy = computed(() => vendor.value === "strategy");
 const strategyModel = ref("");
@@ -190,7 +191,7 @@ const statusTab = shallowRef<"upstream" | "models">("upstream");
 const loading = shallowRef(false);
 const ready = shallowRef(false);
 const loadError = shallowRef("");
-const action = shallowRef<"save" | "apply-rules" | "test" | "clear-key" | null>(null);
+const action = shallowRef<"save" | "apply-rules" | "test" | "discover" | "clear-key" | null>(null);
 const blocked = computed(() => !ready.value || !!action.value || !!editingModel.value);
 function onSwitchRowClick(event: MouseEvent): void {
   if (blocked.value) return;
@@ -495,6 +496,32 @@ async function reloadModels(id: string): Promise<void> {
 
 // testConnection：只拉一次 /models，**不保存、不落库**。测的是表单里此刻的值，
 // 所以新建/改到一半也能先测；后端给 15 秒短上限。
+async function fetchModelList(): Promise<void> {
+  if (blocked.value) return;
+  const id = pid.value.trim();
+  if (!id) { status.value = "先完成供应商信息再获取模型列表"; return; }
+  action.value = "discover";
+  statusTab.value = "models";
+  status.value = "正在获取上游模型…";
+  discoveredModels.value = [];
+  try {
+    const body: TestProviderRequest = {
+      vendor: vendor.value,
+      protocol: connectionProtocol.value,
+      base_url: connectionBaseUrl.value,
+      model_filter: filter.value.trim(),
+    };
+    if (key.value && key.value !== savedKey.value) body.api_key = key.value;
+    const result = await api.testProvider(id, body);
+    if (!active) return;
+    if (!result?.ok) { status.value = `获取模型失败：${result?.error || "未知原因"}`; return; }
+    discoveredModels.value = result.discovered ?? [];
+    status.value = `已获取 ${result.models} 个模型` + (result.filtered ? `（当前筛选隐藏 ${result.filtered} 个）` : "");
+  } catch (e: unknown) {
+    if (active) status.value = `获取模型失败：${e instanceof Error ? e.message : String(e)}`;
+  } finally { action.value = null; }
+}
+
 async function testConnection(): Promise<void> {
   if (blocked.value) return;
   statusTab.value = "upstream";
@@ -689,6 +716,7 @@ function onCustomRulesSaved(rules: ModelRule[]): void {
     </template>
     </template>
     <div class="row">
+      <VBtn v-if="!isStrategy" variant="tonal" size="small" type="button" :loading="action === 'discover'" :disabled="blocked || !enabled || savedDisabled" @click="fetchModelList">获取模型列表</VBtn>
       <VBtn color="primary" variant="flat" size="small" type="button" :loading="action === 'save'" :disabled="blocked" @click="save()">{{ isStrategy ? "保存策略组" : !enabled ? "保存并停用" : isNew ? "添加并获取模型" : "保存并刷新" }}</VBtn>
       <VBtn v-if="!isStrategy" variant="text" size="small" type="button" :loading="action === 'test'" :disabled="blocked || !enabled || savedDisabled" @click="testConnection">测试连通性</VBtn>
       <HelpTip v-if="!isStrategy" label="保存与测试说明" text="保存已启用的渠道会重新拉取模型。测试只读取一次模型列表，不会保存配置或改动已导入的模型。" />
@@ -741,11 +769,35 @@ function onCustomRulesSaved(rules: ModelRule[]): void {
     />
     </VTabsWindowItem>
     </VTabsWindow>
+    <section v-if="!isNew && modelCount" class="imported-model-preview" aria-label="已导入模型">
+      <h3>已添加模型（{{ modelCount }}）</h3>
+      <div class="discovered-rows">
+        <div v-for="model in models" :key="model.upstream_id" class="discovered-row">
+          <span><strong>{{ model.name || model.upstream_id }}</strong><code>{{ model.upstream_id }}</code></span>
+          <span class="hint">{{ modelContext(model) }}</span>
+        </div>
+      </div>
+    </section>
+    <section v-if="discoveredModels.length" class="discovered-preview" aria-label="上游发现的模型">
+      <h3>获取到的模型（{{ discoveredModels.length }}）</h3>
+      <p class="hint">只读预览，尚未写入。保存渠道后才会添加到模型选择器。</p>
+      <div class="discovered-rows">
+        <div v-for="model in discoveredModels" :key="model.id" class="discovered-row">
+          <span><strong>{{ model.name || model.id }}</strong><code>{{ model.id }}</code></span>
+          <span class="hint">{{ model.owned_by }}</span>
+        </div>
+      </div>
+    </section>
     </template>
   </div>
 </template>
 
 <style scoped>
+.discovered-preview, .imported-model-preview { margin-block-start: calc(2 * var(--chat-space)); }
+.discovered-rows { max-height: 24em; overflow-y: auto; overscroll-behavior: contain; }
+.discovered-row { display: flex; align-items: baseline; justify-content: space-between; gap: var(--chat-space); padding: 0.55em 0.25em; border-top: 1px solid var(--md-outline-variant); }
+.discovered-row > span:first-child { display: grid; min-width: 0; gap: 0.15em; }
+.discovered-row code { color: var(--md-on-surface-variant); overflow-wrap: anywhere; }
 .model-filters { display: grid; grid-template-columns: minmax(0, 1fr) 10em; gap: var(--chat-space); margin-block: var(--chat-space); }
 @media (max-width: 480px) { .model-filters { grid-template-columns: minmax(0, 1fr); } }
 .preset-picker { display: grid; gap: calc(2 * var(--chat-space)); }

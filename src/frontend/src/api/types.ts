@@ -111,6 +111,7 @@ export type {
   CreateProviderRequest,
   ModelDefineRule,
   ModelListItem,
+  DiscoveredProviderModel,
   ModelRule,
   ModelRuleGroup,
   ModelRulesConfig,

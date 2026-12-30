@@ -853,7 +853,7 @@ Mermaid chunk 在首次渲染时向已通过 Cookie 校验的网页入口请求�
 | DELETE | `/providers/{provider_id}` | — | 204 | 密钥随记录一起没。仍被某个策略组作为候选引用 ⇒ **409**（先移除候选；不会留下悬空引用）。 |
 | POST | `/providers/{provider_id}/refresh` | — | `ProviderView` | **POST**（会写发现态）：拉 `/models` 并落库 |
 | POST | `/providers/refresh` | — | `[{provider,models,removed,skipped?,error?}]` | 逐个刷新已启用、可发现模型的渠道；一个失败不影响其余渠道。|
-| POST | `/providers/{provider_id}/test` | 可选 `{vendor,protocol,base_url,api_key,model_filter}` | `{ok,models,filtered,note?,error?}` | **测试连通性**（2026-11-02）：只拉一次 `/models`，**不落库、不保存**；请求体可带编辑器里尚未保存的值（api_key 空 = 用已存的）。返回 200 + `ok:false` 表示"连不上"（不是接口 500）；dummy 直接回 ok+note |
+|POST|`/providers/{provider_id}/test`|可选 `{vendor,protocol,base_url,api_key,model_filter}`|`{ok,models,filtered,discovered?,note?,error?}`|**测试连通性 / 获取模型列表**：只拉一次 `/models`，**不落库、不保存**；请求体可带编辑器里尚未保存的值（api_key 空 = 用已存的）。`discovered` 返回筛选后模型的 id、显示名和归属，供渠道编辑器预览；返回 200 + `ok:false` 表示"连不上"（不是接口 500）；dummy 直接回 ok+note|
 | POST | `/providers/{provider_id}/refresh-routes` | — | `{provider, models}` | 只刷路由表：拉 models.dev 快照 ⇒ `model_route` 落库（只认聚合站；**启动时不跑**，一周手跑一次）|
 | GET | `/providers/{provider_id}/usage` | — | `ProviderUsageView` | **套餐余量**（只读）：**只对 `vendor = opencode-go` 的渠道有义** ⇒ 别的 vendor **400**（`invalid`）、没配 key 也 **400**；上游错原样传（`upstream`）。形状 = `plan` / `windows[].label/percent/resets_at` + `provider_id`（`-debug usage` 就是它；web 界面还没入口） |
 | GET | `/models` | — | `[ModelListItem]` | 跨渠道拍平，身份是 `(provider, upstream_id)`。`owned_by` 是上游归属。品牌、`image_family` 与合法思考档来自后端画像，工具候选在发请求前继续经过能力校验。**默认不返回 `hidden_in_picker` 渠道的模型**；设置侧需要看全量时传 `?include_hidden=1`（策略组候选编辑器用它）。|

@@ -54,6 +54,16 @@ test("渠道组聚合同款模型并保留实际渠道，解散后渠道回到�
     for (const { alias, id } of channels) await expect(folderMembers.getByRole("button", { name: new RegExp(`^${alias} ${id}`) })).toBeVisible();
     await folderMembers.getByRole("button", { name: new RegExp(`^${channels[0].alias} ${channels[0].id}`) }).click();
     await expect(page.getByText(`${folder} / 渠道「${channels[0].id}」（1 个模型）`, { exact: true })).toBeVisible();
+    const addedModels = page.getByRole("region", { name: "已导入模型" });
+    await expect(addedModels).toContainText("shared-model");
+    const beforePreview = await request.get("/api/v1/providers").then(response => response.json()) as Array<{ id: string; models?: unknown[] }>;
+    await page.getByRole("button", { name: "获取模型列表", exact: true }).click();
+    const discovered = page.getByRole("region", { name: "上游发现的模型" });
+    await expect(discovered).toContainText("shared-model");
+    await expect(discovered).toContainText("只读预览，尚未写入");
+    const afterPreview = await request.get("/api/v1/providers").then(response => response.json()) as Array<{ id: string; models?: unknown[] }>;
+    expect(afterPreview.find(item => item.id === channels[0].id)?.models?.length)
+      .toBe(beforePreview.find(item => item.id === channels[0].id)?.models?.length);
     await page.getByRole("button", { name: "退出设置" }).click();
 
     await page.locator("#model-btn").click();

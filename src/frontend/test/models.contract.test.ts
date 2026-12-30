@@ -367,6 +367,10 @@ test("渠道详情：列出当前渠道导入的模型及上下文", () => {
     assert.match(editor, new RegExp(`<th>${label}</th>`), `模型清单缺「${label}」列`);
   }
   assert.match(editor, /class="model-upstream"[^>]*>\{\{ m\.upstream_id \}\}/, "模型清单没显示上游 ID");
+  assert.match(editor, />获取模型列表</, "渠道编辑器缺少显式获取模型列表入口");
+  assert.match(editor, /discoveredModels\.value = result\.discovered \?\? \[\]/, "上游发现结果未展示");
+  assert.match(editor, /尚未写入/, "上游预览未与已导入模型区分");
+  assert.match(editor, /aria-label="已导入模型"/, "渠道编辑器底部缺少当前已添加模型预览");
 });
 
 test("渠道编辑器：模型筛选说清逗号与「包含任意一个」", () => {

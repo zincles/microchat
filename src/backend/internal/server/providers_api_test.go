@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -784,6 +785,30 @@ func TestTestProviderEndpoint(t *testing.T) {
 	got = decodeBody[TestProviderResult](t, rec)
 	if got.OK || got.Error == "" {
 		t.Fatalf("缺端点的 custom 该回 ok:false + error，得到 %+v", got)
+	}
+}
+
+func TestTestProviderReturnsDiscoveredModelsWithoutImporting(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"data":[{"id":"model-one","name":"Model One","owned_by":"vendor"}]}`))
+	}))
+	defer upstream.Close()
+
+	server, st := newProvidersServer(t, fmt.Sprintf(`{"providers":[{"id":"discover","vendor":"custom","base_url":%q}]}`, upstream.URL+"/v1"))
+	rec := call(server, "POST", "/api/v1/providers/discover/test", `{}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("获取模型应返回 200，得到 %d：%s", rec.Code, rec.Body.String())
+	}
+	got := decodeBody[TestProviderResult](t, rec)
+	if !got.OK || len(got.Discovered) != 1 || got.Discovered[0].ID != "model-one" || got.Discovered[0].Name != "Model One" {
+		t.Fatalf("未返回完整发现模型：%+v", got)
+	}
+	rows, err := st.ListModels("discover")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 0 {
+		t.Fatalf("只读预览不应导入模型：%+v", rows)
 	}
 }
 
