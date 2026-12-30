@@ -1037,6 +1037,7 @@ defineExpose({ handleAppBack });
             :visible="tab === 'provider' && providerTab === 'list' && !providerListRequested"
             :provider="editProvider === 'new' ? null : editProvider"
             :new-group="newProviderGroup"
+            :providers="providers"
             :ask="ask"
             @close="closeProviderEditor"
             @saved="onProviderSaved"

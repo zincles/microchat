@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, shallowRef, useId, useTemplateRef } from "vue";
+import { computed, reactive, shallowRef, useId, useTemplateRef, watch } from "vue";
 import { VBtn, VCard, VCardActions, VCardText, VCardTitle, VDialog, VSelect, VTextField } from "vuetify/components";
 import type { ProviderGroup, ProviderView } from "../api/types.ts";
 import { ICONS } from "../assets/icons.ts";
@@ -23,20 +23,32 @@ const emit = defineEmits<{
 const api = sharedApi();
 const directoryId = useId();
 const expanded = reactive(new Set<string>());
+const search = shallowRef("");
+const query = computed(() => (search.value ?? "").trim().toLowerCase());
+const searchCollapsed = reactive(new Set<string>());
+watch(query, () => searchCollapsed.clear());
+function isOpen(id: string) {
+  return query.value ? !searchCollapsed.has(id) : expanded.has(id);
+}
 const directory = computed(() => {
   const folders = groups.map(group => ({ group, members: [] as ProviderView[] }));
   const byId = new Map(folders.map(folder => [folder.group.id, folder]));
   const root: ProviderView[] = [];
   for (const provider of providers) {
+    const q = query.value;
+    if (q && ![provider.id, provider.alias, provider.name, provider.vendor, provider.vendor_name, provider.group?.name]
+      .some(value => value?.toLowerCase().includes(q)) && !provider.models?.some(model =>
+        model.name.toLowerCase().includes(q) || model.upstream_id.toLowerCase().includes(q))) continue;
     const folder = provider.group && byId.get(provider.group.id);
     if (folder) folder.members.push(provider);
     else root.push(provider);
   }
-  return { folders, root };
+  return { folders: query.value ? folders.filter(folder => folder.members.length || folder.group.name.toLowerCase().includes(query.value)) : folders, root };
 });
 
 function toggle(id: string) {
-  if (!expanded.delete(id)) expanded.add(id);
+  const set = query.value ? searchCollapsed : expanded;
+  if (!set.delete(id)) set.add(id);
 }
 
 const editor = shallowRef<{ kind: "create" } | { kind: "edit" | "dissolve"; group: ProviderGroup }>();
@@ -113,17 +125,19 @@ async function submit() {
         <VBtn color="primary" variant="flat" size="small" type="button" :disabled="busy" @click="emit('create', '')">新建渠道</VBtn>
       </div>
     </div>
+    <VTextField v-model="search" label="搜索渠道、服务商、分组或模型" clearable hide-details density="compact" variant="outlined" class="mb-3" @click:clear="search = ''" />
+    <p v-if="query && !directory.root.length && !directory.folders.length" class="manage-empty" role="status">没有匹配的渠道或分组</p>
     <ul id="provider-list" class="settings-list" aria-label="渠道">
       <li v-for="{ group, members } in directory.folders" :key="`folder-${group.id}`" class="directory-folder">
         <div class="settings-list-row directory-folder-row">
-          <VBtn type="button" variant="text" class="settings-list-entry" :aria-expanded="expanded.has(group.id)"
+          <VBtn type="button" variant="text" class="settings-list-entry" :aria-expanded="isOpen(group.id)"
             :aria-controls="`${directoryId}-${group.id}`" @click="toggle(group.id)">
             <span class="settings-list-icon" aria-hidden="true" v-html="ICONS.folder"></span>
             <span class="settings-list-copy">
               <strong>{{ group.name }}</strong>
               <span class="settings-list-note">{{ members.length }} 个渠道</span>
             </span>
-            <span class="settings-list-chevron directory-chevron" :class="{ 'is-open': expanded.has(group.id) }"
+            <span class="settings-list-chevron directory-chevron" :class="{ 'is-open': isOpen(group.id) }"
               aria-hidden="true" v-html="ICONS.chevronRight"></span>
           </VBtn>
           <div class="manage-actions directory-actions">
@@ -133,7 +147,7 @@ async function submit() {
               @click="openEditor($event, group, true)">解散</VBtn>
           </div>
         </div>
-        <div v-show="expanded.has(group.id)" :id="`${directoryId}-${group.id}`" class="directory-members">
+        <div v-show="isOpen(group.id)" :id="`${directoryId}-${group.id}`" class="directory-members">
           <ul v-if="members.length" class="settings-list" :aria-label="`${group.name}中的渠道`">
             <ProviderDirectoryRow v-for="provider in members" :key="provider.id" :provider="provider" :busy="busy"
               :deleting="deleting.has(provider.id)" @edit="emit('edit', provider)" @remove="emit('remove', provider.id)" />
