@@ -5,7 +5,7 @@ import { ref, shallowRef, computed, onMounted, onUnmounted } from "vue";
 import {
   themePref, saveTheme, THEME_IDS, themeStylePref, saveThemeStyle,
   liquidGlassOn, saveLiquidGlass,
-  sendMode, saveSendMode,
+  SEND_OPTIONS as sendOptions, sendMode, saveSendMode,
   previewOn, savePreview,
   commandMenuOn, saveCommandMenu,
   chromeHideOn, saveChromeHide,
@@ -56,13 +56,6 @@ const themeOptions = THEME_IDS.map((value) => ({ label: modeLabels[value], value
 const streamEffectOptions = [
   { label: "打字机", value: "typewriter" },
   { label: "淡入", value: "fade" },
-];
-const sendOptions = [
-  { label: "按回车发送（修饰回车换行）", value: "enter" },
-  { label: "按 Shift+回车发送", value: "shift-enter" },
-  { label: "按 Ctrl+回车发送", value: "ctrl-enter" },
-  { label: "按 Alt+回车发送", value: "alt-enter" },
-  { label: "只用发送按钮（回车换行）", value: "button" },
 ];
 const bgFile = ref<HTMLInputElement | null>(null);
 

@@ -61,6 +61,13 @@ export function normalizeFontFamily(value?: unknown): string {
 }
 
 export const DEFAULT_SEND = "enter";
+export const SEND_OPTIONS = [
+  { label: "按回车发送（修饰回车换行）", shortLabel: "回车", value: "enter" },
+  { label: "按 Shift+回车发送", shortLabel: "Shift + 回车", value: "shift-enter" },
+  { label: "按 Ctrl+回车发送", shortLabel: "Ctrl + 回车", value: "ctrl-enter" },
+  { label: "按 Alt+回车发送", shortLabel: "Alt + 回车", value: "alt-enter" },
+  { label: "只用发送按钮（回车换行）", shortLabel: "发送按钮", value: "button" },
+] as const;
 
 // ── 服务器偏好的本地镜像与内存缓存 ──────────────────────────────────
 //

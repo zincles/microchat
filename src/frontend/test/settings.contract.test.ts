@@ -14,6 +14,7 @@ import {
   THEME_IDS,
   DEFAULT_THEME,
   DEFAULT_SEND,
+  SEND_OPTIONS,
   normalizeTextScale,
   TEXT_SCALE_MIN,
   TEXT_SCALE_MAX,
@@ -167,10 +168,7 @@ test("外观页：发送键 / 预演 / 命令菜单三格都在（搬用户视�
   const vue = readSource("components/AppearancePane.vue");
   // 发送方式的选项值必须与 `prefs.ts` 的 `wantsSend` 判定完全一致。
   assert.match(vue, /<VSelect[^>]*:model-value="send"[^>]*:items="sendOptions"/, "没找到发送方式 VSelect —— 入口又丢了");
-  const opts = vue.match(/const sendOptions = \[([\s\S]*?)\];/);
-  assert.ok(opts, "没找到 sendOptions");
-  const options = [...opts[1].matchAll(/value: "([^"]*)"/g)].map((m) => m[1]);
-  assert.deepEqual(options, ["enter", "shift-enter", "ctrl-enter", "alt-enter", "button"], "发送方式选项与 wantsSend 对不上");
+  assert.deepEqual(SEND_OPTIONS.map(option => option.value), ["enter", "shift-enter", "ctrl-enter", "alt-enter", "button"], "发送方式选项与 wantsSend 对不上");
 
   assert.match(vue, /:model-value="preview"/, "「输入时预演载荷」开关没了");
   assert.match(vue, /:model-value="cmdMenu"/, "「命令菜单」开关没了");

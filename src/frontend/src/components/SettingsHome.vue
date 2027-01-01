@@ -2,7 +2,8 @@
 import { computed, onMounted, onUnmounted, shallowRef, useTemplateRef } from "vue";
 import { VBtn, VTextField } from "vuetify/components";
 import { ICONS } from "../assets/icons.ts";
-import { markdownTypes, saveTheme, saveThemeStyle, themePref, themeStylePref } from "../utils/prefs.ts";
+import { markdownTypes, saveTheme, saveThemeStyle, SEND_OPTIONS, sendMode, textScale, themePref, themeStylePref } from "../utils/prefs.ts";
+import SettingsOverviewRow from "./SettingsOverviewRow.vue";
 import type { ProviderView } from "../api/types.ts";
 import { searchSettings, SETTINGS_GROUPS, type SettingsLocation } from "../utils/settingsCatalog.ts";
 
@@ -53,6 +54,7 @@ function clearSearch(event: KeyboardEvent): void {
   query.value = "";
 }
 function restoreFocus(mode: "overview" | "all"): void {
+  syncOverviewPrefs();
   const entry = lastEntry[mode];
   const label = entry?.getAttribute("aria-label");
   const replacement = label && searchForm.value?.parentElement?.querySelector<HTMLElement>(`button[aria-label="${CSS.escape(label)}"]`);
@@ -60,14 +62,27 @@ function restoreFocus(mode: "overview" | "all"): void {
 }
 defineExpose({ restoreFocus });
 
-const theme = shallowRef({ mode: themePref(), style: themeStylePref() });
-function syncTheme(): void {
-  theme.value = { mode: themePref(), style: themeStylePref() };
+function readOverviewPrefs() {
+  const send = sendMode();
+  return {
+    mode: themePref(),
+    style: themeStylePref(),
+    send: SEND_OPTIONS.find(option => option.value === send)?.shortLabel ?? send,
+    scale: `${Math.round(textScale() * 100)}%`,
+  };
 }
-onMounted(() => window.addEventListener("mc-theme-changed", syncTheme));
-onUnmounted(() => window.removeEventListener("mc-theme-changed", syncTheme));
-const themeLabel = computed(() => theme.value.mode === "auto" ? "自动" : theme.value.mode === "dark" ? "暗色" : "亮色");
-const styleLabel = computed(() => theme.value.style === "miuix" ? "Miuix" : "MD3");
+const prefs = shallowRef(readOverviewPrefs());
+function syncOverviewPrefs(): void {
+  prefs.value = readOverviewPrefs();
+}
+onMounted(() => {
+  syncOverviewPrefs();
+  window.addEventListener("mc-theme-changed", syncOverviewPrefs);
+});
+onUnmounted(() => window.removeEventListener("mc-theme-changed", syncOverviewPrefs));
+const themeLabel = computed(() => prefs.value.mode === "auto" ? "自动" : prefs.value.mode === "dark" ? "暗色" : "亮色");
+const themeIcon = computed(() => prefs.value.mode === "auto" ? "themeAuto" : prefs.value.mode === "dark" ? "moon" : "sun");
+const styleLabel = computed(() => prefs.value.style === "miuix" ? "Miuix" : "MD3");
 function cycleTheme(): void {
   const modes = ["light", "dark", "auto"] as const;
   const current = modes.indexOf(themePref());
@@ -77,12 +92,8 @@ function toggleThemeStyle(): void {
   saveThemeStyle(themeStylePref() === "miuix" ? "md3" : "miuix");
 }
 
-const shortcuts = [
-  { label: "新建渠道", page: "provider", anchor: "provider-create", icon: "plus" },
-  { label: "新会话默认模型", page: "chat", anchor: "default-model", icon: "chat" },
-  { label: "发送方式", page: "appearance", anchor: "send-mode", icon: "send" },
-  { label: "界面缩放", page: "appearance", anchor: "scale", icon: "sliders" },
-] as const satisfies ReadonlyArray<SettingsLocation & { label: string; icon: keyof typeof ICONS }>;
+const agentCountLabel = computed(() => props.libraryReady ? `${number.format(props.agentCount)} 个` : "—");
+const segmentCountLabel = computed(() => props.libraryReady ? `${number.format(props.segmentCount)} 个` : "—");
 </script>
 
 
@@ -90,53 +101,61 @@ const shortcuts = [
   <section id="settings-home" class="panel">
     <form ref="searchForm" class="settings-search" role="search" @submit.prevent="selectFirst">
       <VTextField v-model="query" id="settings-query" type="search" variant="solo-filled" density="compact"
-        flat rounded="pill" hide-details aria-label="搜索设置" placeholder="搜索设置，例如：字号、回车、自动压缩"
+        flat rounded="lg" hide-details aria-label="搜索设置" placeholder="搜索设置"
         @keydown.esc="clearSearch">
         <template #prepend-inner><span class="settings-search-icon" aria-hidden="true" v-html="ICONS.search"></span></template>
       </VTextField>
+      <VBtn v-show="props.mode === 'overview'" type="button" variant="text" class="settings-all-entry" @click="openAllSettings">
+        全部设置 <span class="overview-icon" aria-hidden="true" v-html="ICONS.chevronRight"></span>
+      </VBtn>
     </form>
     <section v-if="props.mode === 'overview' && !searching" class="settings-overview" aria-label="常用设置">
-      <VBtn type="button" variant="flat" class="overview-card overview-models" aria-label="查看渠道列表"
-        :aria-busy="props.providersPending" aria-describedby="overview-counts"
-        @click="select({ page: 'provider', anchor: 'provider-list' }, $event)">
-        <strong>管理渠道</strong>
-        <span id="overview-counts">渠道 {{ props.providersReady ? number.format(props.providers.length) : '—' }} 个 · 模型 {{ props.providersReady ? number.format(modelCount) : '—' }} 个</span>
-      </VBtn>
-      <VBtn v-for="entry in shortcuts" :key="entry.anchor" type="button" variant="tonal" class="overview-card"
-        @click="select(entry, $event)">
-        <span class="overview-icon" aria-hidden="true" v-html="ICONS[entry.icon]"></span>
-        {{ entry.label }}
-      </VBtn>
-      <VBtn type="button" variant="flat" class="overview-card" :aria-label="`智能体：${props.libraryReady ? number.format(props.agentCount) : '未加载'} 个`"
-        :aria-busy="!props.libraryReady" @click="select({ page: 'agent' }, $event)">
-        <span class="overview-icon" aria-hidden="true" v-html="ICONS.bot"></span>
-        智能体 <strong>{{ props.libraryReady ? number.format(props.agentCount) : '—' }} 个</strong>
-      </VBtn>
-      <VBtn type="button" variant="flat" class="overview-card" :aria-label="`提示词片段：${props.libraryReady ? number.format(props.segmentCount) : '未加载'} 个`"
-        :aria-busy="!props.libraryReady" @click="select({ page: 'prompt' }, $event)">
-        <span class="overview-icon" aria-hidden="true" v-html="ICONS.notebookPen"></span>
-        提示词片段 <strong>{{ props.libraryReady ? number.format(props.segmentCount) : '—' }} 个</strong>
-      </VBtn>
-      <VBtn type="button" variant="flat" class="overview-card"
-        :aria-label="`主题：${themeLabel}，点击在亮色、暗色、自动之间循环切换`" @click="cycleTheme">
-        <span>主题</span>
-        <strong>{{ themeLabel }}</strong>
-        <span class="overview-icon" aria-hidden="true" v-html="ICONS.refresh"></span>
-      </VBtn>
-      <VBtn type="button" variant="flat" class="overview-card"
-        :aria-label="`风格：${styleLabel}，点击在 Miuix 和 MD3 之间切换`" @click="toggleThemeStyle">
-        <span>风格</span>
-        <strong>{{ styleLabel }}</strong>
-        <span class="overview-icon" aria-hidden="true" v-html="ICONS.refresh"></span>
-      </VBtn>
+      <div class="channel-panel">
+        <div class="channel-head">
+          <VBtn type="button" variant="text" class="manage-channel" aria-label="查看渠道列表"
+            :aria-busy="props.providersPending" aria-describedby="overview-counts"
+            @click="select({ page: 'provider', anchor: 'provider-list' }, $event)">
+            <span class="channel-symbol" aria-hidden="true" v-html="ICONS.server"></span>
+            <span class="channel-copy">
+              <strong>管理渠道 <span class="overview-icon" aria-hidden="true" v-html="ICONS.chevronRight"></span></strong>
+              <span id="overview-counts">渠道 {{ props.providersReady ? number.format(props.providers.length) : '—' }} 个 · 模型 {{ props.providersReady ? number.format(modelCount) : '—' }} 个</span>
+            </span>
+          </VBtn>
+          <VBtn type="button" color="primary" variant="flat" class="add-channel"
+            @click="select({ page: 'provider', anchor: 'provider-create' }, $event)">
+            <span class="overview-icon" aria-hidden="true" v-html="ICONS.plus"></span>新建渠道
+          </VBtn>
+        </div>
+        <ul class="settings-list channel-default">
+          <SettingsOverviewRow label="新会话默认模型" icon="chat" @activate="select({ page: 'chat', anchor: 'default-model' }, $event)" />
+        </ul>
+      </div>
       <p v-if="props.providersError" class="overview-status" role="alert">{{ props.providersError }}。可进入渠道列表重试。</p>
-      <p v-else-if="!props.providersReady" class="overview-status" role="status">正在读取模型与供应商数量…</p>
-      <p v-if="props.libraryError" class="overview-status" role="status">{{ props.libraryError }}</p>
+      <p v-else-if="!props.providersReady" class="overview-status" role="status">正在读取渠道与模型数量…</p>
+      <div class="overview-groups">
+        <section class="settings-group">
+          <h3>对话与输入</h3>
+          <ul class="settings-list">
+            <SettingsOverviewRow label="智能体" icon="bot" :value="agentCountLabel" :busy="!props.libraryReady"
+              :aria-label="`智能体：${props.libraryReady ? agentCountLabel : '未加载'}`" @activate="select({ page: 'agent' }, $event)" />
+            <SettingsOverviewRow label="提示词片段" icon="notebookPen" :value="segmentCountLabel" :busy="!props.libraryReady"
+              :aria-label="`提示词片段：${props.libraryReady ? segmentCountLabel : '未加载'}`" @activate="select({ page: 'prompt' }, $event)" />
+            <SettingsOverviewRow label="发送方式" icon="send" :value="prefs.send" @activate="select({ page: 'appearance', anchor: 'send-mode' }, $event)" />
+          </ul>
+          <p v-if="props.libraryError" class="overview-status" role="status">{{ props.libraryError }}</p>
+        </section>
+        <section class="settings-group">
+          <h3>外观</h3>
+          <ul class="settings-list">
+            <SettingsOverviewRow label="颜色模式" :icon="themeIcon" :value="themeLabel" cycle
+              :aria-label="`颜色模式：${themeLabel}，点击在亮色、暗色、自动之间循环切换`" @activate="cycleTheme" />
+            <SettingsOverviewRow label="界面风格" icon="sliders" :value="styleLabel" cycle
+              :aria-label="`界面风格：${styleLabel}，点击在 Miuix 和 MD3 之间切换`" @activate="toggleThemeStyle" />
+            <SettingsOverviewRow label="界面缩放" icon="textSize" :value="prefs.scale" @activate="select({ page: 'appearance', anchor: 'scale' }, $event)" />
+          </ul>
+        </section>
+      </div>
     </section>
-    <VBtn v-show="props.mode === 'overview'" type="button" variant="text" class="settings-all-entry" @click="openAllSettings">
-      全部设置
-      <span class="overview-icon" aria-hidden="true" v-html="ICONS.chevronRight"></span>
-    </VBtn>
     <p v-if="searching && !results.length" class="settings-list-note" role="status">没有找到匹配的设置。试试其他关键词。</p>
     <template v-else>
       <section v-for="group in visibleGroups" :key="group.label" class="settings-group">
@@ -159,32 +178,76 @@ const shortcuts = [
 </template>
 
 <style scoped>
-.settings-overview { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--chat-space); }
-#app .overview-card, #app .settings-all-entry {
-  height: auto;
+.settings-search { display: flex; align-items: center; gap: var(--chat-space); }
+.settings-search :deep(.v-input) { flex: 1; min-width: 0; }
+#app .settings-all-entry, #app .add-channel {
+  flex: none;
   min-height: var(--md-touch-target);
-  min-width: 0;
-  padding: var(--chat-space) calc(1.5 * var(--chat-space));
-  border-radius: var(--md-shape-xl);
+  padding-inline: .9em;
+  border-radius: var(--md-shape-md);
   letter-spacing: normal;
   text-transform: none;
 }
-#app .overview-models, .overview-status { grid-column: 1 / -1; }
-#app .overview-models { background: var(--md-primary-container); color: var(--md-on-primary-container); }
-.overview-card :deep(.v-btn__content), .settings-all-entry :deep(.v-btn__content) {
+#app .settings-all-entry { color: var(--md-on-surface-variant); }
+.overview-icon { display: inline-flex; }
+.overview-icon :deep(svg) { width: 1.1em; height: 1.1em; }
+.add-channel :deep(.v-btn__content), .settings-all-entry :deep(.v-btn__content) { gap: .35em; }
+.channel-panel, .overview-groups .settings-list {
+  background: var(--md-surface-container-low);
+  border: 1px solid var(--line);
+  border-radius: var(--md-shape-lg);
+  overflow: clip;
+}
+.channel-head {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
   gap: var(--chat-space);
-  white-space: normal;
-  overflow-wrap: anywhere;
+  align-items: center;
+  padding: var(--settings-inset);
+  background: color-mix(in srgb, var(--md-primary-container) 22%, var(--md-surface-container-low));
 }
-.overview-models :deep(.v-btn__content) { width: 100%; justify-content: space-between; }
-#overview-counts { font-size: var(--md-type-label-large); }
-.overview-icon { display: inline-flex; color: var(--md-primary); }
-.overview-icon :deep(svg) { width: 1em; height: 1em; }
-.overview-status { margin: 0; color: var(--md-on-surface-variant); font-size: var(--md-type-body-medium); }
-#app .settings-all-entry { width: 100%; margin-block: var(--chat-space); }
-#app #settings-home button:focus-visible { outline: 3px solid var(--md-primary); outline-offset: 2px; }
+#app .manage-channel {
+  flex: 1 1 10em;
+  min-width: 0;
+  min-height: var(--md-touch-target);
+  height: auto;
+  padding: .25em;
+  color: var(--md-on-surface);
+  text-align: start;
+  letter-spacing: normal;
+  border-radius: var(--md-shape-md);
+}
+.manage-channel :deep(.v-btn__content) {
+  width: 100%;
+  display: flex;
+  justify-content: flex-start;
+  gap: .85em;
+  white-space: normal;
+}
+.channel-symbol {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 3.1em;
+  aspect-ratio: 1;
+  border-radius: var(--md-shape-md);
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+}
+.channel-symbol :deep(svg) { width: 1.55em; height: 1.55em; }
+.channel-copy { display: grid; min-width: 0; gap: .25em; }
+.channel-copy strong { display: flex; align-items: center; gap: .25em; font-size: 1.2em; font-weight: 600; }
+.channel-copy strong .overview-icon { font-size: .75em; color: var(--md-on-surface-variant); }
+#overview-counts, .overview-status { color: var(--md-on-surface-variant); font-size: var(--md-type-body-medium); }
+.channel-default { border-radius: 0; }
+.overview-groups {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18.5em), 1fr));
+  gap: var(--settings-inset);
+  margin-top: calc(3 * var(--chat-space));
+}
+.overview-groups .settings-group { min-width: 0; margin-bottom: 0; }
+#settings-home .overview-groups h3 { padding-inline: .25em; margin-bottom: var(--chat-space); }
+.overview-status { margin: var(--chat-space) var(--settings-inset) 0; }
+#app #settings-home :deep(button:focus-visible) { outline: 2px solid var(--md-primary); outline-offset: -3px; }
 </style>

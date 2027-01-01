@@ -939,7 +939,7 @@ defineExpose({ handleAppBack });
 
 <template>
   <section id="settings-view" :class="{ 'flow-agent-open': agentFlowOpen }">
-    <div class="settings-bar">
+    <div class="settings-bar" :class="{ 'directory-heading': !only && (tab === 'home' || tab === 'all') }">
       <slot name="sidebar-toggle" />
       <SettingsBack v-if="!only && tab !== 'home'" :label="settingsBackLabel" @back="backToDirectory" />
       <h2 ref="settingsTitle" class="settings-title" tabindex="-1">{{ activeTitle }}</h2>
@@ -1308,6 +1308,11 @@ defineExpose({ handleAppBack });
 </template>
 
 <style scoped>
+.directory-heading {
+  padding-block-start: clamp(.65em, 2.5vh, 1.65em);
+  padding-block-end: var(--chat-space);
+}
+.directory-heading .settings-title { font-size: clamp(1.55em, 2.2vw, 1.9em); }
 :deep(.settings-disclosure > summary) {
   min-block-size: var(--md-touch-target);
   padding: var(--chat-space) var(--settings-inset);

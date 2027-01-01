@@ -16,6 +16,8 @@ test("设置概览可直接调整常用项，完整目录和搜索保留返回�
   const providers = await providerResponse.json() as ProviderView[];
   const agents = await agentsResponse.json() as AgentsConfig;
   let prefsView = await prefsResponse.json() as PrefsView;
+  prefsView.prefs.send = "enter";
+  prefsView.prefs.text_scale = "1.1";
   await page.route("**/api/v1/config/prefs", async route => {
     if (route.request().method() === "PUT") {
       prefsView = { ...prefsView, prefs: route.request().postDataJSON() as Prefs };
@@ -50,21 +52,21 @@ test("设置概览可直接调整常用项，完整目录和搜索保留返回�
   await expect(home.getByRole("button", { name: `提示词片段：${expectedSegments.toLocaleString("zh-CN")} 个` })).toBeVisible();
   const themeModes = ["light", "dark", "auto"] as const;
   let currentTheme = themeModes.find(mode => mode === prefsView.prefs.theme) ?? "auto";
-  const themeControl = home.getByRole("button", { name: /^主题：/ });
-  const styleControl = home.getByRole("button", { name: /^风格：/ });
-  await expect(themeControl).toHaveAccessibleName(`主题：${currentTheme === "auto" ? "自动" : currentTheme === "dark" ? "暗色" : "亮色"}，点击在亮色、暗色、自动之间循环切换`);
+  const themeControl = home.getByRole("button", { name: /^颜色模式：/ });
+  const styleControl = home.getByRole("button", { name: /^界面风格：/ });
+  await expect(themeControl).toHaveAccessibleName(`颜色模式：${currentTheme === "auto" ? "自动" : currentTheme === "dark" ? "暗色" : "亮色"}，点击在亮色、暗色、自动之间循环切换`);
   for (let step = 0; step < themeModes.length; step++) {
     currentTheme = themeModes[(themeModes.indexOf(currentTheme) + 1) % themeModes.length];
     await themeControl.click();
     await expect.poll(() => prefsView.prefs.theme).toBe(currentTheme);
-    await expect(themeControl).toHaveAccessibleName(`主题：${currentTheme === "auto" ? "自动" : currentTheme === "dark" ? "暗色" : "亮色"}，点击在亮色、暗色、自动之间循环切换`);
+    await expect(themeControl).toHaveAccessibleName(`颜色模式：${currentTheme === "auto" ? "自动" : currentTheme === "dark" ? "暗色" : "亮色"}，点击在亮色、暗色、自动之间循环切换`);
   }
   let currentStyle = prefsView.prefs.theme_style === "md3" ? "md3" : "miuix";
   for (const style of [currentStyle === "miuix" ? "md3" : "miuix", currentStyle] as const) {
     currentStyle = style;
     await styleControl.click();
     await expect.poll(() => prefsView.prefs.theme_style).toBe(currentStyle);
-    await expect(styleControl).toHaveAccessibleName(`风格：${currentStyle === "miuix" ? "Miuix" : "MD3"}，点击在 Miuix 和 MD3 之间切换`);
+    await expect(styleControl).toHaveAccessibleName(`界面风格：${currentStyle === "miuix" ? "Miuix" : "MD3"}，点击在 Miuix 和 MD3 之间切换`);
   }
   const modelCard = overview.getByRole("button", { name: "查看渠道列表" });
   await expect(modelCard).toHaveAccessibleDescription(`渠道 ${providers.length.toLocaleString("zh-CN")} 个 · 模型 ${expectedModels.toLocaleString("zh-CN")} 个`);
@@ -78,11 +80,18 @@ test("设置概览可直接调整常用项，完整目录和搜索保留返回�
     ["新会话默认模型", "default-model"], ["发送方式", "send-mode"], ["界面缩放", "scale"],
   ]) {
     const shortcut = home.getByRole("button", { name: label, exact: true });
+    if (anchor === "scale") await expect(shortcut).toHaveAccessibleDescription("110%");
     await shortcut.click();
-    await expect(page.locator(`#setting-${anchor}`)).toBeFocused();
+    const field = page.locator(`#setting-${anchor}`);
+    await expect(field).toBeFocused();
     if (anchor === "default-model") await expect(page.locator("#setting-auto-compact")).toBeHidden();
+    if (anchor === "send-mode") {
+      await field.getByRole("combobox", { name: "发送方式", exact: true }).press("ArrowDown");
+      await page.getByRole("option", { name: "按 Ctrl+回车发送", exact: true }).click();
+    }
     await back.click();
     await expect(shortcut).toBeFocused();
+    if (anchor === "send-mode") await expect(shortcut).toHaveAccessibleDescription("Ctrl + 回车");
   }
 
   const create = overview.getByRole("button", { name: "新建渠道", exact: true });
