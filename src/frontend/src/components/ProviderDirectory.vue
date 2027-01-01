@@ -4,6 +4,7 @@ import { VBtn, VCard, VCardActions, VCardText, VCardTitle, VDialog, VSelect, VTe
 import type { ProviderGroup, ProviderView } from "../api/types.ts";
 import { ICONS } from "../assets/icons.ts";
 import { providerDisplayName } from "../utils/format.ts";
+import { filterProviderDirectory, providerScopes, type ProviderScope } from "../utils/providerDirectory.ts";
 import { sharedApi } from "../utils/prefs.ts";
 import ProviderDirectoryRow from "./ProviderDirectoryRow.vue";
 
@@ -14,7 +15,7 @@ const { providers, groups, deleting, busy = false } = defineProps<{
   busy?: boolean;
 }>();
 const emit = defineEmits<{
-  edit: [provider: ProviderView];
+  edit: [provider: ProviderView, modelQuery?: string];
   remove: [id: string];
   create: [groupId: string];
   changed: [];
@@ -24,31 +25,25 @@ const api = sharedApi();
 const directoryId = useId();
 const expanded = reactive(new Set<string>());
 const search = shallowRef("");
-const query = computed(() => (search.value ?? "").trim().toLowerCase());
+const scope = shallowRef<ProviderScope>("全部渠道");
+const directory = computed(() => filterProviderDirectory(providers, groups, search.value ?? "", scope.value));
+const searchField = useTemplateRef<InstanceType<typeof VTextField>>("searchField");
 const searchCollapsed = reactive(new Set<string>());
-watch(query, () => searchCollapsed.clear());
+watch([search, scope], () => searchCollapsed.clear());
+
 function isOpen(id: string) {
-  return query.value ? !searchCollapsed.has(id) : expanded.has(id);
+  return directory.value.filtered ? !searchCollapsed.has(id) : expanded.has(id);
 }
-const directory = computed(() => {
-  const folders = groups.map(group => ({ group, members: [] as ProviderView[] }));
-  const byId = new Map(folders.map(folder => [folder.group.id, folder]));
-  const root: ProviderView[] = [];
-  for (const provider of providers) {
-    const q = query.value;
-    if (q && ![provider.id, provider.alias, provider.name, provider.vendor, provider.vendor_name, provider.group?.name]
-      .some(value => value?.toLowerCase().includes(q)) && !provider.models?.some(model =>
-        model.name.toLowerCase().includes(q) || model.upstream_id.toLowerCase().includes(q))) continue;
-    const folder = provider.group && byId.get(provider.group.id);
-    if (folder) folder.members.push(provider);
-    else root.push(provider);
-  }
-  return { folders: query.value ? folders.filter(folder => folder.members.length || folder.group.name.toLowerCase().includes(query.value)) : folders, root };
-});
 
 function toggle(id: string) {
-  const set = query.value ? searchCollapsed : expanded;
+  const set = directory.value.filtered ? searchCollapsed : expanded;
   if (!set.delete(id)) set.add(id);
+}
+
+function clearFilters() {
+  search.value = "";
+  scope.value = "全部渠道";
+  searchField.value?.focus();
 }
 
 const editor = shallowRef<{ kind: "create" } | { kind: "edit" | "dissolve"; group: ProviderGroup }>();
@@ -125,17 +120,25 @@ async function submit() {
         <VBtn color="primary" variant="flat" size="small" type="button" :disabled="busy" @click="emit('create', '')">新建渠道</VBtn>
       </div>
     </div>
-    <VTextField v-model="search" label="搜索渠道、服务商、分组或模型" clearable hide-details density="compact" variant="outlined" class="mb-3" @click:clear="search = ''" />
-    <p v-if="query && !directory.root.length && !directory.folders.length" class="manage-empty" role="status">没有匹配的渠道或分组</p>
-    <ul id="provider-list" class="settings-list" aria-label="渠道">
-      <li v-for="{ group, members } in directory.folders" :key="`folder-${group.id}`" class="directory-folder">
+    <div class="directory-filters">
+      <VTextField ref="searchField" v-model="search" label="搜索渠道、服务商、分组或模型" clearable hide-details density="compact" variant="outlined" />
+      <VSelect v-model="scope" label="显示范围" :items="providerScopes" hide-details density="compact" variant="outlined" />
+    </div>
+    <div v-if="directory.filtered" class="directory-results">
+      <span class="settings-list-note" role="status">
+        {{ directory.count ? `找到 ${directory.count} 个渠道` : directory.folders.length ? `找到 ${directory.folders.length} 个空组` : "没有匹配的渠道或分组" }}
+      </span>
+      <VBtn variant="text" size="small" type="button" @click="clearFilters">清除筛选</VBtn>
+    </div>
+    <ul v-if="directory.root.length || directory.folders.length" id="provider-list" class="settings-list" aria-label="渠道">
+      <li v-for="{ group, members, total } in directory.folders" :key="`folder-${group.id}`" class="directory-folder">
         <div class="settings-list-row directory-folder-row">
           <VBtn type="button" variant="text" class="settings-list-entry" :aria-expanded="isOpen(group.id)"
             :aria-controls="`${directoryId}-${group.id}`" @click="toggle(group.id)">
             <span class="settings-list-icon" aria-hidden="true" v-html="ICONS.folder"></span>
             <span class="settings-list-copy">
               <strong>{{ group.name }}</strong>
-              <span class="settings-list-note">{{ members.length }} 个渠道</span>
+              <span class="settings-list-note">{{ members.length === total ? `${total} 个渠道` : `显示 ${members.length} / ${total} 个渠道` }}</span>
             </span>
             <span class="settings-list-chevron directory-chevron" :class="{ 'is-open': isOpen(group.id) }"
               aria-hidden="true" v-html="ICONS.chevronRight"></span>
@@ -150,7 +153,8 @@ async function submit() {
         <div v-show="isOpen(group.id)" :id="`${directoryId}-${group.id}`" class="directory-members">
           <ul v-if="members.length" class="settings-list" :aria-label="`${group.name}中的渠道`">
             <ProviderDirectoryRow v-for="provider in members" :key="provider.id" :provider="provider" :busy="busy"
-              :deleting="deleting.has(provider.id)" @edit="emit('edit', provider)" @remove="emit('remove', provider.id)" />
+              :match="directory.matches.get(provider.id)" :deleting="deleting.has(provider.id)"
+              @edit="query => emit('edit', provider, query)" @remove="emit('remove', provider.id)" />
           </ul>
           <p v-else class="manage-empty">组内还没有渠道</p>
           <VBtn color="primary" variant="text" size="small" type="button" :disabled="busy"
@@ -158,9 +162,10 @@ async function submit() {
         </div>
       </li>
       <ProviderDirectoryRow v-for="provider in directory.root" :key="`provider-${provider.id}`" :provider="provider" :busy="busy"
-        :deleting="deleting.has(provider.id)" @edit="emit('edit', provider)" @remove="emit('remove', provider.id)" />
+        :match="directory.matches.get(provider.id)" :deleting="deleting.has(provider.id)"
+        @edit="query => emit('edit', provider, query)" @remove="emit('remove', provider.id)" />
     </ul>
-    <p v-if="!providers.length && !groups.length" class="manage-empty">还没有渠道</p>
+    <p v-else-if="!directory.filtered" class="manage-empty">还没有渠道</p>
 
     <VDialog :model-value="!!editor" :persistent="saving" attach="#app" class="dialog-soft-scrim" width="480"
       :aria-labelledby="`${directoryId}-title`" @update:model-value="value => { if (!value && !saving) editor = undefined; }"
@@ -195,12 +200,27 @@ async function submit() {
 </template>
 
 <style scoped>
+.directory-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--chat-space);
+  margin-block-end: var(--chat-space);
+}
+.directory-filters > :first-child { flex: 3 1 18em; min-width: 0; }
+.directory-filters > :last-child { flex: 1 1 11em; min-width: 0; }
+
 .directory-head,
-.directory-actions {
+.directory-actions,
+.directory-results {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: calc(var(--chat-space) / 2);
+}
+
+.directory-results {
+  justify-content: space-between;
+  margin-block-end: var(--chat-space);
 }
 
 .directory-folder + :deep(.settings-list-row),

@@ -427,13 +427,24 @@ const titleModelOptions = computed<Array<{ value: string; label: string }>>(() =
 const editProvider = ref<ProviderView | "new" | null>(null); // null | 'new' | provider（二级编辑器）
 const providerListRequested = shallowRef(false);
 const providerEditorKey = shallowRef(0);
+const providerModelQuery = shallowRef<string>();
 const newProviderGroup = shallowRef<ProviderGroup>();
+let providerDirectoryTop = 0;
+let providerDirectoryFocus: HTMLElement | null = null;
+function rememberProviderFocus(event: FocusEvent): void {
+  if (event.target instanceof HTMLElement) providerDirectoryFocus = event.target;
+}
 function startProviderCreate(groupId: string): void {
   startProviderEdit("new");
   newProviderGroup.value = providerGroups.value.find((group) => group.id === groupId);
 }
-function startProviderEdit(provider: ProviderView | "new"): void {
+function startProviderEdit(provider: ProviderView | "new", modelQuery?: string): void {
+  if (settingsBody.value) {
+    providerDirectoryTop = settingsBody.value.scrollTop;
+    settingsBody.value.scrollTop = 0;
+  }
   newProviderGroup.value = undefined;
+  providerModelQuery.value = modelQuery;
   providerEditorKey.value++;
   providerListRequested.value = false;
   editProvider.value = provider;
@@ -460,10 +471,15 @@ async function openRequestedProvider(): Promise<void> {
   else quickProviderMissing.value = reads.providers.ready && !reads.providers.error;
 }
 
-function closeProviderEditor(): void {
+async function closeProviderEditor(): Promise<void> {
   providerListRequested.value = false;
-  if (props.only === "provider") emit("close");
-  else editProvider.value = null;
+  if (props.only === "provider") { emit("close"); return; }
+  editProvider.value = null;
+  await nextTick();
+  if (tab.value !== "provider" || editProvider.value) return;
+  if (settingsBody.value) settingsBody.value.scrollTop = providerDirectoryTop;
+  const target = providerDirectoryFocus?.getClientRects().length ? providerDirectoryFocus : settingsTitle.value;
+  target?.focus({ preventScroll: true });
 }
 
 // 合并后的对话页各分节分别到达；搜索目标出现就定位，不等待其它分节。
@@ -1011,7 +1027,7 @@ defineExpose({ handleAppBack });
             <ProviderDirectory v-else-if="reads.providers.ready && reads.providerGroups.ready" id="setting-provider-list" tabindex="-1"
               :providers="providers" :groups="providerGroups" :deleting="pendingProviderDeletes"
               :busy="reads.providers.pending || reads.providerGroups.pending"
-              @edit="startProviderEdit" @remove="askDeleteProvider" @create="startProviderCreate" @changed="onProviderGroupsChanged" />
+              @focusin="rememberProviderFocus" @edit="startProviderEdit" @remove="askDeleteProvider" @create="startProviderCreate" @changed="onProviderGroupsChanged" />
             <div v-if="reads.providerGroups.error" class="row">
               <p class="status" role="alert">{{ reads.providerGroups.error }}</p>
               <VBtn variant="text" size="small" @click="readProviderGroups">重试</VBtn>
@@ -1037,6 +1053,7 @@ defineExpose({ handleAppBack });
             :visible="tab === 'provider' && providerTab === 'list' && !providerListRequested"
             :provider="editProvider === 'new' ? null : editProvider"
             :new-group="newProviderGroup"
+            :initial-model-query="providerModelQuery"
             :providers="providers"
             :ask="ask"
             @close="closeProviderEditor"
@@ -1256,8 +1273,8 @@ defineExpose({ handleAppBack });
 
 <style scoped>
 :deep(.manage-meta) { display: flex; align-items: baseline; flex-wrap: wrap; min-width: 0; gap: 0.2em 0.75em; color: var(--md-on-surface-variant); font-size: var(--md-type-label-medium); }
-.manage-name { font-size: inherit; }
-.manage-name code { font-size: var(--md-type-label-medium); }
+:deep(.manage-name) { font-size: inherit; }
+:deep(.manage-name code) { font-size: var(--md-type-label-medium); }
 .manage-description { color: var(--md-on-surface-variant); font-size: var(--md-type-body-medium); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .manage-default { color: var(--md-primary); font-size: var(--md-type-label-medium); }
 :deep(.manage-actions) { display: flex; flex: none; gap: calc(var(--chat-space) / 4); padding-inline-end: calc(var(--chat-space) / 2); }

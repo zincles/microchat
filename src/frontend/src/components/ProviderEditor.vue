@@ -6,6 +6,7 @@ import { VBtn, VCombobox, VSwitch, VTextField, VSelect, VTable, VTab, VTabs, VTa
 import { ref, shallowRef, computed, watch, onMounted, onUnmounted, useId, useTemplateRef } from "vue";
 import { sharedApi } from "../utils/prefs.ts";
 import { formatTokens, providerIdForNextVendor } from "../utils/format.ts";
+import { matchingModelLabel } from "../utils/providerDirectory.ts";
 import HelpTip from "./HelpTip.vue";
 import ModelEditor from "./ModelEditor.vue";
 import ModelIcon from "./ModelIcon.vue";
@@ -33,6 +34,7 @@ const props = withDefaults(defineProps<{
   provider?: ProviderView | null;
   providers: ProviderView[];
   newGroup?: ProviderGroup;
+  initialModelQuery?: string;
   visible?: boolean;
   ask?: ((text: string, options?: ConfirmOptions) => Promise<boolean>) | null;
 }>(), { provider: null, ask: null, visible: true });
@@ -192,9 +194,9 @@ watch(() => props.visible, (visible) => {
 const customRules = ref<ModelRule[]>([]);
 const baseCustomRules = ref("[]");
 // 渠道详情分两页：上游（服务商/端点/密钥）与模型配置（模型清单 + 规则）。
-const tab = ref<"upstream" | "models">("upstream");
+const tab = ref<"upstream" | "models">(props.initialModelQuery === undefined ? "upstream" : "models");
 const modelCount = computed(() => models.value.length);
-const modelSearch = shallowRef("");
+const modelSearch = shallowRef(props.initialModelQuery ?? "");
 const modelKind = shallowRef("全部");
 const visibleModels = computed(() => {
   const q = (modelSearch.value ?? "").trim().toLowerCase();
@@ -204,7 +206,7 @@ const visibleModels = computed(() => {
     if (modelKind.value === "对话" && m.image_family) return false;
     if (modelKind.value === "可调推理" && !m.thinking_levels?.length) return false;
     if (modelKind.value === "工具" && !m.server_tools?.length && !m.local_tools?.length) return false;
-    return !q || [m.name, m.upstream_id, m.brand, m.owned_by].some(value => value?.toLowerCase().includes(q));
+    return !q || !!matchingModelLabel(m, q);
   });
 });
 const presets = ref<PresetInfo[]>([]);
@@ -584,7 +586,9 @@ async function clearKey(): Promise<void> {
   finally { action.value = null; }
 }
 
+const backButton = useTemplateRef<InstanceType<typeof SettingsBack>>("backButton");
 onMounted(() => {
+  if (props.visible) backButton.value?.$el.focus({ preventScroll: true });
   void load();
 });
 onUnmounted(() => {
@@ -619,7 +623,7 @@ function onCustomRulesSaved(rules: ModelRule[]): void {
   <!-- 二级页（2026-10-10 起不再是弹窗）：嵌在设置视图的 Provider tab 里，列表 ⇄ 详情就地切换。 -->
   <div class="detail-pane">
     <div class="panel-head" :class="{ 'preset-heading': ready && choosing }">
-      <SettingsBack :disabled="!!action" @back="requestBack" />
+      <SettingsBack ref="backButton" :disabled="!!action" @back="requestBack" />
       <template v-if="ready && choosing">
         <h2>{{ editorTitle }}</h2>
         <VTextField v-model="presetSearch" label="搜索服务商" clearable hide-details density="compact" variant="outlined" />
@@ -805,7 +809,7 @@ function onCustomRulesSaved(rules: ModelRule[]): void {
     />
     </VTabsWindowItem>
     </VTabsWindow>
-    <section v-if="!isNew && modelCount" class="imported-model-preview" aria-label="已导入模型">
+    <section v-if="tab === 'upstream' && !isNew && modelCount" class="imported-model-preview" aria-label="已导入模型">
       <h3>已添加模型（{{ modelCount }}）</h3>
       <div class="discovered-rows">
         <div v-for="model in models" :key="model.upstream_id" class="discovered-row">
