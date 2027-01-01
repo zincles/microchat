@@ -150,6 +150,8 @@ test("设置搜索：俗称定位到具体字段，Markdown 分项沿用服务�
   for (const [query, page, anchor] of [
     ["回车", "appearance", "send-mode"], ["字号", "appearance", "scale"],
     ["Miuix", "appearance", "theme-style"], ["跟随系统", "appearance", "theme"],
+    ["消息格式", "appearance", "markdown-enabled"], ["聊天背景", "appearance", "background"],
+    ["侧栏功能", "features", "features"], ["输入时预览", "appearance", "input-preview"],
     ["液态玻璃", "appearance", "liquid-glass"],
     ["新建渠道", "provider", "provider-create"], ["管理渠道", "provider", "provider-list"],
     ["用量与性能", "server", undefined],

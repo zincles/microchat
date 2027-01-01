@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { AgentsConfig, Prefs, PrefsView, ProviderView } from "../../src/api/types.ts";
+import { FEATURE_IDS } from "../../src/utils/features.ts";
 
 async function openSidebar(page: Page): Promise<void> {
   if (await page.locator("#sessions-bar").evaluate(el => el.hasAttribute("inert"))) {
@@ -18,6 +19,10 @@ test("设置概览可直接调整常用项，完整目录和搜索保留返回�
   let prefsView = await prefsResponse.json() as PrefsView;
   prefsView.prefs.send = "enter";
   prefsView.prefs.text_scale = "1.1";
+  prefsView.prefs.preview = false;
+  prefsView.prefs.markdown.enabled = false;
+  prefsView.prefs.background = {};
+  prefsView.prefs.features = { disabled: FEATURE_IDS.filter(id => id !== "chat") };
   await page.route("**/api/v1/config/prefs", async route => {
     if (route.request().method() === "PUT") {
       prefsView = { ...prefsView, prefs: route.request().postDataJSON() as Prefs };
@@ -94,6 +99,21 @@ test("设置概览可直接调整常用项，完整目录和搜索保留返回�
     if (anchor === "send-mode") await expect(shortcut).toHaveAccessibleDescription("Ctrl + 回车");
   }
 
+  for (const [label, anchor, value] of [
+    ["输入时预览", "input-preview", "已关闭"], ["消息格式", "markdown-enabled", "原文"],
+    ["聊天背景", "background", "纯色"], ["侧栏功能", "features", "已显示 1 项"],
+  ]) {
+    const shortcut = overview.getByRole("button", { name: label, exact: true });
+    await expect(shortcut).toHaveAccessibleDescription(value);
+    await shortcut.click();
+    const field = page.locator(`#setting-${anchor}`);
+    await expect(field).toBeFocused();
+    if (anchor === "input-preview") await field.getByText("输入时预览将要发送的内容", { exact: true }).click();
+    await back.click();
+    await expect(shortcut).toBeFocused();
+  }
+  await expect(overview.getByRole("button", { name: "输入时预览", exact: true })).toHaveAccessibleDescription("已开启");
+
   const create = overview.getByRole("button", { name: "新建渠道", exact: true });
   await create.click();
   await expect(page.getByRole("textbox", { name: "搜索服务商" })).toBeVisible();
@@ -109,6 +129,8 @@ test("设置概览可直接调整常用项，完整目录和搜索保留返回�
   }
   await expect(home.getByRole("button", { name: /^(会话|用量与性能|渠道与模型)$/ })).toHaveCount(0);
   const all = home.getByRole("button", { name: "全部设置", exact: true });
+  await overview.getByRole("button", { name: "侧栏功能", exact: true }).press("Tab");
+  await expect(all).toBeFocused();
   const search = home.getByRole("searchbox", { name: "搜索设置" });
   await search.fill("首屏加载条数");
   await home.getByRole("button", { name: "首屏加载条数", exact: true }).click();

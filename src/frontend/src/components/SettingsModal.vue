@@ -947,7 +947,7 @@ defineExpose({ handleAppBack });
     </div>
 
     <div ref="settingsBody" class="settings-body">
-      <div class="settings-box">
+      <div class="settings-box" :class="{ 'overview-box': !only && tab === 'home' }">
         <div class="settings-cols">
         <SettingsHome v-if="visited.has('home')" v-show="!only && (tab === 'home' || tab === 'all')" ref="settingsHome"
           :providers="providers" :providers-ready="reads.providers.ready" :providers-pending="reads.providers.pending"
@@ -1313,6 +1313,8 @@ defineExpose({ handleAppBack });
   padding-block-end: var(--chat-space);
 }
 .directory-heading .settings-title { font-size: clamp(1.55em, 2.2vw, 1.9em); }
+.overview-box, .overview-box > .settings-cols { display: grid; }
+.overview-box { min-block-size: 100%; }
 :deep(.settings-disclosure > summary) {
   min-block-size: var(--md-touch-target);
   padding: var(--chat-space) var(--settings-inset);

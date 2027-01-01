@@ -2,7 +2,12 @@
 import { computed, onMounted, onUnmounted, shallowRef, useTemplateRef } from "vue";
 import { VBtn, VTextField } from "vuetify/components";
 import { ICONS } from "../assets/icons.ts";
-import { markdownTypes, saveTheme, saveThemeStyle, SEND_OPTIONS, sendMode, textScale, themePref, themeStylePref } from "../utils/prefs.ts";
+import { currentBackground } from "../utils/background.ts";
+import { FEATURE_IDS } from "../utils/features.ts";
+import {
+  disabledFeatures, markdownPrefs, markdownTypes, previewOn, saveTheme, saveThemeStyle,
+  SEND_OPTIONS, sendMode, textScale, themePref, themeStylePref,
+} from "../utils/prefs.ts";
 import SettingsOverviewRow from "./SettingsOverviewRow.vue";
 import type { ProviderView } from "../api/types.ts";
 import { searchSettings, SETTINGS_GROUPS, type SettingsLocation } from "../utils/settingsCatalog.ts";
@@ -69,6 +74,10 @@ function readOverviewPrefs() {
     style: themeStylePref(),
     send: SEND_OPTIONS.find(option => option.value === send)?.shortLabel ?? send,
     scale: `${Math.round(textScale() * 100)}%`,
+    inputPreview: previewOn() ? "已开启" : "已关闭",
+    messageFormat: markdownPrefs().enabled === false ? "原文" : "Markdown",
+    background: currentBackground() ? "自定义图片" : "纯色",
+    sidebarFeatures: `已显示 ${FEATURE_IDS.length - disabledFeatures().length} 项`,
   };
 }
 const prefs = shallowRef(readOverviewPrefs());
@@ -105,9 +114,6 @@ const segmentCountLabel = computed(() => props.libraryReady ? `${number.format(p
         @keydown.esc="clearSearch">
         <template #prepend-inner><span class="settings-search-icon" aria-hidden="true" v-html="ICONS.search"></span></template>
       </VTextField>
-      <VBtn v-show="props.mode === 'overview'" type="button" variant="text" class="settings-all-entry" @click="openAllSettings">
-        全部设置 <span class="overview-icon" aria-hidden="true" v-html="ICONS.chevronRight"></span>
-      </VBtn>
     </form>
     <section v-if="props.mode === 'overview' && !searching" class="settings-overview" aria-label="常用设置">
       <div class="channel-panel">
@@ -141,6 +147,8 @@ const segmentCountLabel = computed(() => props.libraryReady ? `${number.format(p
             <SettingsOverviewRow label="提示词片段" icon="notebookPen" :value="segmentCountLabel" :busy="!props.libraryReady"
               :aria-label="`提示词片段：${props.libraryReady ? segmentCountLabel : '未加载'}`" @activate="select({ page: 'prompt' }, $event)" />
             <SettingsOverviewRow label="发送方式" icon="send" :value="prefs.send" @activate="select({ page: 'appearance', anchor: 'send-mode' }, $event)" />
+            <SettingsOverviewRow label="输入时预览" icon="panelRight" :value="prefs.inputPreview" @activate="select({ page: 'appearance', anchor: 'input-preview' }, $event)" />
+            <SettingsOverviewRow label="消息格式" icon="file" :value="prefs.messageFormat" @activate="select({ page: 'appearance', anchor: 'markdown-enabled' }, $event)" />
           </ul>
           <p v-if="props.libraryError" class="overview-status" role="status">{{ props.libraryError }}</p>
         </section>
@@ -152,6 +160,8 @@ const segmentCountLabel = computed(() => props.libraryReady ? `${number.format(p
             <SettingsOverviewRow label="界面风格" icon="sliders" :value="styleLabel" cycle
               :aria-label="`界面风格：${styleLabel}，点击在 Miuix 和 MD3 之间切换`" @activate="toggleThemeStyle" />
             <SettingsOverviewRow label="界面缩放" icon="textSize" :value="prefs.scale" @activate="select({ page: 'appearance', anchor: 'scale' }, $event)" />
+            <SettingsOverviewRow label="聊天背景" icon="image" :value="prefs.background" @activate="select({ page: 'appearance', anchor: 'background' }, $event)" />
+            <SettingsOverviewRow label="侧栏功能" icon="panelLeft" :value="prefs.sidebarFeatures" @activate="select({ page: 'features', anchor: 'features' }, $event)" />
           </ul>
         </section>
       </div>
@@ -174,12 +184,21 @@ const segmentCountLabel = computed(() => props.libraryReady ? `${number.format(p
         </ul>
       </section>
     </template>
+    <footer v-show="props.mode === 'overview'" class="overview-footer">
+      <VBtn type="button" variant="text" class="settings-all-entry" @click="openAllSettings">
+        全部设置 <span class="overview-icon" aria-hidden="true" v-html="ICONS.chevronRight"></span>
+      </VBtn>
+    </footer>
   </section>
 </template>
 
 <style scoped>
-.settings-search { display: flex; align-items: center; gap: var(--chat-space); }
-.settings-search :deep(.v-input) { flex: 1; min-width: 0; }
+#settings-home { display: flex; flex-direction: column; }
+.overview-footer {
+  margin-block-start: auto;
+  padding-block-start: var(--settings-inset);
+  text-align: center;
+}
 #app .settings-all-entry, #app .add-channel {
   flex: none;
   min-height: var(--md-touch-target);
@@ -188,7 +207,7 @@ const segmentCountLabel = computed(() => props.libraryReady ? `${number.format(p
   letter-spacing: normal;
   text-transform: none;
 }
-#app .settings-all-entry { color: var(--md-on-surface-variant); }
+#app .settings-all-entry { color: var(--md-primary); }
 .overview-icon { display: inline-flex; }
 .overview-icon :deep(svg) { width: 1.1em; height: 1.1em; }
 .add-channel :deep(.v-btn__content), .settings-all-entry :deep(.v-btn__content) { gap: .35em; }
