@@ -64,14 +64,32 @@ onUnmounted(() => {
 
 <template>
   <section id="panel-server-status" class="panel">
+    <section class="settings-group">
+      <h3>今日用量</h3>
+      <dl class="settings-group-body">
+        <div class="settings-item resource-row"><dt>今日 Token</dt><dd>暂未统计</dd></div>
+        <div class="settings-item resource-row"><dt>今日成本</dt><dd>暂未统计</dd></div>
+      </dl>
+    </section>
     <RequestLoading v-if="!status && !error" label="读取服务器状态…" />
     <div v-if="status" class="resource-groups">
       <section class="settings-group">
         <h3>服务器</h3>
         <dl class="settings-group-body">
-          <div class="settings-item resource-row"><dt>CPU 占用</dt><dd>{{ status.cpu_percent == null ? '—' : `${status.cpu_percent.toFixed(1)}%` }}</dd></div>
+          <div class="settings-item resource-row">
+            <dt>CPU 占用</dt>
+            <dd>{{ status.cpu_percent == null ? '—' : `${status.cpu_percent.toFixed(1)}%` }}
+              <meter v-if="status.cpu_percent != null" aria-label="CPU 占用" :max="100" :value="status.cpu_percent" />
+            </dd>
+          </div>
           <div class="settings-item resource-row"><dt>逻辑核心</dt><dd>{{ status.cpu_cores ?? '—' }}</dd></div>
-          <div class="settings-item resource-row"><dt>已用 RAM</dt><dd>{{ bytes(status.memory && status.memory.total_bytes - status.memory.available_bytes) }}</dd></div>
+          <div class="settings-item resource-row">
+            <dt>已用 RAM</dt>
+            <dd>{{ bytes(status.memory && status.memory.total_bytes - status.memory.available_bytes) }}
+              <meter v-if="status.memory && status.memory.total_bytes > 0" aria-label="已用 RAM"
+                :max="status.memory.total_bytes" :value="status.memory.total_bytes - status.memory.available_bytes" />
+            </dd>
+          </div>
           <div class="settings-item resource-row"><dt>可用 RAM</dt><dd>{{ bytes(status.memory?.available_bytes) }}</dd></div>
           <div class="settings-item resource-row"><dt>总 RAM</dt><dd>{{ bytes(status.memory?.total_bytes) }}</dd></div>
         </dl>
@@ -105,4 +123,5 @@ onUnmounted(() => {
 .settings-group-body { margin: 0; }
 .resource-row { display: flex; justify-content: space-between; gap: var(--chat-space); }
 .resource-row dd { margin: 0; white-space: nowrap; }
+.resource-row meter { display: block; width: 6em; max-width: 100%; }
 </style>

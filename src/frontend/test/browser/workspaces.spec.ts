@@ -56,10 +56,12 @@ test("聊天按需加载设置、生图和项目，设置会话管理能回到�
     release.open();
   }
   const directory = page.locator("#settings-home");
+  await directory.getByRole("button", { name: "全部设置", exact: true }).click();
   await directory.getByRole("button", { name: "会话", exact: true }).click();
   const managed = page.getByRole("list", { name: "已有会话" });
   await expect(managed.getByRole("button", { name: `导出 ${title}` })).toBeVisible();
-  await page.getByRole("button", { name: "返回设置目录" }).click();
+  await page.getByRole("button", { name: "返回全部设置" }).click();
+  await expect(directory.getByRole("button", { name: "会话", exact: true })).toBeFocused();
   await directory.getByRole("button", { name: "会话", exact: true }).click();
   await managed.getByRole("button", { name: new RegExp(`^${title}`) }).click();
   await expect(page.getByText(`${title}的历史正文`, { exact: true })).toBeVisible();

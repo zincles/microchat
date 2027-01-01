@@ -16,27 +16,25 @@ type SettingsCategoryDefinition = {
 };
 
 export const SETTINGS_GROUPS: SettingsCategoryDefinition[] = [
-  { label: "用户配置", pages: [
+  { label: "对话与模型", pages: [
+    { id: "provider", label: "渠道与模型", desc: "管理渠道、接入服务商与配置模型规则", icon: "server" },
     { id: "chat", label: "对话", desc: "新会话默认、上下文、压缩与自动标题", icon: "chat" },
-    { id: "features", label: "功能列表", desc: "选择左侧显示哪些功能", icon: "sliders" },
-    { id: "provider", label: "渠道与模型规则", desc: "上游接口、密钥与全局模型规则", icon: "server" },
     { id: "agent", label: "智能体", desc: "人设、工作流与能力配置", icon: "bot" },
     { id: "prompt", label: "提示词片段", desc: "可复用的提示词片段库", icon: "notebookPen" },
   ] },
-  { label: "外观", pages: [
+  { label: "界面与输入", pages: [
     { id: "appearance", label: "外观与输入", desc: "主题风格、亮暗、字体、输入与渲染", icon: "themeAuto" },
+    { id: "features", label: "功能列表", desc: "选择左侧显示哪些功能", icon: "sliders" },
   ] },
-  { label: "数据", pages: [
+  { label: "数据与连接", pages: [
     { id: "session", label: "会话", desc: "查看会话、导入与导出记录", icon: "list" },
-  ] },
-  { label: "服务器", pages: [
-    { id: "security", label: "安全", desc: "安全入口与未授权访问响应", icon: "settings" },
-    { id: "server", label: "性能", desc: "CPU、内存与容器资源", icon: "server" },
-    { id: "update", label: "关于与更新", desc: "品牌、应用版本与 PWA 缓存", icon: "refresh" },
-  ] },
-  { label: "外部", pages: [
     { id: "tavern", label: "酒馆", desc: "SillyTavern 预设与聊天记录", icon: "spark" },
     { id: "runner", label: "Runner", desc: "连接工作机并查看在线设备", icon: "server" },
+  ] },
+  { label: "服务器与维护", pages: [
+    { id: "server", label: "用量与性能", desc: "今日 Token 与成本、CPU、内存和容器资源", icon: "server" },
+    { id: "security", label: "安全", desc: "安全入口与未授权访问响应", icon: "settings" },
+    { id: "update", label: "关于与更新", desc: "品牌、应用版本与 PWA 缓存", icon: "refresh" },
   ] },
 ];
 
@@ -75,6 +73,8 @@ const FIELDS = [
   ["chat", "title-model", "标题模型", "起标题 全局标题模型"],
   ["features", "features", "功能列表", "左栏 侧栏 功能 对话 生图 项目 Claw 开关 显示"],
   ["appearance", "markdown-enabled", "解析 Markdown 格式", "文本格式 开关 禁用 渲染 原文"],
+  ["provider", "provider-create", "新建渠道", "添加渠道 新增接口 接入供应商 服务商 API Key providers"],
+  ["provider", "provider-list", "管理渠道", "渠道列表 编辑已有渠道 服务商 供应商 密钥 API Key providers 渠道与模型规则"],
   ["provider", "global-model-rules", "全局模型规则", "内建 模型定义 推理等级 服务端工具 历史思考 回传思考过程 reasoning"],
   ["session", "import-json", "导入 MicroChat 对话", "会话 聊天记录 json"],
   ["tavern", "import-preset", "导入酒馆预设", "SillyTavern preset JSON"],

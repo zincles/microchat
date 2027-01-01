@@ -35,13 +35,19 @@ test("草稿与已保存渠道预览导入差异，保存按最新上游列表�
     await page.getByRole("button", { name: "自定义", exact: true }).click();
     await page.getByLabel("接口地址", { exact: true }).fill(baseURL);
     await page.getByLabel("API Key", { exact: true }).fill(apiKey);
-    await page.getByRole("button", { name: "高级设置", exact: true }).click();
+    const advanced = page.getByRole("button", { name: /高级设置$/ });
+    await expect(advanced).toHaveAttribute("aria-expanded", "false");
+    await expect(page.getByLabel("显示别名", { exact: true })).toBeVisible();
+    await expect(page.getByText("启用渠道", { exact: true })).toBeVisible();
+    await advanced.click();
     const identifier = page.getByLabel("渠道标识", { exact: true });
     const filter = page.getByLabel("模型筛选", { exact: true });
     const discover = page.getByRole("button", { name: "获取模型列表", exact: true });
     const preview = page.getByRole("region", { name: "上游发现的模型" });
 
     await identifier.fill(id);
+    await advanced.click();
+    await expect(identifier).toBeHidden();
     await discover.click();
     await expect(page.getByText("渠道标识已存在，请更换标识")).toBeVisible();
     await identifier.fill(draft);
@@ -57,6 +63,9 @@ test("草稿与已保存渠道预览导入差异，保存按最新上游列表�
     await page.getByRole("button", { name: "设置", exact: true }).click();
     await page.getByRole("button", { name: "查看渠道列表", exact: true }).click();
     await page.getByRole("button", { name: new RegExp(`^${alias} ${id}`) }).click();
+    await expect(page.getByLabel("显示别名", { exact: true })).toHaveValue(alias);
+    await expect(identifier).toBeHidden();
+    await advanced.click();
     await identifier.fill(renamed);
     ids = ["keep", "upcoming"];
     await discover.click();
@@ -82,7 +91,10 @@ test("草稿与已保存渠道预览导入差异，保存按最新上游列表�
     await discover.click();
     await expect(group("预计新增（1）")).toContainText("upcoming");
     ids = ["keep", "latest"];
+    await advanced.click();
+    const update = page.waitForRequest(req => req.url().endsWith(`/api/v1/providers/${id}`) && req.postDataJSON()?.new_id === renamed);
     await page.getByRole("button", { name: "保存并刷新", exact: true }).click();
+    expect((await update).postDataJSON()).toEqual({ new_id: renamed });
     await expect(page.getByText(/^已保存并刷新：/)).toBeVisible();
     await expect(preview).toHaveCount(0);
     const final = (await providers()).find(provider => provider.id === renamed);

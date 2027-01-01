@@ -45,7 +45,7 @@ const api = sharedApi();
 const fieldId = useId();
 const isNew = !props.provider;
 const choosing = shallowRef(isNew);
-const advanced = shallowRef(!isNew);
+const advanced = shallowRef(false);
 const presetSearch = shallowRef("");
 const vendorIcons: Record<string, string> = { openai: "gpt", google: "gemini", anthropic: "claude", xai: "grok" };
 const editorTitle = computed(() => {
@@ -408,7 +408,7 @@ function fillForm(pres: PresetInfo[]): void {
 
 function formProviderID(): string {
   const id = pid.value.trim();
-  if (id && (!isNew || !props.providers.some(provider => provider.id === id))) return id;
+  if (id && (id === savedProvider?.id || !props.providers.some(provider => provider.id === id))) return id;
   advanced.value = true;
   status.value = id ? "渠道标识已存在，请更换标识" : "渠道标识不能为空";
   return "";
@@ -623,7 +623,8 @@ function onCustomRulesSaved(rules: ModelRule[]): void {
   <!-- 二级页（2026-10-10 起不再是弹窗）：嵌在设置视图的 Provider tab 里，列表 ⇄ 详情就地切换。 -->
   <div class="detail-pane">
     <div class="panel-head" :class="{ 'preset-heading': ready && choosing }">
-      <SettingsBack ref="backButton" :disabled="!!action" @back="requestBack" />
+      <SettingsBack ref="backButton" :disabled="!!action"
+        :label="isNew ? (choosing ? '取消新建' : '返回服务商选择') : undefined" @back="requestBack" />
       <template v-if="ready && choosing">
         <h2>{{ editorTitle }}</h2>
         <VTextField v-model="presetSearch" label="搜索服务商" clearable hide-details density="compact" variant="outlined" />
@@ -710,12 +711,6 @@ function onCustomRulesSaved(rules: ModelRule[]): void {
         <VTextField :id="`${fieldId}-key`" v-model="key" density="compact" variant="outlined" hide-details :readonly="blocked" type="text" autocomplete="off" autocapitalize="none" :spellcheck="false" />
       </div>
     </template>
-    <VBtn v-if="isNew" variant="text" :aria-expanded="advanced" @click="advanced = !advanced">{{ advanced ? '收起高级设置' : '高级设置' }}</VBtn>
-    <template v-if="advanced">
-    <div class="field provider-field">
-      <span class="provider-field-label"><label :for="`${fieldId}-id`">渠道标识</label><HelpTip label="渠道标识说明" :text="isNew ? '用于配置文件和会话引用。' : '改名会一起改掉已绑定这条渠道的会话和模型。已有同名渠道时无法改名。'" /></span>
-      <VTextField :id="`${fieldId}-id`" v-model="pid" density="compact" variant="outlined" hide-details :readonly="blocked" placeholder="自动生成" @update:model-value="touchId" />
-    </div>
     <div class="field provider-field">
       <span class="provider-field-label"><label :for="`${fieldId}-alias`">显示别名</label><HelpTip label="显示别名说明" text="只影响渠道列表和模型选择器的显示，可以留空。" /></span>
       <VTextField :id="`${fieldId}-alias`" v-model="alias" density="compact" variant="outlined" hide-details :readonly="blocked" placeholder="可选" />
@@ -723,6 +718,20 @@ function onCustomRulesSaved(rules: ModelRule[]): void {
     <div class="field provider-field provider-switch-field" :class="{ disabled: blocked }" @click="onSwitchRowClick">
       <span class="provider-field-label"><label :for="`${fieldId}-enabled`">启用渠道</label><HelpTip label="启用渠道说明" text="保存停用后会删除已导入的模型及其覆盖，并跳过后续刷新。渠道配置和密钥保留，重新启用后会重新导入模型。" /></span>
       <VSwitch :id="`${fieldId}-enabled`" v-model="enabled" color="primary" density="compact" hide-details :disabled="blocked" />
+    </div>
+    <div class="row">
+      <VBtn v-if="!isStrategy" variant="tonal" size="small" type="button" :loading="action === 'discover'" :disabled="blocked || !enabled || savedDisabled" @click="probeProvider('discover')">获取模型列表</VBtn>
+      <VBtn color="primary" variant="flat" size="small" type="button" :loading="action === 'save'" :disabled="blocked" @click="save()">{{ isStrategy ? "保存策略组" : !enabled ? "保存并停用" : isNew ? "添加并获取模型" : "保存并刷新" }}</VBtn>
+      <VBtn v-if="!isStrategy" variant="text" size="small" type="button" :loading="action === 'test'" :disabled="blocked || !enabled || savedDisabled" @click="probeProvider('test')">测试连通性</VBtn>
+      <HelpTip v-if="!isStrategy" label="保存与测试说明" text="保存已启用的渠道会重新拉取模型。测试只读取一次模型列表，不会保存配置或改动已导入的模型。" />
+      <HelpTip v-else label="策略组保存说明" text="保存后会生成一个虚拟模型；模型选择器里选它，调用时按候选顺序回退。" />
+      <span v-if="statusTab === 'upstream'" class="status" role="status">{{ status }}</span>
+    </div>
+    <VBtn variant="text" :aria-expanded="advanced" :aria-controls="`${fieldId}-advanced`" @click="advanced = !advanced">{{ advanced ? '收起高级设置' : '高级设置' }}</VBtn>
+    <div v-show="advanced" :id="`${fieldId}-advanced`">
+    <div class="field provider-field">
+      <span class="provider-field-label"><label :for="`${fieldId}-id`">渠道标识</label><HelpTip label="渠道标识说明" :text="isNew ? '用于配置文件和会话引用。' : '改名会一起改掉已绑定这条渠道的会话和模型。已有同名渠道时无法改名。'" /></span>
+      <VTextField :id="`${fieldId}-id`" v-model="pid" density="compact" variant="outlined" hide-details :readonly="blocked" placeholder="自动生成" @update:model-value="touchId" />
     </div>
     <div class="field provider-field provider-switch-field" :class="{ disabled: blocked }" @click="onHiddenRowClick">
       <span class="provider-field-label"><label :for="`${fieldId}-hidden-picker`">在模型选择器中隐藏</label><HelpTip label="隐藏说明" text="只影响模型选择器（GET /models）；设置里的渠道与模型仍然可见，策略组也仍可引用这些模型。适合把已经收进策略组的重复渠道藏起来。" /></span>
@@ -739,15 +748,7 @@ function onCustomRulesSaved(rules: ModelRule[]): void {
       <VTextField :id="`${fieldId}-concurrency`" v-model="maxConcurrency" density="compact" variant="outlined" hide-details :readonly="blocked" type="number" min="0" />
     </div>
     </template>
-    </template>
-    <div class="row">
-      <VBtn v-if="!isStrategy" variant="tonal" size="small" type="button" :loading="action === 'discover'" :disabled="blocked || !enabled || savedDisabled" @click="probeProvider('discover')">获取模型列表</VBtn>
-      <VBtn color="primary" variant="flat" size="small" type="button" :loading="action === 'save'" :disabled="blocked" @click="save()">{{ isStrategy ? "保存策略组" : !enabled ? "保存并停用" : isNew ? "添加并获取模型" : "保存并刷新" }}</VBtn>
-      <VBtn v-if="!isStrategy" variant="text" size="small" type="button" :loading="action === 'test'" :disabled="blocked || !enabled || savedDisabled" @click="probeProvider('test')">测试连通性</VBtn>
-      <HelpTip v-if="!isStrategy" label="保存与测试说明" text="保存已启用的渠道会重新拉取模型。测试只读取一次模型列表，不会保存配置或改动已导入的模型。" />
-      <HelpTip v-else label="策略组保存说明" text="保存后会生成一个虚拟模型；模型选择器里选它，调用时按候选顺序回退。" />
       <VBtn color="error" variant="text" size="small" v-if="!isStrategy && !isNew && (savedKey || key)" type="button" :loading="action === 'clear-key'" :disabled="blocked" @click="clearKey">清密钥</VBtn>
-      <span v-if="statusTab === 'upstream'" class="status" role="status">{{ status }}</span>
     </div>
     <section v-if="discoveredModels" class="discovered-preview" aria-label="上游发现的模型">
       <h3>模型导入预览</h3>
@@ -798,7 +799,10 @@ function onCustomRulesSaved(rules: ModelRule[]): void {
       </VTable>
     </div>
     </template>
-    <ModelRulesEditor scope="provider" ref="rulesEditor" :rules="customRules" :protocols="protocolChoices" :blocked="blocked" :applying="action === 'apply-rules'" @save="onCustomRulesSaved" />
+    <details class="settings-disclosure">
+      <summary>渠道模型规则</summary>
+      <ModelRulesEditor scope="provider" ref="rulesEditor" :rules="customRules" :protocols="protocolChoices" :blocked="blocked" :applying="action === 'apply-rules'" @save="onCustomRulesSaved" />
+    </details>
     <p v-if="statusTab === 'models' && status" class="status" role="status">{{ status }}</p>
     <ModelEditor
       v-if="editingModel"

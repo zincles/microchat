@@ -426,6 +426,8 @@ const titleModelOptions = computed<Array<{ value: string; label: string }>>(() =
   g.items.map((item) => ({ value: modelKey(g.provider, item.upstream_id), label: `${g.provider} / ${modelLabel(item)}` }))));
 const editProvider = ref<ProviderView | "new" | null>(null); // null | 'new' | provider（二级编辑器）
 const providerListRequested = shallowRef(false);
+const creatingFromSettings = shallowRef(false);
+const waitingForCreateCatalog = computed(() => creatingFromSettings.value && !reads.providers.ready);
 const providerEditorKey = shallowRef(0);
 const providerModelQuery = shallowRef<string>();
 const newProviderGroup = shallowRef<ProviderGroup>();
@@ -443,6 +445,7 @@ function startProviderEdit(provider: ProviderView | "new", modelQuery?: string):
     providerDirectoryTop = settingsBody.value.scrollTop;
     settingsBody.value.scrollTop = 0;
   }
+  creatingFromSettings.value = false;
   newProviderGroup.value = undefined;
   providerModelQuery.value = modelQuery;
   providerEditorKey.value++;
@@ -457,6 +460,7 @@ const quickProviderMissing = shallowRef(false);
 async function openRequestedProvider(): Promise<void> {
   const request = props.quickProvider;
   if (!request) return;
+  creatingFromSettings.value = false;
   quickProviderMissing.value = false;
   providerTab.value = "list";
   editProvider.value = null;
@@ -472,9 +476,16 @@ async function openRequestedProvider(): Promise<void> {
 }
 
 async function closeProviderEditor(): Promise<void> {
-  providerListRequested.value = false;
   if (props.only === "provider") { emit("close"); return; }
+  const visible = tab.value === "provider" && providerTab.value === "list" && !providerListRequested.value;
+  const returnToSettings = creatingFromSettings.value;
+  creatingFromSettings.value = false;
   editProvider.value = null;
+  if (!visible) return;
+  if (returnToSettings) {
+    await backToDirectory();
+    return;
+  }
   await nextTick();
   if (tab.value !== "provider" || editProvider.value) return;
   if (settingsBody.value) settingsBody.value.scrollTop = providerDirectoryTop;
@@ -500,6 +511,8 @@ watch(formWaiting, () => {
 function focusSettingAnchor(anchor?: string): boolean {
   const target = anchor && settingsBody.value?.querySelector<HTMLElement>(`#setting-${CSS.escape(anchor)}`);
   if (!target) return false;
+  const details = target.closest("details");
+  if (details) details.open = true;
   target.scrollIntoView({ block: "center", inline: "nearest" });
   target.focus({ preventScroll: true });
   return true;
@@ -507,8 +520,15 @@ function focusSettingAnchor(anchor?: string): boolean {
 async function openSetting({ page, anchor }: SettingsLocation): Promise<void> {
   pendingAnchor.value = undefined;
   if (tab.value === "home" || tab.value === "all") directoryOrigin.value = tab.value;
-  providerListRequested.value = page === "provider" && anchor === "provider-list";
-  if (page === "provider") providerTab.value = anchor === "global-model-rules" ? "global" : "list";
+  if (page === "provider") {
+    providerTab.value = anchor === "global-model-rules" ? "global" : "list";
+    providerListRequested.value = anchor === "provider-list" || (!anchor && creatingFromSettings.value);
+    if (anchor === "provider-create") {
+      if (!creatingFromSettings.value) startProviderEdit("new");
+      creatingFromSettings.value = true;
+      ensureRead("providers", readProviderList);
+    }
+  }
   tab.value = page;
   await nextTick();
   if (tab.value !== page) return;
@@ -531,6 +551,10 @@ const settingsBackLabel = computed(() => tab.value === "all" ? "返回设置概�
   : directoryOrigin.value === "all" ? "返回全部设置" : "返回设置目录");
 async function backToDirectory(): Promise<void> {
   const destination = tab.value === "all" ? "home" : directoryOrigin.value;
+  if (tab.value === "provider" && waitingForCreateCatalog.value) {
+    creatingFromSettings.value = false;
+    editProvider.value = null;
+  }
   tab.value = destination;
   await nextTick();
   if (tab.value !== destination) return;
@@ -870,8 +894,10 @@ onMounted(() => {
 });
 onUnmounted(() => document.removeEventListener("keydown", onKey));
 function onKey(e: KeyboardEvent): void {
-  if (e.key !== "Escape" || e.repeat || e.defaultPrevented || props.escBlocked || document.querySelector(".v-overlay.v-overlay--active")) return;
-  handleAppBack();
+  if (e.key !== "Escape" || e.defaultPrevented || props.escBlocked || document.querySelector(".v-overlay.v-overlay--active")) return;
+  // Android Chromium 也会把 Esc 交给 CloseWatcher，每次按键只消费一层。
+  e.preventDefault();
+  if (!e.repeat) handleAppBack();
 }
 
 const agentEditor = useTemplateRef<InstanceType<typeof AgentEditor>>("agentEditor");
@@ -890,7 +916,10 @@ function handleAppBack(): void {
   });
   switch (target) {
     case "inspector": inspectingPreset.value = null; return;
-    case "provider": providerEditor.value?.requestBack(); return;
+    case "provider":
+      if (providerEditor.value) providerEditor.value.requestBack();
+      else void closeProviderEditor();
+      return;
     case "segment": segmentEditor.value?.requestBack(); return;
     case "agent":
       if (agentEditor.value) agentEditor.value.requestBack();
@@ -924,7 +953,7 @@ defineExpose({ handleAppBack });
           :providers="providers" :providers-ready="reads.providers.ready" :providers-pending="reads.providers.pending"
           :providers-error="reads.providers.error" :agent-count="visibleAgentCount"
           :segment-count="segmentsLib.length" :library-ready="reads.agents.ready" :library-error="reads.agents.error"
-          :active="!only && (tab === 'home' || tab === 'all')" :mode="tab === 'all' ? 'all' : 'overview'"
+          :mode="tab === 'all' ? 'all' : 'overview'"
           @select="openSetting" @all-settings="openAllSettings" />
         <section v-if="visited.has('chat')" v-show="tab === 'chat'" id="panel-chat" class="panel">
           <RequestLoading v-if="formWaiting.defaults" label="读取新会话默认设置…" />
@@ -948,6 +977,8 @@ defineExpose({ handleAppBack });
             </div>
           </section>
 
+          <details class="settings-disclosure">
+            <summary>上下文、压缩与标题</summary>
           <RequestLoading v-if="formWaiting.context" label="读取上下文设置…" />
           <p v-else-if="formError('context')" class="status" role="alert">{{ formError('context') }}</p>
           <template v-else>
@@ -1004,7 +1035,7 @@ defineExpose({ handleAppBack });
                 <div class="settings-item">
                   <label id="setting-title-model" tabindex="-1" class="field"><span>全局标题模型</span><VSelect v-model="chat.title_model" :items="titleSelectOptions" item-title="label" item-value="value" density="compact" variant="outlined" hide-details /></label>
                   <p class="hint">默认「使用当前模型」；智能体里的起标题能力选「跟随全局设置」时读这里。</p>
-                  <p class="hint">历史思考回传由「渠道与模型规则」决定；已存档的思考仍可查看。</p>
+                  <p class="hint">历史思考回传可在「渠道与模型」的模型规则中设置。</p>
                 </div>
                 <div class="row action-row">
                   <VBtn color="primary" variant="flat" size="small" type="button" :loading="savingChat === 'generation'" :disabled="!!savingChat" @click="saveChat('generation')">保存生成设置</VBtn>
@@ -1013,6 +1044,7 @@ defineExpose({ handleAppBack });
               </div>
             </section>
           </template>
+          </details>
         </section>
         <section v-if="visited.has('provider')" v-show="tab === 'provider'" id="panel-provider" class="panel">
           <RequestLoading v-if="providerRefreshes && providerTab === 'list' && !awaitingFirstRead('providers')" label="刷新渠道列表…" />
@@ -1045,9 +1077,10 @@ defineExpose({ handleAppBack });
             </VTabsWindowItem>
             </VTabsWindow>
           </div>
+          <RequestLoading v-if="waitingForCreateCatalog && reads.providers.pending && !providerListRequested && providerTab === 'list'" label="正在读取已有渠道…" />
           <ProviderEditor
             ref="providerEditor"
-            v-if="editProvider"
+            v-if="editProvider && !waitingForCreateCatalog"
             v-show="providerTab === 'list' && !providerListRequested"
             :key="providerEditorKey"
             :visible="tab === 'provider' && providerTab === 'list' && !providerListRequested"
@@ -1060,7 +1093,10 @@ defineExpose({ handleAppBack });
             @saved="onProviderSaved"
             @model-saved="onModelRulesSaved"
           />
-          <p v-if="editProvider && providerTab === 'list' && reads.providers.error" class="status" role="alert">{{ reads.providers.error }}</p>
+          <div v-if="editProvider && !providerListRequested && providerTab === 'list' && reads.providers.error" class="row">
+            <p class="status" role="alert">{{ reads.providers.error }}</p>
+            <VBtn v-if="waitingForCreateCatalog" variant="text" size="small" @click="readProviderList">重试</VBtn>
+          </div>
         </section>
         <section v-if="visited.has('agent')" v-show="tab === 'agent'" id="panel-agent" class="panel">
           <p v-if="reads.agents.error" class="status" role="alert">{{ reads.agents.error }}</p>
@@ -1272,6 +1308,12 @@ defineExpose({ handleAppBack });
 </template>
 
 <style scoped>
+:deep(.settings-disclosure > summary) {
+  min-block-size: var(--md-touch-target);
+  padding: var(--chat-space) var(--settings-inset);
+  color: var(--md-primary);
+  cursor: pointer;
+}
 :deep(.manage-meta) { display: flex; align-items: baseline; flex-wrap: wrap; min-width: 0; gap: 0.2em 0.75em; color: var(--md-on-surface-variant); font-size: var(--md-type-label-medium); }
 :deep(.manage-name) { font-size: inherit; }
 :deep(.manage-name code) { font-size: var(--md-type-label-medium); }

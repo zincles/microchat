@@ -66,8 +66,13 @@ test("策略组可配置候选并在首个渠道失败时回退", async ({ page,
     await page.getByRole("button", { name: "查看渠道列表", exact: true }).click();
     await page.getByRole("button", { name: new RegExp(`^策略组 ${suffix} ${poolID}(?: |$)`) }).click();
     await expect(page.getByLabel("虚拟模型 ID")).toHaveValue(virtualModel);
+    const advanced = page.getByRole("button", { name: /高级设置$/ });
+    await expect(advanced).toHaveAttribute("aria-expanded", "false");
+    await expect(page.locator(".strategy-candidates")).toBeVisible();
+    await advanced.click();
     await expect(page.locator(".provider-switch-field").filter({ hasText: "在模型选择器中隐藏" }).locator("input")).toBeChecked();
     await expect(page.locator(".strategy-candidates")).toContainText("候选渠道（从上到下尝试）");
+    await advanced.click();
     await expect(page.locator(".strategy-candidate")).toHaveCount(2);
     const backupRow = page.locator(".strategy-candidate").nth(1);
     await backupRow.getByRole("combobox", { name: "模型", exact: true }).press("ArrowDown");

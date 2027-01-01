@@ -8,7 +8,7 @@ async function openSidebar(page: Page): Promise<void> {
   }
 }
 
-test("设置概览收起渠道入口，全部设置保留完整目录、搜索与返回焦点", async ({ page, request }) => {
+test("设置概览可直接调整常用项，完整目录和搜索保留返回焦点", async ({ page, request }) => {
   const [providerResponse, agentsResponse, prefsResponse] = await Promise.all([
     request.get("/api/v1/providers"), request.get("/api/v1/agents"), request.get("/api/v1/config/prefs"),
   ]);
@@ -44,7 +44,7 @@ test("设置概览收起渠道入口，全部设置保留完整目录、搜索�
   await page.getByRole("button", { name: "设置", exact: true }).click();
   const home = page.locator("#settings-home");
   await expect(home).toBeVisible();
-  const overview = home.getByRole("region", { name: "模型与用量概览" });
+  const overview = home.getByRole("region", { name: "常用设置" });
   await expect(overview.getByRole("button", { name: "查看渠道列表" })).toBeVisible();
   await expect(home.getByRole("button", { name: `智能体：${expectedAgents.toLocaleString("zh-CN")} 个` })).toBeVisible();
   await expect(home.getByRole("button", { name: `提示词片段：${expectedSegments.toLocaleString("zh-CN")} 个` })).toBeVisible();
@@ -66,89 +66,150 @@ test("设置概览收起渠道入口，全部设置保留完整目录、搜索�
     await expect.poll(() => prefsView.prefs.theme_style).toBe(currentStyle);
     await expect(styleControl).toHaveAccessibleName(`风格：${currentStyle === "miuix" ? "Miuix" : "MD3"}，点击在 Miuix 和 MD3 之间切换`);
   }
-  await expect(home.getByRole("button", { name: /^性能：RAM .+，CPU .+$/ })).toBeVisible();
-  const performanceCard = home.getByRole("button", { name: /^性能：RAM .+，CPU .+$/ });
-  await expect(performanceCard).toBeVisible();
-  await expect(performanceCard).toHaveAttribute("aria-busy", "false");
-  await expect(performanceCard).toContainText("7.0 GiB / 16.0 GiB");
-  await expect(performanceCard).toContainText("18.4%");
-  const meterWidths = await performanceCard.locator(".overview-meter > span").evaluateAll(elements =>
-    elements.map(element => Number.parseFloat((element as HTMLElement).style.width)));
-  expect(meterWidths[0]).toBeCloseTo(43.75, 1);
-  expect(meterWidths[1]).toBeCloseTo(18.4, 1);
-  expect(statusRequests).toHaveLength(1);
-  await expect(overview.getByRole("group", { name: "今日 Token，暂未统计" })).not.toContainText(/—|\bM\b/);
-  await expect(overview.getByRole("group", { name: "今日成本，暂未统计" })).not.toContainText(/—|\$/);
-  await expect(home.getByRole("button", { name: /^(智能体|提示词片段|外观与输入|性能)$/ })).toHaveCount(0);
   const modelCard = overview.getByRole("button", { name: "查看渠道列表" });
-  await expect(overview.getByText("模型数", { exact: true })).toBeVisible();
-  await expect(modelCard.getByText(expectedModels.toLocaleString("zh-CN"), { exact: true })).toBeVisible();
-  await expect(overview.getByText(`供应商：${providers.length.toLocaleString("zh-CN")} 个`, { exact: true })).toBeVisible();
-  await expect(overview.getByRole("group", { name: "今日 Token，暂未统计" })).toBeVisible();
-  await expect(overview.getByRole("group", { name: "今日成本，暂未统计" })).toBeVisible();
-  await expect(home.getByRole("button", { name: "渠道与模型规则", exact: true })).toHaveCount(0);
-  const allSettings = home.getByRole("button", { name: "全部设置", exact: true });
-  await expect(allSettings).toBeVisible();
+  await expect(modelCard).toHaveAccessibleDescription(`渠道 ${providers.length.toLocaleString("zh-CN")} 个 · 模型 ${expectedModels.toLocaleString("zh-CN")} 个`);
+  const back = page.getByRole("button", { name: "返回设置目录", exact: true });
+  await modelCard.press("Enter");
+  await expect(page.getByRole("textbox", { name: "搜索渠道、服务商、分组或模型" })).toBeVisible();
+  await back.click();
+  await expect(modelCard).toBeFocused();
 
-  const overviewButton = overview.getByRole("button", { name: "查看渠道列表" });
-  await overviewButton.focus();
-  await expect(overviewButton).toBeFocused();
-  await expect.poll(() => overview.evaluate(el => {
-    const tallCards = [...el.querySelectorAll<HTMLElement>(":scope > .overview-double-card")].map(child => child.getBoundingClientRect());
-    const cards = [...el.querySelectorAll<HTMLElement>(":scope > .overview-models, :scope > .overview-stat")].map(child => child.getBoundingClientRect());
-    const wideCards = [...el.querySelectorAll<HTMLElement>(":scope > .overview-wide-card")].map(child => child.getBoundingClientRect());
-    if (cards.length !== 3 || tallCards.length !== 2 || wideCards.length !== 1) return false;
-    const [large, upper, lower] = cards;
-    const gap = Number.parseFloat(getComputedStyle(el).rowGap);
-    const doubleRowHeight = 2 * 5.3 * Number.parseFloat(getComputedStyle(el).fontSize) + gap;
-    return large.left >= 0 && large.right <= innerWidth && upper.right <= innerWidth && lower.right <= innerWidth
-      && Math.abs(large.height - upper.height - lower.height - gap) < 1
-      && tallCards.every(card => card.height >= doubleRowHeight - 1 && card.left >= 0 && card.right <= innerWidth)
-      && Math.abs(tallCards[0].top - tallCards[1].top) < 1
-      && wideCards.every(card => Math.abs(card.width - el.getBoundingClientRect().width) < 1 && card.left >= 0 && card.right <= innerWidth);
-  })).toBe(true);
-  await overviewButton.press("Enter");
-  const directory = page.locator("#setting-provider-list");
-  await expect(directory.getByRole("list", { name: "渠道" })).toBeVisible();
-  await page.getByRole("button", { name: "返回设置目录" }).click();
+  for (const [label, anchor] of [
+    ["新会话默认模型", "default-model"], ["发送方式", "send-mode"], ["界面缩放", "scale"],
+  ]) {
+    const shortcut = home.getByRole("button", { name: label, exact: true });
+    await shortcut.click();
+    await expect(page.locator(`#setting-${anchor}`)).toBeFocused();
+    if (anchor === "default-model") await expect(page.locator("#setting-auto-compact")).toBeHidden();
+    await back.click();
+    await expect(shortcut).toBeFocused();
+  }
 
-  await allSettings.click();
-  await expect(page.getByRole("heading", { name: "全部设置" })).toBeVisible();
-  await expect(home.getByRole("button", { name: "渠道与模型规则", exact: true })).toBeVisible();
-  await page.getByRole("button", { name: /^渠道与模型规则/ }).click();
-  await page.getByRole("tab", { name: "全局模型规则" }).click();
-  await page.getByRole("button", { name: "返回全部设置" }).click();
-  await page.getByRole("button", { name: "返回设置概览" }).click();
-  await home.getByRole("button", { name: new RegExp(`^智能体：${expectedAgents.toLocaleString("zh-CN")} 个$`) }).click();
-  await expect(page.locator("#panel-agent")).toBeVisible();
-  await page.getByRole("button", { name: "返回设置目录" }).click();
-  await home.getByRole("button", { name: new RegExp(`^提示词片段：${expectedSegments.toLocaleString("zh-CN")} 个$`) }).click();
-  await expect(page.locator("#panel-prompt")).toBeVisible();
-  await page.getByRole("button", { name: "返回设置目录" }).click();
-  await expect(home.getByRole("button", { name: /^主题：/ })).toBeVisible();
-  await home.getByRole("button", { name: /^性能：RAM .+，CPU .+$/ }).click();
-  await expect(page.locator("#panel-server-status .resource-row").first()).toBeVisible();
-  await page.getByRole("button", { name: "返回设置目录" }).click();
+  const create = overview.getByRole("button", { name: "新建渠道", exact: true });
+  await create.click();
+  await expect(page.getByRole("textbox", { name: "搜索服务商" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(create).toBeFocused();
 
+  for (const [name, panel] of [[/^智能体：/, "#panel-agent"], [/^提示词片段：/, "#panel-prompt"]] as const) {
+    const entry = overview.getByRole("button", { name });
+    await entry.click();
+    await expect(page.locator(panel)).toBeVisible();
+    await back.click();
+    await expect(entry).toBeFocused();
+  }
+  await expect(home.getByRole("button", { name: /^(会话|用量与性能|渠道与模型)$/ })).toHaveCount(0);
+  const all = home.getByRole("button", { name: "全部设置", exact: true });
   const search = home.getByRole("searchbox", { name: "搜索设置" });
-  await search.fill("渠道与模型规则");
-  await expect(overview).toBeHidden();
-  await expect(home.getByRole("status").filter({ hasText: "没有找到匹配的设置" })).toBeVisible();
-  await home.getByRole("button", { name: "全部设置", exact: true }).click();
-  const providerSearchResult = home.getByRole("button", { name: "渠道与模型规则", exact: true });
-  await expect(providerSearchResult).toBeVisible();
-  await providerSearchResult.click();
-  await page.getByRole("button", { name: "返回全部设置" }).click();
-  await expect(search).toHaveValue("渠道与模型规则");
-  await page.getByRole("button", { name: "返回设置概览" }).click();
+  await search.fill("首屏加载条数");
+  await home.getByRole("button", { name: "首屏加载条数", exact: true }).click();
+  const historyWindow = page.locator("#setting-history-window");
+  await expect(historyWindow).toBeFocused();
+  await historyWindow.getByRole("spinbutton").fill("13");
+  const advancedChat = page.getByText("上下文、压缩与标题", { exact: true });
+  await advancedChat.click();
+  await expect(historyWindow).toBeHidden();
+  await advancedChat.click();
+  await expect(historyWindow.getByRole("spinbutton")).toHaveValue("13");
+  await back.click();
+  await expect(home.getByRole("button", { name: "首屏加载条数", exact: true })).toBeFocused();
+  await search.fill("用量与性能");
+  const performance = home.getByRole("button", { name: "用量与性能", exact: true });
+  await expect(performance).toBeVisible();
+  expect(statusRequests).toHaveLength(0);
+  await performance.click();
+  const server = page.locator("#panel-server-status");
+  await expect(server.getByText("今日 Token", { exact: true })).toBeVisible();
+  await expect(server.getByText("今日成本", { exact: true })).toBeVisible();
+  await expect(server.getByText("暂未统计", { exact: true })).toHaveCount(2);
+  await expect(server.getByRole("meter", { name: "CPU 占用" })).toHaveJSProperty("value", 18.4);
+  const ram = server.getByRole("meter", { name: "已用 RAM" });
+  await expect(ram).toHaveJSProperty("value", 7 * 1024 ** 3);
+  await expect(ram).toHaveJSProperty("max", totalMemory);
+  expect(statusRequests.length).toBeGreaterThan(0);
+  await back.click();
+  await expect(search).toHaveValue("用量与性能");
+  await expect(performance).toBeFocused();
 
-  await search.fill("自动压缩");
-  await expect(overview).toBeHidden();
-  const result = home.getByRole("button", { name: "自动压缩", exact: true });
-  await expect(result).toBeVisible();
-  await result.click();
-  await expect(page.locator("#panel-chat")).toBeVisible();
-  await page.getByRole("button", { name: "返回设置目录" }).click();
-  await expect(search).toHaveValue("自动压缩");
-  await expect(result).toBeFocused();
+  await all.click();
+  await expect(search).toHaveValue("用量与性能");
+  await expect(performance).toBeVisible();
+  await search.fill("");
+  const channels = home.getByRole("button", { name: "渠道与模型", exact: true });
+  await channels.click();
+  await expect(page.getByRole("textbox", { name: "搜索渠道、服务商、分组或模型" })).toBeVisible();
+  await page.getByRole("button", { name: "返回全部设置" }).click();
+  await expect(channels).toBeFocused();
+  await page.getByRole("button", { name: "返回设置概览" }).click();
+  await expect(all).toBeFocused();
+});
+
+test("搜索新建渠道支持目录读取重试，保存后返回原搜索结果", async ({ page, request }, { project }) => {
+  const id = `settings-create-${project.name}`;
+  let offline = true;
+  await page.route("**/api/v1/providers", async route => {
+    if (offline && route.request().method() === "GET") {
+      await route.fulfill({ status: 503, json: { error: "目录暂不可用" } });
+    } else {
+      await route.continue();
+    }
+  });
+  try {
+    await page.goto("/");
+    await openSidebar(page);
+    await page.getByRole("button", { name: "设置", exact: true }).click();
+    const home = page.locator("#settings-home");
+    await home.getByRole("button", { name: "全部设置", exact: true }).click();
+    const search = home.getByRole("searchbox", { name: "搜索设置" });
+    await search.fill("新建渠道");
+    const create = home.getByRole("button", { name: "新建渠道", exact: true });
+    await create.click();
+    const retry = page.getByRole("button", { name: "重试", exact: true });
+    await expect(retry).toBeVisible();
+    await expect(page.getByRole("textbox", { name: "搜索服务商" })).toHaveCount(0);
+    offline = false;
+    await retry.click();
+    await page.getByRole("button", { name: "自定义", exact: true }).click();
+    await page.getByLabel("接口地址", { exact: true }).fill("http://127.0.0.1:1/v1");
+    await page.getByText("启用渠道", { exact: true }).click();
+    await page.getByRole("button", { name: "高级设置", exact: true }).click();
+    await page.getByLabel("渠道标识", { exact: true }).fill(id);
+    await page.getByRole("button", { name: "保存并停用", exact: true }).click();
+    await expect(search).toHaveValue("新建渠道");
+    await expect(create).toBeFocused();
+    await expect(page.getByRole("heading", { name: "全部设置", exact: true })).toBeVisible();
+    const providers = await (await request.get("/api/v1/providers")).json() as ProviderView[];
+    expect(providers.find(provider => provider.id === id)?.disabled).toBe(true);
+  } finally {
+    await request.delete(`/api/v1/providers/${id}`);
+  }
+});
+
+test("窄屏可在读取新渠道设置期间返回概览", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 720 });
+  const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+  await page.route("**/api/v1/providers/presets", async route => {
+    await gate;
+    await route.continue();
+  });
+  await page.goto("/");
+  await openSidebar(page);
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  const home = page.locator("#settings-home");
+  const create = home.getByRole("button", { name: "新建渠道", exact: true });
+  await expect(create).toBeVisible();
+  await expect.poll(() => home.getByRole("button").evaluateAll(buttons => buttons.filter(button => {
+    const bounds = button.getBoundingClientRect();
+    return bounds.left < 0 || bounds.right > window.innerWidth || button.scrollWidth > button.clientWidth + 1;
+  }).map(button => button.textContent?.trim()))).toEqual([]);
+  try {
+    const requested = page.waitForRequest("**/api/v1/providers/presets");
+    await create.click();
+    await requested;
+    await expect(page.getByRole("status").filter({ hasText: "正在读取渠道设置" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(create).toBeFocused();
+  } finally {
+    release();
+  }
 });
