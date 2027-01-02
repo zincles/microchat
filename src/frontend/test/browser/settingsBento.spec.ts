@@ -36,8 +36,10 @@ test("设置概览可直接调整常用项，完整目录和搜索保留返回�
   await page.route("**/api/v1/providers", route => route.fulfill({ json: providers }));
   await page.route("**/api/v1/agents", route => route.fulfill({ json: agents }));
   const statusRequests: string[] = [];
+  const ruleRequests: string[] = [];
   page.on("request", request => {
     if (request.url().endsWith("/api/v1/system/status")) statusRequests.push(request.url());
+    if (request.url().endsWith("/api/v1/config/model-rules")) ruleRequests.push(request.url());
   });
   const totalMemory = 16 * 1024 ** 3;
   await page.route("**/api/v1/system/status", route => route.fulfill({ json: {
@@ -80,6 +82,15 @@ test("设置概览可直接调整常用项，完整目录和搜索保留返回�
   await expect(page.getByRole("textbox", { name: "搜索渠道、服务商、分组或模型" })).toBeVisible();
   await back.click();
   await expect(modelCard).toBeFocused();
+
+  const rules = overview.getByRole("button", { name: "全局模型规则", exact: true });
+  expect(ruleRequests).toHaveLength(0);
+  await rules.press("Enter");
+  await expect(page.getByRole("tab", { name: "全局模型规则" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("button", { name: /^模型图标.*条规则/ })).toBeVisible();
+  expect(ruleRequests.length).toBeGreaterThan(0);
+  await back.click();
+  await expect(rules).toBeFocused();
 
   for (const [label, anchor] of [
     ["新会话默认模型", "default-model"], ["发送方式", "send-mode"], ["界面缩放", "scale"],
