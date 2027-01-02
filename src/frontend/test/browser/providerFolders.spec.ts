@@ -53,11 +53,16 @@ test("渠道组聚合同款模型并保留实际渠道，解散后渠道回到�
     const folderMembers = directory.getByRole("list", { name: `${folder}中的渠道` });
     for (const { alias, id } of channels) await expect(folderMembers.getByRole("button", { name: new RegExp(`^${alias} ${id}`) })).toBeVisible();
     await folderMembers.getByRole("button", { name: new RegExp(`^${channels[0].alias} ${channels[0].id}`) }).click();
-    await expect(page.getByText(`${folder} / 渠道「${channels[0].id}」（1 个模型）`, { exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: channels[0].alias, exact: true })).toBeVisible();
+    const channelHeader = page.locator(".provider-heading");
+    await expect(channelHeader).toContainText(channels[0].id);
+    await expect(channelHeader).toContainText(folder);
+    await expect(channelHeader).toContainText("1 个模型");
+    await expect(page.getByRole("tab", { name: "连接设置" })).toHaveAttribute("aria-selected", "true");
     const addedModels = page.getByRole("region", { name: "已导入模型" });
     await expect(addedModels).toContainText("shared-model");
     const beforePreview = await request.get("/api/v1/providers").then(response => response.json()) as Array<{ id: string; models?: unknown[] }>;
-    await page.getByRole("button", { name: "获取模型列表", exact: true }).click();
+    await page.getByRole("button", { name: "预览模型列表", exact: true }).click();
     const discovered = page.getByRole("region", { name: "上游发现的模型" });
     await expect(discovered).toContainText("shared-model");
     await expect(discovered).toContainText("只读预览，尚未写入");
@@ -80,10 +85,21 @@ test("渠道组聚合同款模型并保留实际渠道，解散后渠道回到�
     }).toEqual([channels[1].id, "shared-model"]);
 
     await openSettings();
-    await page.getByRole("button", { name: `解散渠道组 ${folder}` }).click();
+    const groupMenu = directory.getByRole("button", { name: `${folder} 的分组操作`, exact: true });
+    await groupMenu.press("Enter");
+    await page.getByRole("menuitem", { name: "编辑渠道组" }).click();
+    const editGroup = page.getByRole("dialog", { name: "编辑渠道组" });
+    await expect(editGroup.getByRole("textbox", { name: "渠道组名称" })).toHaveValue(folder);
+    await editGroup.getByRole("button", { name: "取消" }).click();
+    await expect(groupMenu).toBeFocused();
+    await groupMenu.click();
+    await page.getByRole("menuitem", { name: "解散渠道组" }).click();
     await page.getByRole("dialog", { name: "解散渠道组" }).getByRole("button", { name: "确认解散" }).click();
     await expect(directory.getByRole("button", { name: new RegExp(`^${folder}`) })).toHaveCount(0);
-    for (const { alias, id } of channels) await expect(directory.getByRole("button", { name: new RegExp(`^${alias} ${id}.*1 个模型`) })).toBeVisible();
+    for (const { alias, id } of channels) {
+      await expect(directory.getByRole("button", { name: `查看 ${alias}（${id}） 的全部模型（1 个）`, exact: true })).toBeVisible();
+    }
+    await expect(page.getByRole("button", { name: "新建渠道组", exact: true })).toBeFocused();
     expect(await page.locator("#settings-view").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   } finally {
     upstream.closeAllConnections();

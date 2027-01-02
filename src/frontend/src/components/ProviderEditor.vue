@@ -5,11 +5,12 @@
 import { VBtn, VCombobox, VSwitch, VTextField, VSelect, VTable, VTab, VTabs, VTabsWindow, VTabsWindowItem } from "vuetify/components";
 import { ref, shallowRef, computed, watch, onMounted, onUnmounted, useId, useTemplateRef } from "vue";
 import { sharedApi } from "../utils/prefs.ts";
-import { formatTokens, providerIdForNextVendor } from "../utils/format.ts";
+import { formatTokens, providerDisplayName, providerIdForNextVendor, providerProbeMessage } from "../utils/format.ts";
 import { matchingModelLabel } from "../utils/providerDirectory.ts";
 import HelpTip from "./HelpTip.vue";
 import ModelEditor from "./ModelEditor.vue";
 import ModelIcon from "./ModelIcon.vue";
+import ProviderMark from "./ProviderMark.vue";
 import ModelRulesEditor from "./ModelRulesEditor.vue";
 import RequestLoading from "./RequestLoading.vue";
 import SettingsBack from "./SettingsBack.vue";
@@ -47,18 +48,16 @@ const isNew = !props.provider;
 const choosing = shallowRef(isNew);
 const advanced = shallowRef(false);
 const presetSearch = shallowRef("");
-const vendorIcons: Record<string, string> = { openai: "gpt", google: "gemini", anthropic: "claude", xai: "grok" };
+const savedProvider = shallowRef(props.provider);
 const editorTitle = computed(() => {
   if (isNew) return props.newGroup ? `在「${props.newGroup.name}」中新建渠道` : "新建渠道";
-  const channel = ready.value ? `渠道「${pid.value}」（${modelCount.value} 个模型）` : `渠道「${props.provider?.id ?? ""}」`;
-  return props.provider?.group ? `${props.provider.group.name} / ${channel}` : channel;
+  return providerDisplayName(savedProvider.value);
 });
 const pid = ref("");
 // alias：渠道在界面上的显示别名（空 = 沿用 name / id 的旧回退）。
 // 它**只影响显示** —— id 仍是会话 / 模型 / 路由引用的键，改名才走 new_id 那条路。
 const alias = ref("");
 const enabled = shallowRef(true);
-let savedProvider: ProviderView | null = null;
 const savedDisabled = shallowRef(false);
 const vendor = ref("");
 const protocol = ref("");
@@ -384,7 +383,7 @@ function fillForm(pres: PresetInfo[]): void {
   const p = props.provider!;
   pid.value = p.id;
   alias.value = p.alias ?? "";
-  savedProvider = p;
+  savedProvider.value = p;
   savedDisabled.value = p.disabled === true;
   enabled.value = !savedDisabled.value;
   vendor.value = p.vendor ?? "";
@@ -408,7 +407,7 @@ function fillForm(pres: PresetInfo[]): void {
 
 function formProviderID(): string {
   const id = pid.value.trim();
-  if (id && (id === savedProvider?.id || !props.providers.some(provider => provider.id === id))) return id;
+  if (id && (id === savedProvider.value?.id || !props.providers.some(provider => provider.id === id))) return id;
   advanced.value = true;
   status.value = id ? "渠道标识已存在，请更换标识" : "渠道标识不能为空";
   return "";
@@ -456,7 +455,7 @@ async function save(source: "save" | "apply-rules" = "save"): Promise<void> {
       await api.createProvider(body);
       savedID = nextID;
     } else {
-      const p = savedProvider!;
+      const p = savedProvider.value!;
       const body: UpdateProviderRequest = {};
       if (disabled !== savedDisabled.value) body.disabled = disabled;
       // 改名（2026-11-05 用户定）：只发改过的格 —— 没动就不带 new_id，
@@ -481,7 +480,7 @@ async function save(source: "save" | "apply-rules" = "save"): Promise<void> {
         body.hidden_in_picker = hiddenInPicker.value;
       }
       const updated = Object.keys(body).length ? await api.patchProvider(p.id, body) : p;
-      savedProvider = updated;
+      savedProvider.value = updated;
       savedKey.value = key.value;
       savedID = updated.id;
     }
@@ -545,23 +544,10 @@ async function probeProvider(mode: "discover" | "test"): Promise<void> {
     };
     if (key.value && key.value !== savedKey.value) body.api_key = key.value;
     // 改名尚未保存时，用原标识读取该渠道的凭据和连接配置。
-    const result = await api.testProvider(savedProvider?.id ?? id, body);
+    const result = await api.testProvider(savedProvider.value?.id ?? id, body);
     if (!active) return;
-    if (!result.ok) {
-      status.value = `${failure}：${result.error || "未知原因"}`;
-      return;
-    }
-    if (result.note) {
-      status.value = result.note;
-      return;
-    }
-    status.value = (discovering ? "已获取 " : "连接成功：") + `${result.models} 个模型` +
-      (result.filtered ? `（筛掉 ${result.filtered} 个）` : "");
-    if (discovering) {
-      if (result.models > 0 && !result.discovered) {
-        status.value += "，服务器未提供模型明细";
-        return;
-      }
+    status.value = providerProbeMessage(result, mode);
+    if (discovering && result.ok && !result.note && (result.discovered || result.models === 0)) {
       discoveredModels.value = result.discovered ?? [];
     }
   } catch (e: unknown) {
@@ -577,11 +563,11 @@ async function clearKey(): Promise<void> {
   if (isNew) { key.value = ""; return; }
   action.value = "clear-key";
   try {
-    savedProvider = await api.patchProvider(savedProvider!.id, { api_key: "" });
+    savedProvider.value = await api.patchProvider(savedProvider.value!.id, { api_key: "" });
     savedKey.value = "";
     key.value = "";
     status.value = "密钥已清";
-    if (active) emit("saved", savedProvider.id);
+    if (active) emit("saved", savedProvider.value.id);
   } catch (e: unknown) { status.value = `清密钥失败：${e instanceof Error ? e.message : String(e)}`; }
   finally { action.value = null; }
 }
@@ -629,7 +615,17 @@ function onCustomRulesSaved(rules: ModelRule[]): void {
         <h2>{{ editorTitle }}</h2>
         <VTextField v-model="presetSearch" label="搜索服务商" clearable hide-details density="compact" variant="outlined" />
       </template>
-      <span v-else class="status">{{ editorTitle }}</span>
+      <div v-else class="provider-heading">
+        <ProviderMark v-if="savedProvider" :vendor="savedProvider.vendor" :name="savedProvider.vendor_name" />
+        <div>
+          <h2>{{ editorTitle }}</h2>
+          <div v-if="savedProvider" class="provider-meta">
+            <code v-if="savedProvider.id !== editorTitle">{{ savedProvider.id }}</code>
+            <span v-if="savedProvider.group?.name">{{ savedProvider.group.name }}</span>
+            <span>{{ ready ? modelCount : savedProvider.models?.length ?? 0 }} 个模型</span>
+          </div>
+        </div>
+      </div>
     </div>
     <RequestLoading v-if="loading" label="正在读取渠道设置…" />
     <div v-else-if="loadError" class="row">
@@ -641,7 +637,7 @@ function onCustomRulesSaved(rules: ModelRule[]): void {
         <h3>{{ group.title }}</h3>
         <div class="preset-grid">
           <VBtn v-for="preset in group.items" :key="preset.vendor" variant="outlined" class="preset-choice" @click="choosePreset(preset.vendor)">
-            <span class="preset-icon"><ModelIcon :icon="vendorIcons[preset.vendor] || preset.vendor" :brand="preset.name" /></span>
+            <ProviderMark :vendor="preset.vendor" :name="preset.name" />
             <span>{{ preset.name }}</span>
             <span class="preset-arrow" aria-hidden="true">›</span>
           </VBtn>
@@ -651,12 +647,12 @@ function onCustomRulesSaved(rules: ModelRule[]): void {
     </div>
     <template v-else-if="ready">
     <div v-if="isNew" class="preset-summary">
-      <ModelIcon :icon="vendorIcons[vendor] || vendor" :brand="curPreset?.name" size="lg" />
+      <ProviderMark :vendor="vendor" :name="curPreset?.name" />
       <div><strong>{{ curPreset?.name }}</strong><div class="hint">{{ vendorHint }}</div></div>
       <VBtn variant="text" :disabled="blocked" @click="choosing = true">更换</VBtn>
     </div>
     <VTabs v-else v-model="tab" class="agent-tabs" density="compact" align-tabs="start">
-      <VTab value="upstream" :disabled="!!action && tab !== 'upstream'">上游</VTab>
+      <VTab value="upstream" :disabled="!!action && tab !== 'upstream'">连接设置</VTab>
       <VTab value="models" :disabled="!!action && tab !== 'models'">模型配置</VTab>
     </VTabs>
     <VTabsWindow v-model="tab" class="agent-window">
@@ -719,9 +715,9 @@ function onCustomRulesSaved(rules: ModelRule[]): void {
       <span class="provider-field-label"><label :for="`${fieldId}-enabled`">启用渠道</label><HelpTip label="启用渠道说明" text="保存停用后会删除已导入的模型及其覆盖，并跳过后续刷新。渠道配置和密钥保留，重新启用后会重新导入模型。" /></span>
       <VSwitch :id="`${fieldId}-enabled`" v-model="enabled" color="primary" density="compact" hide-details :disabled="blocked" />
     </div>
-    <div class="row">
-      <VBtn v-if="!isStrategy" variant="tonal" size="small" type="button" :loading="action === 'discover'" :disabled="blocked || !enabled || savedDisabled" @click="probeProvider('discover')">获取模型列表</VBtn>
+    <div class="connection-actions">
       <VBtn color="primary" variant="flat" size="small" type="button" :loading="action === 'save'" :disabled="blocked" @click="save()">{{ isStrategy ? "保存策略组" : !enabled ? "保存并停用" : isNew ? "添加并获取模型" : "保存并刷新" }}</VBtn>
+      <VBtn v-if="!isStrategy" variant="tonal" size="small" type="button" :loading="action === 'discover'" :disabled="blocked || !enabled || savedDisabled" @click="probeProvider('discover')">预览模型列表</VBtn>
       <VBtn v-if="!isStrategy" variant="text" size="small" type="button" :loading="action === 'test'" :disabled="blocked || !enabled || savedDisabled" @click="probeProvider('test')">测试连通性</VBtn>
       <HelpTip v-if="!isStrategy" label="保存与测试说明" text="保存已启用的渠道会重新拉取模型。测试只读取一次模型列表，不会保存配置或改动已导入的模型。" />
       <HelpTip v-else label="策略组保存说明" text="保存后会生成一个虚拟模型；模型选择器里选它，调用时按候选顺序回退。" />
@@ -771,7 +767,7 @@ function onCustomRulesSaved(rules: ModelRule[]): void {
          2026-11-07：每行可编辑模型自己的用户列（显示名 / 上下文 / 参数）。 -->
     <h3>模型（{{ modelCount }}）</h3>
     <div v-if="!modelCount" class="status">
-      {{ savedDisabled ? "渠道已停用，启用并保存后会重新导入模型。" : "还没有导入模型，请在上游页保存并刷新。" }}
+      {{ savedDisabled ? "渠道已停用，启用并保存后会重新导入模型。" : "还没有导入模型，请在连接设置中保存并刷新。" }}
     </div>
     <template v-else>
     <div class="model-filters">
@@ -855,8 +851,14 @@ function onCustomRulesSaved(rules: ModelRule[]): void {
   background: transparent;
   color: var(--md-on-surface);
 }
-.preset-choice :deep(.v-btn__content) { display: grid; grid-template-columns: 2em minmax(0, 1fr) auto; align-items: center; gap: .65em; white-space: normal; overflow-wrap: anywhere; }
-.preset-icon { display: grid; place-items: center; }
+.preset-choice :deep(.v-btn__content) { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: .65em; white-space: normal; overflow-wrap: anywhere; }
+.provider-heading { display: flex; align-items: center; gap: .75em; min-width: 0; max-width: 100%; }
+.provider-heading > div { min-width: 0; overflow-wrap: anywhere; }
+.provider-heading h2 { margin: 0; font-size: 1.45em; line-height: 1.3; }
+.provider-meta { display: flex; flex-wrap: wrap; gap: .2em .9em; color: var(--md-on-surface-variant); font-size: .88em; }
+.connection-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5em; margin-block: 1em; }
+.connection-actions .status { flex-basis: 100%; overflow-wrap: anywhere; }
+.connection-actions .status:empty { display: none; }
 .preset-arrow { color: var(--md-on-surface-variant); font-size: 1.25em; }
 .preset-summary { display: flex; align-items: center; gap: var(--chat-space); overflow-wrap: anywhere; padding-block: var(--chat-space); }
 @container (max-width: 40em) { .preset-picker section { grid-template-columns: 1fr; gap: .5em; } }

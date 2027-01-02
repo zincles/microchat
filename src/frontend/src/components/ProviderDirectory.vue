@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, shallowRef, useId, useTemplateRef, watch } from "vue";
-import { VBtn, VCard, VCardActions, VCardText, VCardTitle, VDialog, VSelect, VTextField } from "vuetify/components";
+import { VBtn, VCard, VCardActions, VCardText, VCardTitle, VDialog, VList, VListItem, VMenu, VSelect, VTextField } from "vuetify/components";
 import type { ProviderGroup, ProviderView } from "../api/types.ts";
 import { ICONS } from "../assets/icons.ts";
 import { providerDisplayName } from "../utils/format.ts";
@@ -8,17 +8,17 @@ import { filterProviderDirectory, providerScopes, type ProviderScope } from "../
 import { sharedApi } from "../utils/prefs.ts";
 import ProviderDirectoryRow from "./ProviderDirectoryRow.vue";
 
-const { providers, groups, deleting, busy = false } = defineProps<{
+const { providers, groups, deleting, busy = false, refreshDirectory } = defineProps<{
   providers: ProviderView[];
   groups: ProviderGroup[];
   deleting: ReadonlySet<string>;
   busy?: boolean;
+  refreshDirectory: () => Promise<void>;
 }>();
 const emit = defineEmits<{
   edit: [provider: ProviderView, modelQuery?: string];
   remove: [id: string];
   create: [groupId: string];
-  changed: [];
 }>();
 
 const api = sharedApi();
@@ -53,7 +53,11 @@ const selected = shallowRef<string[]>([]);
 const saving = shallowRef(false);
 const error = shallowRef("");
 const addGroup = useTemplateRef<InstanceType<typeof VBtn>>("addGroup");
-let dialogTrigger: HTMLElement | null = null;
+let returnGroupId: string | undefined;
+
+function groupMenuId(id: string) {
+  return `${directoryId}-actions-${id}`;
+}
 
 const options = computed(() => providers.map(provider => {
   const name = providerDisplayName(provider);
@@ -63,8 +67,8 @@ const options = computed(() => providers.map(provider => {
   return { value: provider.id, title: [channel, protocol, location].filter(Boolean).join(" · ") };
 }));
 
-function openEditor(event: MouseEvent, group?: ProviderGroup, dissolve = false) {
-  dialogTrigger = event.currentTarget as HTMLElement;
+function openEditor(group?: ProviderGroup, dissolve = false) {
+  returnGroupId = group?.id;
   error.value = "";
   name.value = group?.name ?? "";
   initialMembers = group ? providers.filter(p => p.group?.id === group.id).map(p => p.id) : [];
@@ -73,9 +77,10 @@ function openEditor(event: MouseEvent, group?: ProviderGroup, dissolve = false) 
 }
 
 function restoreFocus() {
-  if (dialogTrigger?.isConnected) dialogTrigger.focus();
+  const trigger = returnGroupId && document.getElementById(groupMenuId(returnGroupId));
+  if (trigger && trigger.getClientRects().length) trigger.focus();
   else addGroup.value?.$el.focus();
-  dialogTrigger = null;
+  returnGroupId = undefined;
 }
 
 async function submit() {
@@ -89,7 +94,7 @@ async function submit() {
     if (current.kind === "dissolve") {
       await api.deleteProviderGroup(current.group.id);
       expanded.delete(current.group.id);
-      dialogTrigger = null;
+      returnGroupId = undefined;
     } else if (current.kind === "edit") {
       const selection = new Set(selected.value);
       const membershipChanged = initialMembers.length !== selection.size || initialMembers.some(id => !selection.has(id));
@@ -101,8 +106,8 @@ async function submit() {
       const group = await api.createProviderGroup({ name: trimmedName, provider_ids: selected.value });
       expanded.add(group.id);
     }
+    await refreshDirectory();
     editor.value = undefined;
-    emit("changed");
   } catch (e: unknown) {
     error.value = `操作失败：${e instanceof Error ? e.message : String(e)}`;
   } finally {
@@ -112,17 +117,29 @@ async function submit() {
 </script>
 
 <template>
-  <div>
+  <div class="provider-directory">
     <div class="panel-head directory-head">
       <h3>渠道（{{ providers.length }}）</h3>
       <div class="directory-actions">
-        <VBtn ref="addGroup" variant="tonal" size="small" type="button" :disabled="busy" @click="openEditor($event)">新建渠道组</VBtn>
-        <VBtn color="primary" variant="flat" size="small" type="button" :disabled="busy" @click="emit('create', '')">新建渠道</VBtn>
+        <VBtn color="primary" variant="flat" type="button" :disabled="busy" @click="emit('create', '')">
+          <template #prepend><span class="directory-icon" aria-hidden="true" v-html="ICONS.plus"></span></template>
+          新建渠道
+        </VBtn>
+        <VBtn ref="addGroup" variant="text" type="button" :disabled="busy" @click="openEditor()">新建渠道组</VBtn>
       </div>
     </div>
     <div class="directory-filters">
-      <VTextField ref="searchField" v-model="search" label="搜索渠道、服务商、分组或模型" clearable hide-details density="compact" variant="outlined" />
-      <VSelect v-model="scope" label="显示范围" :items="providerScopes" hide-details density="compact" variant="outlined" />
+      <VTextField ref="searchField" v-model="search" aria-label="搜索渠道、服务商、分组或模型" placeholder="搜索渠道、服务商、分组或模型"
+        clearable hide-details density="compact" variant="solo-filled" rounded="lg" flat>
+        <template #prepend-inner><span class="settings-search-icon" aria-hidden="true" v-html="ICONS.search"></span></template>
+      </VTextField>
+      <div class="directory-scopes" role="group" aria-label="显示范围">
+        <VBtn v-for="option in providerScopes" :key="option" type="button" size="small"
+          :variant="scope === option ? 'tonal' : 'text'" :color="scope === option ? 'primary' : undefined"
+          :aria-label="option" :aria-pressed="scope === option" @click="scope = option">
+          {{ option === "模型选择器中隐藏" ? "选择器中隐藏" : option }}
+        </VBtn>
+      </div>
     </div>
     <div v-if="directory.filtered" class="directory-results">
       <span class="settings-list-note" role="status">
@@ -143,12 +160,18 @@ async function submit() {
             <span class="settings-list-chevron directory-chevron" :class="{ 'is-open': isOpen(group.id) }"
               aria-hidden="true" v-html="ICONS.chevronRight"></span>
           </VBtn>
-          <div class="manage-actions directory-actions">
-            <VBtn variant="text" size="small" type="button" :disabled="busy" :aria-label="`编辑渠道组 ${group.name}`"
-              @click="openEditor($event, group)">编辑</VBtn>
-            <VBtn variant="text" size="small" type="button" class="manage-delete" :disabled="busy" :aria-label="`解散渠道组 ${group.name}`"
-              @click="openEditor($event, group, true)">解散</VBtn>
-          </div>
+          <VMenu location="bottom end" scroll-strategy="close">
+            <template #activator="{ props: activatorProps }">
+              <VBtn v-bind="activatorProps" :id="groupMenuId(group.id)" icon variant="text" type="button" class="directory-more"
+                :aria-label="`${group.name} 的分组操作`" :disabled="busy">
+                <span class="directory-icon" aria-hidden="true" v-html="ICONS.more"></span>
+              </VBtn>
+            </template>
+            <VList role="menu" :aria-label="`${group.name} 的分组操作`">
+              <VListItem role="menuitem" title="编辑渠道组" :disabled="busy" @click="openEditor(group)" />
+              <VListItem role="menuitem" title="解散渠道组" class="text-error" :disabled="busy" @click="openEditor(group, true)" />
+            </VList>
+          </VMenu>
         </div>
         <div v-show="isOpen(group.id)" :id="`${directoryId}-${group.id}`" class="directory-members">
           <ul v-if="members.length" class="settings-list" :aria-label="`${group.name}中的渠道`">
@@ -201,22 +224,50 @@ async function submit() {
 
 <style scoped>
 .directory-filters {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--chat-space);
-  margin-block-end: var(--chat-space);
+  margin-block: var(--settings-inset) var(--chat-space);
 }
-.directory-filters > :first-child { flex: 3 1 18em; min-width: 0; }
-.directory-filters > :last-child { flex: 1 1 11em; min-width: 0; }
+
+#provider-list {
+  background: var(--md-surface-container-low);
+  border: 1px solid var(--line);
+  border-radius: var(--md-shape-lg);
+}
+
+.directory-icon { display: inline-flex; }
+
+.directory-folder-row { padding-inline-end: var(--chat-space); }
+
+#app .provider-directory :deep(.directory-more) {
+  flex: none;
+  width: var(--md-touch-target);
+  height: var(--md-touch-target);
+  min-width: 0;
+  padding: .75em;
+  color: var(--md-on-surface-variant);
+}
+.provider-directory :deep(.directory-more .v-btn__content),
+.provider-directory :deep(.directory-more .directory-icon) { display: grid; width: 100%; height: 100%; place-items: center; }
+.provider-directory :deep(.directory-more svg) { width: 100%; height: 100%; }
+
+#app :is(.directory-actions, .directory-scopes, .directory-results, .directory-members) > .v-btn {
+  min-height: var(--md-touch-target);
+}
 
 .directory-head,
 .directory-actions,
+.directory-scopes,
 .directory-results {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: calc(var(--chat-space) / 2);
 }
+
+#settings-view .directory-head { flex-direction: row; align-items: center; }
+#app .directory-scopes .v-btn[aria-pressed="false"] { color: var(--md-on-surface-variant); }
 
 .directory-results {
   justify-content: space-between;
@@ -239,13 +290,9 @@ async function submit() {
   border-inline-start: 1px solid var(--md-outline-variant);
 }
 
-.directory-dialog-title {
+.directory-dialog-title,
+.directory-dialog-title + :deep(.v-card-text) {
+  overflow-wrap: anywhere;
   white-space: normal;
-}
-
-@media (max-width: 480px) {
-  .directory-folder-row .settings-list-icon {
-    display: none;
-  }
 }
 </style>

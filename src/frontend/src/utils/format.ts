@@ -1,5 +1,5 @@
 // 纯函数（无 DOM）：测试直引这里。DOM 构造已迁 MessageBubble.vue。
-import type { ContextUsage, DeletionPlan, ImageFamily, ModelListItem, ProviderView } from "../api/types.ts";
+import type { ContextUsage, DeletionPlan, ImageFamily, ModelListItem, ProviderView, TestProviderResult } from "../api/types.ts";
 
 // —— 模型/Agent 的键与标签（唯一出口，别在组件里手拼） ——
 // 模型键 `provider|||upstream_id`：下拉 <option> 的 value 用它（分隔符是 magic 串，解析只在这里）。
@@ -125,6 +125,20 @@ export function toolRunHint(tool?: ToolRun): string {
 // 它只负责显示 / 搜索；会话、模型、路由、请求参数里永远还是 `id`。
 export function providerDisplayName(p?: { alias?: string | null; name?: string | null; id?: string | null } | null): string {
   return String(p?.alias ?? "").trim() || String(p?.name ?? "").trim() || String(p?.id ?? "");
+}
+
+export function providerProbeMessage(result: TestProviderResult, mode: "test" | "discover"): string {
+  if (!result.ok) {
+    const action = mode === "test" ? "连接失败" : "获取模型失败";
+    return `${action}：${result.error || "未知原因"}`;
+  }
+  if (result.note) return result.note;
+  const prefix = mode === "test" ? "连接成功：" : "已获取 ";
+  const filtered = result.filtered ? `（筛掉 ${result.filtered} 个）` : "";
+  const message = `${prefix}${result.models} 个模型${filtered}`;
+  return mode === "discover" && result.models > 0 && !result.discovered
+    ? `${message}，服务器未提供模型明细`
+    : message;
 }
 
 export interface ModelChoice {

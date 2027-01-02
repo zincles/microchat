@@ -42,7 +42,7 @@ test("草稿与已保存渠道预览导入差异，保存按最新上游列表�
     await advanced.click();
     const identifier = page.getByLabel("渠道标识", { exact: true });
     const filter = page.getByLabel("模型筛选", { exact: true });
-    const discover = page.getByRole("button", { name: "获取模型列表", exact: true });
+    const discover = page.getByRole("button", { name: "预览模型列表", exact: true });
     const preview = page.getByRole("region", { name: "上游发现的模型" });
 
     await identifier.fill(id);
@@ -64,9 +64,11 @@ test("草稿与已保存渠道预览导入差异，保存按最新上游列表�
     await page.getByRole("button", { name: "查看渠道列表", exact: true }).click();
     await page.getByRole("button", { name: new RegExp(`^${alias} ${id}`) }).click();
     await expect(page.getByLabel("显示别名", { exact: true })).toHaveValue(alias);
+    await expect(page.getByRole("heading", { name: alias, exact: true })).toBeVisible();
     await expect(identifier).toBeHidden();
     await advanced.click();
     await identifier.fill(renamed);
+    await expect(page.locator(".provider-heading code")).toHaveText(id);
     ids = ["keep", "upcoming"];
     await discover.click();
     const group = (name: string) => preview.locator("details").filter({ has: page.getByText(name, { exact: true }) });
@@ -96,6 +98,7 @@ test("草稿与已保存渠道预览导入差异，保存按最新上游列表�
     await page.getByRole("button", { name: "保存并刷新", exact: true }).click();
     expect((await update).postDataJSON()).toEqual({ new_id: renamed });
     await expect(page.getByText(/^已保存并刷新：/)).toBeVisible();
+    await expect(page.locator(".provider-heading code")).toHaveText(renamed);
     await expect(preview).toHaveCount(0);
     const final = (await providers()).find(provider => provider.id === renamed);
     expect(final?.models.map(model => model.upstream_id).sort()).toEqual(["keep", "latest"]);

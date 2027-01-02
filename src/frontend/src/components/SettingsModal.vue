@@ -823,10 +823,9 @@ function readProviderGroups(): Promise<void> {
   return readSetting("providerGroups", () => api.providerGroups(), (data) => { providerGroups.value = data; }, "读取渠道组失败");
 }
 
-function onProviderGroupsChanged(): void {
+async function onProviderGroupsChanged(): Promise<void> {
   emit("models-changed");
-  void readProviderList();
-  void readProviderGroups();
+  await Promise.all([readProviderList(), readProviderGroups()]);
 }
 function loadModels(): Promise<void> {
   return readSetting("models", () => modelLibrary.refresh(), null, "读取模型列表失败");
@@ -894,10 +893,10 @@ onMounted(() => {
 });
 onUnmounted(() => document.removeEventListener("keydown", onKey));
 function onKey(e: KeyboardEvent): void {
-  if (e.key !== "Escape" || e.defaultPrevented || props.escBlocked || document.querySelector(".v-overlay.v-overlay--active")) return;
-  // Android Chromium 也会把 Esc 交给 CloseWatcher，每次按键只消费一层。
+  if (e.key !== "Escape" || e.defaultPrevented || props.escBlocked) return;
+  // 浮层在 window 收到 Esc 后自行关闭，先阻止 Android 的 CloseWatcher 再退一层。
   e.preventDefault();
-  if (!e.repeat) handleAppBack();
+  if (!e.repeat && !document.querySelector(".v-overlay.v-overlay--active")) handleAppBack();
 }
 
 const agentEditor = useTemplateRef<InstanceType<typeof AgentEditor>>("agentEditor");
@@ -1059,7 +1058,8 @@ defineExpose({ handleAppBack });
             <ProviderDirectory v-else-if="reads.providers.ready && reads.providerGroups.ready" id="setting-provider-list" tabindex="-1"
               :providers="providers" :groups="providerGroups" :deleting="pendingProviderDeletes"
               :busy="reads.providers.pending || reads.providerGroups.pending"
-              @focusin="rememberProviderFocus" @edit="startProviderEdit" @remove="askDeleteProvider" @create="startProviderCreate" @changed="onProviderGroupsChanged" />
+              :refresh-directory="onProviderGroupsChanged"
+              @focusin="rememberProviderFocus" @edit="startProviderEdit" @remove="askDeleteProvider" @create="startProviderCreate" />
             <div v-if="reads.providerGroups.error" class="row">
               <p class="status" role="alert">{{ reads.providerGroups.error }}</p>
               <VBtn variant="text" size="small" @click="readProviderGroups">重试</VBtn>
