@@ -456,8 +456,9 @@ test("模型规则：内置只读规则 + 用户规则，支持 match_protocol �
   assert.match(editor, /按启用工具数量自动判断/, "规则编辑器没有按工具数回传思考选项");
   assert.match(editor, /replay_reasoning_with_tools !== undefined/, "编辑器必须区分工具回传策略的 false 与未设置");
   assert.match(editor, /tools-never/, "编辑器不能无损表达有工具时不回传");
-  assert.ok(!/window\.prompt/.test(editor), "新增分组不能使用阻塞式浏览器 prompt");
-  assert.match(editor, /groupName|分组名称/, "新增分组必须使用组件内输入交互");
+  const groupDialog = readSource("components/ModelRuleGroupDialog.vue");
+  assert.ok(!/window\.prompt/.test(editor + groupDialog), "新增分组不能使用阻塞式浏览器 prompt");
+  assert.match(groupDialog, /分组名称/, "新增分组必须使用组件内输入交互");
   const settings = readSource("components/SettingsModal.vue");
   const chatConfig = readSource("api/config.ts").match(/export interface ChatConfig \{[\s\S]*?\n\}/)?.[0];
   assert.ok(chatConfig, "API 配置没有 ChatConfig");

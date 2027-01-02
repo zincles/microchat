@@ -79,9 +79,11 @@ export interface ModelRuleGroup {
 
 export type ModelRule = ModelDefineRule | ModelRuleGroup;
 
+type BuiltinRule = ModelDefineRule & { builtin: boolean; disabled: boolean; match_description?: string };
+
 export type BuiltinModelRule =
-  | (ModelDefineRule & { builtin: boolean; disabled: boolean; match_description?: string })
-  | { kind: "group"; id: string; name: string; rules: BuiltinModelRule[] };
+  | BuiltinRule
+  | (Omit<ModelRuleGroup, "rules"> & { rules: BuiltinRule[] });
 
 export interface ModelRulesView {
   model_define_rules: ModelRule[];
